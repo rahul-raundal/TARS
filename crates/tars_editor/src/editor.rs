@@ -1,6 +1,7 @@
 //! The state of an open page, its cursor and its selection.
 
 mod blocks;
+mod buttons;
 mod cards;
 mod code;
 mod columns;
@@ -91,6 +92,17 @@ pub enum EditorEvent {
         sync: SyncId,
         /// Whether the original should be deleted, or become ordinary blocks.
         deletes: bool,
+    },
+    /// The user clicked a button block with these steps.
+    PressButton {
+        block: BlockId,
+        steps: Arc<str>,
+    },
+    /// The user wants to change what a button does. Then call
+    /// [`Editor::set_button`].
+    EditButton {
+        block: BlockId,
+        steps: Arc<str>,
     },
     /// The user followed a link to a page.
     OpenPage(PageLink),

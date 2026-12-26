@@ -26,6 +26,8 @@ pub(crate) fn page_menu(
     let look = note.map(|note| note.look).unwrap_or_default();
     let locked = note.is_some_and(|note| note.locked);
     let schema = library.read(cx).schema(page).cloned();
+    let is_template = note.is_some_and(|note| note.is_template);
+    let is_row = library.read(cx).database_of(page).is_some();
     let favorite = note.is_some_and(|note| note.favorite.is_some());
     let action = |label: &'static str, is_on, run: fn(&Entity<Library>, PageId, &mut App)| {
         let library = library.clone();
@@ -107,6 +109,11 @@ pub(crate) fn page_menu(
         .item(action("Copy link", false, |_, page, cx| {
             copy_page_link(page, cx);
         }))
+        .when(!is_template && !is_row, |menu| {
+            menu.item(action("Save as template", false, |library, page, cx| {
+                library.update(cx, |library, cx| library.save_as_template(page, cx));
+            }))
+        })
         .item(action("Open in new window", false, |library, page, cx| {
             note_window::open(library.clone(), page, cx);
         }))

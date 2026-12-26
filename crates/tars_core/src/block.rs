@@ -59,6 +59,9 @@ pub enum BlockKind {
     Embed(Box<Embed>),
     /// A formula written in LaTeX.
     Equation(Arc<str>),
+    /// Does several things one after another when it is clicked. The steps are
+    /// JSON that `tars_data` reads, as most of them are about databases.
+    Button(Arc<str>),
     /// A block written by a newer version of Tars. Kept exactly as it was read.
     Unknown {
         kind: String,
@@ -393,6 +396,7 @@ impl Block {
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => None,
         }
     }
@@ -428,6 +432,7 @@ impl Block {
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => None,
         }
     }
@@ -448,6 +453,7 @@ impl Block {
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => None,
         }
     }
@@ -468,6 +474,7 @@ impl Block {
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => None,
         }
     }
@@ -488,6 +495,7 @@ impl Block {
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => None,
         }
     }
@@ -508,7 +516,8 @@ impl Block {
             | BlockKind::Media(_)
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
-            | BlockKind::Equation(_) => false,
+            | BlockKind::Equation(_)
+            | BlockKind::Button(_) => false,
         }
     }
 
@@ -528,6 +537,7 @@ impl Block {
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => false,
         }
     }
@@ -562,6 +572,7 @@ impl Block {
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => false,
         }
     }
@@ -596,7 +607,8 @@ pub fn plain_text(blocks: &[Block]) -> String {
             }
             BlockKind::Embed(embed) => lines.push(embed.url.as_ref().into()),
             BlockKind::Equation(source) => lines.push(source.as_ref().into()),
-            BlockKind::Divider
+            BlockKind::Button(_)
+            | BlockKind::Divider
             | BlockKind::Columns
             | BlockKind::Column { .. }
             | BlockKind::Table(_)

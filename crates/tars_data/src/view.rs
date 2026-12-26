@@ -3,9 +3,12 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
-use tars_core::{PropertyId, ViewId};
+use tars_core::{PageId, PropertyId, ViewId};
 
-use crate::{Filter, Grouping, Property, Schema, Total};
+use crate::{
+    Calendar, Chart, ColorRule, Filter, FilterGroup, Form, Grouping, Nesting, Property, Schema,
+    Timeline, Total,
+};
 
 /// The width of a new column.
 pub const DEFAULT_WIDTH: u16 = 180;
@@ -29,16 +32,34 @@ pub struct View {
     pub freeze: Option<PropertyId>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<Filter>,
+    /// Rows have to fit this and all the filters.
+    #[serde(skip_serializing_if = "FilterGroup::is_empty")]
+    pub advanced: FilterGroup,
     /// The first one matters most.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sorts: Vec<Sort>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grouping: Option<Grouping>,
+    /// Inside each group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub_grouping: Option<Grouping>,
+    /// The first one that fits wins.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub colors: Vec<ColorRule>,
+    pub nesting: Nesting,
+    /// What new rows of this view start with, if not the usual template.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<PageId>,
     /// Under the columns of a table.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub totals: BTreeMap<PropertyId, Total>,
     pub open_in: OpenIn,
     pub cards: Cards,
+    // Only used by one layout each, but kept when it changes.
+    pub calendar: Calendar,
+    pub timeline: Timeline,
+    pub chart: Chart,
+    pub form: Form,
 }
 
 impl Default for View {
@@ -54,6 +75,10 @@ pub enum Layout {
     Board,
     List,
     Gallery,
+    Calendar,
+    Timeline,
+    Chart,
+    Form,
 }
 
 /// How a property is shown in a view.
@@ -128,7 +153,16 @@ pub enum CardSize {
 }
 
 impl Layout {
-    pub const ALL: [Self; 4] = [Self::Table, Self::Board, Self::List, Self::Gallery];
+    pub const ALL: [Self; 8] = [
+        Self::Table,
+        Self::Board,
+        Self::List,
+        Self::Gallery,
+        Self::Calendar,
+        Self::Timeline,
+        Self::Chart,
+        Self::Form,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -136,6 +170,10 @@ impl Layout {
             Self::Board => "Board",
             Self::List => "List",
             Self::Gallery => "Gallery",
+            Self::Calendar => "Calendar",
+            Self::Timeline => "Timeline",
+            Self::Chart => "Chart",
+            Self::Form => "Form",
         }
     }
 
@@ -146,6 +184,10 @@ impl Layout {
             Self::Board => "board",
             Self::List => "list",
             Self::Gallery => "gallery",
+            Self::Calendar => "calendar",
+            Self::Timeline => "timeline",
+            Self::Chart => "chart",
+            Self::Form => "form",
         }
     }
 }
@@ -184,10 +226,15 @@ impl View {
             columns: Vec::new(),
             freeze: None,
             filters: Vec::new(),
+            advanced: FilterGroup::default(),
             sorts: Vec::new(),
             grouping: None,
+            sub_grouping: None,
+            colors: Vec::new(),
+            nesting: Nesting::default(),
+            template: None,
             totals: BTreeMap::new(),
-            open_in: if is_gallery {
+            open_in: if is_gallery || layout == Layout::Calendar {
                 OpenIn::Center
             } else {
                 OpenIn::Side
@@ -200,7 +247,74 @@ impl View {
                 },
                 ..Cards::default()
             },
+            calendar: Calendar::default(),
+            timeline: Timeline::default(),
+            chart: Chart::default(),
+            form: Form::default(),
         }
+    }
+}
+
+impl View {
+    /// Gives properties new IDs. Settings about a property that gets none are
+    /// dropped.
+    pub(crate) fn replace_properties(&mut self, new: &impl Fn(PropertyId) -> Option<PropertyId>) {
+        let replace = |id: &mut PropertyId| match new(*id) {
+            Some(new) => {
+                *id = new;
+                true
+            }
+            None => false,
+        };
+        self.columns
+            .retain_mut(|column| replace(&mut column.property));
+        self.filters
+            .retain_mut(|filter| replace(&mut filter.property));
+        self.advanced
+            .retain(&mut |filter| replace(&mut filter.property));
+        self.colors.retain_mut(|rule| {
+            rule.cell.as_mut().is_none_or(replace) && replace(&mut rule.filter.property)
+        });
+        self.sorts.retain_mut(|sort| replace(&mut sort.property));
+        self.freeze = self.freeze.and_then(new);
+        for place in [&mut self.grouping, &mut self.sub_grouping] {
+            if let Some(grouping) = place {
+                grouping.total = grouping
+                    .total
+                    .and_then(|(id, total)| Some((new(id)?, total)));
+                if !replace(&mut grouping.property) {
+                    *place = None;
+                }
+            }
+        }
+        let totals = std::mem::take(&mut self.totals).into_iter();
+        self.totals = totals
+            .filter_map(|(id, total)| Some((new(id)?, total)))
+            .collect();
+        if let CardPreview::Files(id) = self.cards.preview {
+            self.cards.preview = new(id).map_or(CardPreview::None, CardPreview::Files);
+        }
+        self.calendar.date = self.calendar.date.and_then(new);
+        self.timeline.start = self.timeline.start.and_then(new);
+        self.timeline.end = self.timeline.end.and_then(new);
+        for place in [&mut self.chart.by, &mut self.chart.split] {
+            if place
+                .as_mut()
+                .is_some_and(|axis| !replace(&mut axis.property))
+            {
+                *place = None;
+            }
+        }
+        let value = self.chart.value;
+        self.chart.value = value.and_then(|(id, total)| Some((new(id)?, total)));
+        self.form.questions.retain_mut(|question| {
+            question.when = question.when.take().and_then(|mut when| {
+                when.question = new(when.question)?;
+                Some(when)
+            });
+            replace(&mut question.property)
+        });
+        self.template = None;
     }
 }
 

@@ -7,10 +7,11 @@ use std::{
 
 use jiff::{ToSpan as _, civil::Date};
 use serde::{Deserialize, Serialize};
-use tars_core::{Color, OptionId, PropertyId};
+use tars_core::{Color, OptionId, PageId, PropertyId};
 
 use crate::{
     DateFormat, DateValue, Moment, Property, PropertyKind, PropertyType, StatusGroup, Total, Value,
+    rich::plain,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +63,8 @@ pub enum GroupKey {
     Number(ExactNumber),
     /// The first day of the group.
     Day(Date),
+    /// A row that a relation leads to.
+    Page(PageId),
 }
 
 /// A number that is only equal to itself, bit by bit.
@@ -91,7 +94,8 @@ impl GroupUnit {
             | PropertyType::Text
             | PropertyType::Url
             | PropertyType::Email
-            | PropertyType::Phone => &[Self::Exact, Self::FirstLetter],
+            | PropertyType::Phone
+            | PropertyType::Place => &[Self::Exact, Self::FirstLetter],
             PropertyType::Status => &[Self::Exact, Self::StatusGroup],
             PropertyType::Date | PropertyType::CreatedTime | PropertyType::EditedTime => {
                 &[Self::Month, Self::Day, Self::Week, Self::Year]
@@ -99,8 +103,13 @@ impl GroupUnit {
             PropertyType::Number
             | PropertyType::Select
             | PropertyType::MultiSelect
-            | PropertyType::Checkbox => &[Self::Exact],
-            PropertyType::Files | PropertyType::UniqueId => &[],
+            | PropertyType::Checkbox
+            | PropertyType::Relation => &[Self::Exact],
+            PropertyType::Files
+            | PropertyType::UniqueId
+            | PropertyType::Rollup
+            | PropertyType::Formula
+            | PropertyType::Button => &[],
         }
     }
 
@@ -121,7 +130,7 @@ impl GroupUnit {
 impl Grouping {
     /// `None` if rows can't be grouped by this property.
     pub fn new(property: &Property) -> Option<Self> {
-        let unit = *GroupUnit::for_type(property.kind.kind()).first()?;
+        let unit = *GroupUnit::for_type(property.kind.acts_as()).first()?;
         Some(Self {
             property: property.id,
             unit,
@@ -146,42 +155,30 @@ impl Grouping {
     /// option.
     pub(crate) fn keys(&self, property: &Property, value: Option<&Value>) -> Vec<GroupKey> {
         let Some(value) = value else {
-            return vec![match property.kind {
-                PropertyKind::Checkbox => GroupKey::Checked(false),
-                PropertyKind::Title
-                | PropertyKind::Text
-                | PropertyKind::Number(_)
-                | PropertyKind::Select(_)
-                | PropertyKind::MultiSelect(_)
-                | PropertyKind::Status(_)
-                | PropertyKind::Date(_)
-                | PropertyKind::Url
-                | PropertyKind::Email
-                | PropertyKind::Phone
-                | PropertyKind::Files
-                | PropertyKind::CreatedTime(_)
-                | PropertyKind::EditedTime(_)
-                | PropertyKind::UniqueId { .. } => GroupKey::Empty,
+            return vec![if property.kind.acts_as() == PropertyType::Checkbox {
+                GroupKey::Checked(false)
+            } else {
+                GroupKey::Empty
             }];
         };
+        let of_text = |text: Arc<str>| {
+            if self.unit != GroupUnit::FirstLetter {
+                return GroupKey::Text(text);
+            }
+            let first = text.trim_start().chars().take(1);
+            let letter: String = first.flat_map(char::to_uppercase).collect();
+            GroupKey::Text(letter.into())
+        };
         let key = match value {
-            Value::Text(text) => match self.unit {
-                GroupUnit::FirstLetter => {
-                    let letter: String = text
-                        .trim_start()
-                        .chars()
-                        .take(1)
-                        .flat_map(char::to_uppercase)
-                        .collect();
-                    GroupKey::Text(letter.into())
-                }
-                GroupUnit::Exact
-                | GroupUnit::StatusGroup
-                | GroupUnit::Day
-                | GroupUnit::Week
-                | GroupUnit::Month
-                | GroupUnit::Year => GroupKey::Text(text.clone()),
-            },
+            Value::Text(text) => of_text(text.clone()),
+            Value::Rich(pieces) => of_text(plain(pieces).into()),
+            Value::Problem(problem) => GroupKey::Text(problem.to_string().into()),
+            Value::Pages(pages) if !pages.is_empty() => {
+                return pages.iter().copied().map(GroupKey::Page).collect();
+            }
+            Value::Links(links) if !links.is_empty() => {
+                return links.iter().map(|link| GroupKey::Page(link.page)).collect();
+            }
             Value::Number(number) => GroupKey::Number(ExactNumber(*number)),
             Value::Choice(id) => match (self.unit, property.kind.choice(*id)) {
                 (_, None) => GroupKey::Empty,
@@ -198,7 +195,7 @@ impl Grouping {
             }
             Value::Date(date) => GroupKey::Day(self.first_day(date.start.date)),
             Value::Checked => GroupKey::Checked(true),
-            Value::Files(_) => GroupKey::Empty,
+            Value::Files(_) | Value::Pages(_) | Value::Links(_) => GroupKey::Empty,
         };
         vec![key]
     }
@@ -232,8 +229,11 @@ impl Grouping {
                 let options = choices.iter().map(|choice| GroupKey::Choice(choice.id));
                 std::iter::once(GroupKey::Empty).chain(options).collect()
             }
-            PropertyKind::Checkbox => [false, true].map(GroupKey::Checked).into(),
-            PropertyKind::Title
+            _ if property.kind.acts_as() == PropertyType::Checkbox => {
+                [false, true].map(GroupKey::Checked).into()
+            }
+            PropertyKind::Checkbox
+            | PropertyKind::Title
             | PropertyKind::Text
             | PropertyKind::Number(_)
             | PropertyKind::Date(_)
@@ -243,11 +243,16 @@ impl Grouping {
             | PropertyKind::Files
             | PropertyKind::CreatedTime(_)
             | PropertyKind::EditedTime(_)
-            | PropertyKind::UniqueId { .. } => Vec::new(),
+            | PropertyKind::UniqueId { .. }
+            | PropertyKind::Relation(_)
+            | PropertyKind::Rollup(_)
+            | PropertyKind::Formula(_)
+            | PropertyKind::Button(_)
+            | PropertyKind::Place => Vec::new(),
         }
     }
 
-    /// The name of a group.
+    /// The name of a group. The title of a page is not known here.
     pub fn label(&self, key: &GroupKey, property: &Property, today: Date) -> String {
         match key {
             GroupKey::Empty => format!("No {}", property.name),
@@ -259,6 +264,7 @@ impl Grouping {
             GroupKey::Checked(true) => "Checked".into(),
             GroupKey::Checked(false) => "Unchecked".into(),
             GroupKey::Text(text) => text.to_string(),
+            GroupKey::Page(_) => String::new(),
             GroupKey::Number(number) => property.text(&Value::Number(number.0), today),
             GroupKey::Day(first) => match self.unit {
                 GroupUnit::Month => first.strftime("%B %Y").to_string(),
@@ -286,7 +292,8 @@ impl Grouping {
             | GroupKey::Checked(_)
             | GroupKey::Text(_)
             | GroupKey::Number(_)
-            | GroupKey::Day(_) => None,
+            | GroupKey::Day(_)
+            | GroupKey::Page(_) => None,
         }
     }
 
@@ -315,6 +322,17 @@ impl Grouping {
                     ids.push(*id);
                 }
                 Some(Value::Choices(ids))
+            }
+            GroupKey::Page(page) => {
+                let mut pages = match old {
+                    Some(Value::Pages(pages)) => pages.clone(),
+                    _ => Vec::new(),
+                };
+                pages.retain(|page| Some(&GroupKey::Page(*page)) != from);
+                if !pages.contains(page) {
+                    pages.push(*page);
+                }
+                Some(Value::Pages(pages))
             }
             GroupKey::Choice(id) => Some(Value::Choice(*id)),
             GroupKey::Status(group) => {

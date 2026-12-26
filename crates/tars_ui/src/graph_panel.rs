@@ -2,7 +2,10 @@
 
 mod form;
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task, Window, div,
@@ -17,7 +20,9 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 use tars_core::{PageId, Tag};
-use tars_graph::{Graph, GraphEvent, GraphSettings, GraphSource, GraphView, NodeKey};
+use tars_graph::{
+    Graph, GraphEvent, GraphPage, GraphSettings, GraphSource, GraphTarget, GraphView, NodeKey,
+};
 use tars_store::Result;
 
 use self::form::{Form, Section};
@@ -93,6 +98,14 @@ pub(crate) struct GraphPanel {
     /// Parts of the settings that are folded away.
     folded: Vec<Section>,
     _subscriptions: [Subscription; 3],
+}
+
+/// Lines to pages that are not in the graph are left out of it later.
+fn add_relations(pages: &mut [GraphPage], related: &HashMap<PageId, Vec<PageId>>) {
+    for page in pages {
+        let to = related.get(&page.page).into_iter().flatten();
+        page.links.extend(to.copied().map(GraphTarget::Page));
+    }
 }
 
 impl EventEmitter<GraphPanelEvent> for GraphPanel {}
@@ -254,7 +267,8 @@ impl GraphPanel {
     fn read_library(&self, cx: &Context<Self>) -> Task<Result<Graph>> {
         let library = self.library.read(cx);
         let settings = self.settings.clone();
-        let pages = library.graph_pages(&settings.hidden_folders);
+        let mut pages = library.graph_pages(&settings.hidden_folders);
+        let related = settings.relations.then(|| library.related_pages());
         let found = library.find_for_graph(&settings.search);
         let groups: Vec<_> = settings
             .groups
@@ -266,6 +280,9 @@ impl GraphPanel {
         cx.background_spawn(async move {
             if is_empty {
                 return Ok(Graph::default());
+            }
+            if let Some(related) = related {
+                add_relations(&mut pages, &related.await?);
             }
             let found: Option<HashSet<PageId>> = found.await?;
             let mut colors = Vec::with_capacity(groups.len());

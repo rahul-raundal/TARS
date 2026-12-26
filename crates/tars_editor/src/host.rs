@@ -46,6 +46,8 @@ pub struct WebPage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewDatabase {
     Blank(Layout),
+    /// The rows of another database, with views of its own.
+    Linked(PageId),
     /// The text of a table: the names of its columns, and its lines.
     Filled {
         names: Vec<String>,
@@ -113,6 +115,11 @@ pub trait PageHost {
 
     fn is_database(&self, _: PageId, _: &App) -> bool {
         false
+    }
+
+    /// Databases whose name fits what was typed.
+    fn find_databases(&self, _: &str, _: &App) -> Vec<FoundPage> {
+        Vec::new()
     }
 
     /// Makes a database with this ID inside the open page.

@@ -6,6 +6,8 @@
 mod actions;
 mod ask_prompt;
 mod attachments;
+mod button_form;
+mod button_run;
 mod database;
 mod dates;
 mod drag;
@@ -24,6 +26,7 @@ mod outline;
 mod page_head;
 mod page_host;
 mod page_options;
+mod page_picker;
 mod picture_view;
 mod search_box;
 mod settings;
@@ -31,6 +34,7 @@ mod sidebar;
 mod smart_folder_form;
 mod startup_error;
 mod theme;
+mod value_box;
 mod web_view;
 
 use gpui::App;

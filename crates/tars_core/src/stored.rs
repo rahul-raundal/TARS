@@ -9,7 +9,7 @@ use crate::{
 /// kind of block except paragraphs, and colours. Version 4 added mentions and
 /// blocks that are pages. Version 5 added tables, columns, synced blocks, code,
 /// captions, pictures, files, bookmarks, contents and breadcrumbs.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const DIVIDER: &str = "divider";
 const SUB_PAGE: &str = "page";
 const PAGE_LINK: &str = "page_link";
@@ -25,6 +25,7 @@ const MEDIA: &str = "media";
 const BOOKMARK: &str = "bookmark";
 const EMBED: &str = "embed";
 const EQUATION: &str = "equation";
+const BUTTON: &str = "button";
 
 /// A block as it is written in the database and on the clipboard. The ID is kept
 /// separately.
@@ -163,6 +164,10 @@ impl StoredBlock {
                 body.source = Some(source.to_string());
                 EQUATION
             }
+            BlockKind::Button(steps) => {
+                body.source = Some(steps.to_string());
+                BUTTON
+            }
             BlockKind::Page { page, title, role } => {
                 body.page = Some(page.to_string());
                 body.title = Some(title.to_string());
@@ -261,6 +266,7 @@ fn read(kind: &str, body: Body) -> Option<BlockKind> {
         BOOKMARK => return Some(BlockKind::Bookmark(Box::new(body.bookmark?))),
         EMBED => return Some(BlockKind::Embed(Box::new(body.embed?))),
         EQUATION => return Some(BlockKind::Equation(body.source?.into())),
+        BUTTON => return Some(BlockKind::Button(body.source?.into())),
         TABLE => {
             let table = body.table?;
             return Some(BlockKind::Table(Table {
@@ -380,6 +386,8 @@ mod tests {
         }
         let divider = Block::divider().at_depth(1);
         assert_eq!(read_back(&divider), divider);
+        let button = Block::new(BlockKind::Button(r#"{"label":"नया"}"#.into()));
+        assert_eq!(read_back(&button), button);
         for role in [PageRole::SubPage, PageRole::Inline, PageRole::Link] {
             let page = Block::page(PageId::new(), "नोट", role).at_depth(1);
             assert_eq!(read_back(&page), page);
@@ -417,7 +425,7 @@ mod tests {
     fn what_cannot_be_read_is_kept_unchanged() {
         for (kind, body) in [
             ("hologram", r#"{"v":3,"text":"a"}"#),
-            ("paragraph", r#"{"v":7,"text":"a"}"#),
+            ("paragraph", r#"{"v":8,"text":"a"}"#),
             ("page", r#"{"v":4,"page":"x","title":"a"}"#),
             (
                 "paragraph",

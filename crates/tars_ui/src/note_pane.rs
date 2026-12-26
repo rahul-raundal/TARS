@@ -7,9 +7,10 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, Focusable as _,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rems, SharedString, Subscription,
-    Task, WeakEntity, Window, anchored, canvas, deferred, div, prelude::*, px, relative, rems,
+    Anchor, AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter,
+    Focusable as _, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rems, SharedString,
+    Subscription, Task, WeakEntity, Window, anchored, canvas, deferred, div, prelude::*, px,
+    relative, rems,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, WindowExt as _,
@@ -17,6 +18,7 @@ use gpui_component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    notification::Notification,
     scroll::ScrollableElement as _,
     v_flex,
 };
@@ -32,6 +34,8 @@ use tars_store::Copies;
 use crate::{
     actions::{self, ClosePeek, NextRow, PreviousRow},
     ask_prompt::{AskClosed, AskPrompt},
+    button_form::{ButtonPlace, open_button_form},
+    button_run::{self, Pressed},
     database::{DatabaseView, OpenRow, Opener, Place},
     dates,
     find_bar::{FindBar, FindClosed},
@@ -75,6 +79,8 @@ pub(crate) enum NotePaneEvent {
     OpenPage(PageLink),
     /// The user clicked a tag.
     OpenTag(Tag),
+    /// The user wants a new note like this one.
+    UseTemplate(PageId),
 }
 
 enum OpenNote {
@@ -198,12 +204,12 @@ impl NotePane {
             cx.subscribe_in(&library, window, Self::library_event),
             // Other windows and the sidebar work with what is saved.
             cx.on_blur(&editor_focus, window, |this, _, cx| {
-                this.save(cx);
+                this.save_text(cx);
                 // A menu may have opened over a web page.
                 cx.notify();
             }),
             cx.on_focus(&editor_focus, window, |_, _, cx| cx.notify()),
-            cx.on_blur(&title_focus, window, |this, _, cx| this.save(cx)),
+            cx.on_blur(&title_focus, window, |this, _, cx| this.save_text(cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     // "Tomorrow" may be today by now.
@@ -245,6 +251,12 @@ impl NotePane {
                     sync,
                     deletes,
                 } => this.confirm_end_sync(*block, *sync, *deletes, window, cx),
+                EditorEvent::PressButton { block, steps } => {
+                    this.press_button(*block, steps, window, cx);
+                }
+                EditorEvent::EditButton { block, steps } => {
+                    this.edit_button(*block, steps, window, cx);
+                }
             }),
             cx.on_app_quit(|this, cx| {
                 this.save(cx);
@@ -622,15 +634,22 @@ impl NotePane {
             let timer = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SAVE_DELAY).await;
                 // An error here only means the window is closing.
-                this.update(cx, |this, cx| this.save(cx)).ok();
+                this.update(cx, |this, cx| this.save_text(cx)).ok();
             });
             self.save_state = SaveState::Waiting { _timer: timer };
         }
     }
 
-    /// Queues the open note for saving if it has changed.
+    /// Queues everything for saving that has changed, also what is still being
+    /// typed in the cells of databases.
     pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
         self.save_databases(cx);
+        self.save_text(cx);
+    }
+
+    /// Saves the title and the text only, so that the editor of a cell that was
+    /// just opened stays open.
+    fn save_text(&mut self, cx: &mut Context<Self>) {
         if matches!(self.save_state, SaveState::Saved) {
             return;
         }
@@ -741,6 +760,7 @@ impl NotePane {
         let events = cx.subscribe(&pane, |_, _, event: &NotePaneEvent, cx| match event {
             NotePaneEvent::OpenPage(link) => cx.emit(NotePaneEvent::OpenPage(*link)),
             NotePaneEvent::OpenTag(tag) => cx.emit(NotePaneEvent::OpenTag(tag.clone())),
+            NotePaneEvent::UseTemplate(page) => cx.emit(NotePaneEvent::UseTemplate(*page)),
         });
         pane.update(cx, |pane, cx| pane.open(Some(row), focus, window, cx));
         self.peek = Some(Peek {
@@ -961,6 +981,109 @@ impl NotePane {
             || self.find.is_some();
         self.editor
             .update(cx, |editor, cx| editor.cover_web_pages(covered, cx));
+    }
+
+    // Buttons
+
+    fn press_button(
+        &mut self,
+        block: BlockId,
+        steps: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(button) = tars_data::Button::from_json(steps) else {
+            return;
+        };
+        if self.page().is_none_or(|page| self.is_deleted(page, cx)) {
+            return;
+        }
+        // The steps may read or change this page.
+        self.save(cx);
+        let (editor, pane) = (self.editor.clone(), cx.weak_entity());
+        let insert = Rc::new(move |place, blocks, window: &mut Window, cx: &mut App| {
+            editor.update(cx, |editor, cx| {
+                editor.insert_for_button(block, place, blocks, window, cx)
+            })
+        });
+        let open = Rc::new(move |page, _: &mut Window, cx: &mut App| {
+            // An error here only means the window is closing.
+            pane.update(cx, |_, cx| {
+                cx.emit(NotePaneEvent::OpenPage(PageLink::page(page)));
+            })
+            .ok();
+        });
+        let pressed = Pressed {
+            library: self.library.clone(),
+            row: self.page(),
+            insert: Some(insert),
+            open,
+        };
+        button_run::run(pressed, button.steps, window, cx);
+    }
+
+    fn edit_button(
+        &mut self,
+        block: BlockId,
+        steps: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(button) = tars_data::Button::from_json(steps) else {
+            let text = "This button was made by a newer version of Tars.";
+            return window.push_notification(Notification::warning(text), cx);
+        };
+        let library = self.library.read(cx);
+        let place = ButtonPlace {
+            database: self.page().and_then(|page| library.database_of(page)),
+            is_block: true,
+        };
+        let editor = self.editor.clone();
+        let done = Rc::new(
+            move |button: tars_data::Button, window: &mut Window, cx: &mut App| match button
+                .to_json()
+            {
+                Ok(steps) => editor.update(cx, |editor, cx| {
+                    editor.set_button(block, steps.into(), window, cx);
+                }),
+                Err(error) => tracing::error!("could not keep a button: {error}"),
+            },
+        );
+        open_button_form(self.library.clone(), place, &button, done, window, cx);
+    }
+
+    /// Tells that this page is only there to be copied.
+    fn template_banner(&self, page: PageId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let library = self.library.read(cx);
+        let database = library.database_of(page);
+        let text = match database.and_then(|database| library.note(database)) {
+            Some(database) => {
+                let name = database.display_title();
+                format!("This is a template for new pages in {name}.")
+            }
+            None => "This is a template. It is not among your notes.".into(),
+        };
+        h_flex()
+            .mx_6()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .text_sm()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().muted)
+            .child(div().flex_1().child(text))
+            .when(database.is_none(), |banner| {
+                banner.child(
+                    Button::new("use-template")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(IconName::Plus))
+                        .label("New note from this")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(NotePaneEvent::UseTemplate(page));
+                        })),
+                )
+            })
     }
 
     // Synced blocks
@@ -1536,6 +1659,7 @@ impl Render for NotePane {
         let text_size = text_size(&self.library, cx);
         let library = self.library.read(cx);
         let shows_outline = library.settings().show_outline;
+        let is_template = library.note(page).is_some_and(|note| note.is_template);
         let (look, icon, cover) = library
             .note(page)
             .map(|note| (note.look, note.icon.clone(), note.cover.clone()))
@@ -1556,6 +1680,9 @@ impl Render for NotePane {
             .children(cover)
             .child(self.top_line(page, cx))
             .when(deleted, |pane| pane.child(self.deleted_banner(page, cx)))
+            .when(is_template && !deleted, |pane| {
+                pane.child(self.template_banner(page, cx))
+            })
             .when(!readable, |pane| {
                 pane.child(
                     div()
@@ -1596,9 +1723,9 @@ impl Render for NotePane {
                         div()
                             .id("properties")
                             // Room is left for the text of the page.
-                            .max_h(window.viewport_size().height * 0.4)
-                            .overflow_y_scroll()
+                            .max_h(window.viewport_size().height * 0.5)
                             .child(properties)
+                            .overflow_y_scrollbar()
                     })),
             )
             .child(match &self.database {

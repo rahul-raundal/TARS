@@ -494,6 +494,44 @@ impl Document {
         self.finish(progress, selection, after, EditKind::Other)
     }
 
+    /// Adds blocks above or below another one, as deep as it is. At the edge of
+    /// the page they are not inside anything.
+    pub fn insert_near(
+        &mut self,
+        block: usize,
+        above: bool,
+        is_edge: bool,
+        blocks: Vec<Block>,
+        selection: Selection,
+    ) -> Option<Edit> {
+        if !self.is_editable() || block >= self.blocks.len() || blocks.is_empty() {
+            return None;
+        }
+        let (index, depth) = match (is_edge, above) {
+            (true, true) => (0, 0),
+            (true, false) => (self.blocks.len(), 0),
+            (false, true) => (block, self.blocks[block].depth),
+            (false, false) => (self.subtree(block).end, self.blocks[block].depth),
+        };
+        let count = blocks.len();
+        let blocks = blocks.into_iter().map(|block| {
+            let deep = block.depth + depth;
+            block.at_depth(deep)
+        });
+        let mut progress = Progress::default();
+        self.insert_blocks(&mut progress, index, blocks.collect());
+        // What was selected stays selected.
+        let moved = |at: Position| {
+            let is_after = at.block >= index;
+            Position::new(at.block + if is_after { count } else { 0 }, at.offset)
+        };
+        let after = Selection {
+            anchor: moved(selection.anchor),
+            head: moved(selection.head),
+        };
+        self.finish(progress, selection, after, EditKind::Other)
+    }
+
     /// Replaces a range with what was copied.
     pub fn paste(
         &mut self,
@@ -1340,6 +1378,28 @@ mod tests {
         let mut document = page(&["- xy"]);
         document.paste(&(at(0, 1)..at(0, 1)), Fragment::Blocks(plain), cursor(0, 1));
         assert_page(&document, &["- x1", "2y"]);
+    }
+
+    #[test]
+    fn blocks_are_added_near_another_one_without_moving_the_cursor() {
+        let new = page(&["- n", "    - m"]).blocks().to_vec();
+        let near = |block, above, is_edge| {
+            let mut document = page(&["a", "- b", "    - c", "d"]);
+            let edit = document.insert_near(block, above, is_edge, new.clone(), cursor(3, 1));
+            (document, edit.unwrap().selection)
+        };
+        let (document, after) = near(1, true, false);
+        assert_page(&document, &["a", "- n", "    - m", "- b", "    - c", "d"]);
+        assert_eq!(after, cursor(5, 1));
+        let (mut document, _) = near(1, false, false);
+        assert_page(&document, &["a", "- b", "    - c", "- n", "    - m", "d"]);
+        document.undo().unwrap();
+        assert_page(&document, &["a", "- b", "    - c", "d"]);
+        let (document, _) = near(0, true, true);
+        assert_page(&document, &["- n", "    - m", "a", "- b", "    - c", "d"]);
+        let (document, after) = near(3, false, true);
+        assert_page(&document, &["a", "- b", "    - c", "d", "- n", "    - m"]);
+        assert_eq!(after, cursor(3, 1));
     }
 
     #[test]

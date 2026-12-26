@@ -7,7 +7,7 @@ use merman::{
 };
 use resvg::usvg;
 
-use crate::{MediaError, Picture, Result, draw_svg, guarded};
+use crate::{MediaError, Picture, Result, draw_map, draw_svg, guarded};
 
 /// Looking for the fonts of the computer takes a while.
 static FONTS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
@@ -45,6 +45,24 @@ pub fn diagram(source: &str, is_dark: bool, scale: f32) -> Result<Picture> {
         };
         draw_svg(&usvg::Tree::from_str(&svg, &FONTS)?, scale)
     })
+}
+
+/// Draws the SVG of a chart at `scale` times its own size.
+pub fn chart(svg: &str, scale: f32) -> Result<Picture> {
+    guarded(|| draw_svg(&chart_tree(svg)?, scale))
+}
+
+/// The same as a PNG file.
+pub fn chart_png(svg: &str, scale: f32) -> Result<Vec<u8>> {
+    guarded(|| {
+        let picture = draw_map(&chart_tree(svg)?, scale)?;
+        let png = picture.encode_png();
+        png.map_err(|error| MediaError::Source(error.to_string()))
+    })
+}
+
+fn chart_tree(svg: &str) -> Result<usvg::Tree> {
+    Ok(usvg::Tree::from_str(&with_fonts(svg), &FONTS)?)
 }
 
 /// Leaves out the coloured sheet behind a diagram, as it is drawn on a block
@@ -103,7 +121,14 @@ fn add_text(out: &mut String, text: &str, in_text: bool) {
         return out.push_str(text);
     }
     let mut open = None;
+    // Whether this is inside something like `&amp;`, which must stay whole.
+    let mut in_entity = false;
     for char in text.chars() {
+        if in_entity || char == '&' {
+            in_entity = char != ';';
+            out.push(char);
+            continue;
+        }
         // Spaces and marks stay with the letters before them.
         let font = if char.is_alphanumeric() || font_for(char).is_some() {
             font_for(char)
@@ -131,6 +156,21 @@ fn add_text(out: &mut String, text: &str, in_text: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn charts_are_drawn_and_written_as_png() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+            <rect width="40" height="20" fill="#ff0000"/><text x="2" y="12">हिन्दी &amp; A</text></svg>"##;
+        let picture = chart(svg, 2.).unwrap();
+        assert_eq!((picture.width, picture.height), (80, 40));
+        // Blue, green, red, alpha.
+        assert_eq!(&picture.pixels[..4], [0, 0, 255, 255]);
+        let png = chart_png(svg, 1.).unwrap();
+        let read = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(read.dimensions(), (40, 20));
+        assert_eq!(read.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert!(chart("<svg", 1.).is_err());
+    }
 
     #[test]
     fn diagrams_are_drawn_in_both_looks() {

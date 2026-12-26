@@ -77,7 +77,7 @@ impl Database {
             .prepare(
                 "SELECT id, folder_id, title, preview, created_at, edited_at, deleted_at, pinned,
                      font, small_text, full_width, parent_id, locked, favorite, opened_at,
-                     checklist, icon, cover
+                     checklist, icon, cover, is_template
                  FROM pages ORDER BY id",
             )?
             .query_map([], read_note)?
@@ -451,12 +451,12 @@ pub(crate) fn write_note(connection: &Connection, note: &NoteSummary) -> Result<
             "INSERT INTO pages
                  (id, folder_id, title, preview, created_at, edited_at, deleted_at, pinned,
                   font, small_text, full_width, parent_id, locked, favorite, opened_at,
-                  checklist, icon, cover)
+                  checklist, icon, cover, is_template)
              VALUES
                  (:id, :folder, :title, :preview, :created, :edited, :deleted, :pinned,
                   :font, :small_text, :full_width,
                   (SELECT id FROM pages WHERE id = :parent), :locked, :favorite, :opened,
-                  :checklist, :icon, :cover)
+                  :checklist, :icon, :cover, :is_template)
              ON CONFLICT (id) DO UPDATE SET
                  folder_id = excluded.folder_id,
                  title = excluded.title,
@@ -474,7 +474,8 @@ pub(crate) fn write_note(connection: &Connection, note: &NoteSummary) -> Result<
                  opened_at = excluded.opened_at,
                  checklist = excluded.checklist,
                  icon = excluded.icon,
-                 cover = excluded.cover",
+                 cover = excluded.cover,
+                 is_template = excluded.is_template",
         )?
         .execute(named_params! {
             ":id": note.id.to_string(),
@@ -495,6 +496,7 @@ pub(crate) fn write_note(connection: &Connection, note: &NoteSummary) -> Result<
             ":checklist": checklist_name(note.checklist),
             ":icon": note.icon.as_ref().map(serde_json::to_string).transpose()?,
             ":cover": note.cover.as_ref().map(serde_json::to_string).transpose()?,
+            ":is_template": note.is_template,
         })?;
     Ok(())
 }
@@ -630,6 +632,7 @@ fn read_note(row: &Row<'_>) -> rusqlite::Result<NoteSummary> {
         tags: Vec::new(),
         icon: read_picture::<PageIcon>(row, 16),
         cover: read_picture::<Cover>(row, 17),
+        is_template: row.get(18)?,
         thumbnail: None,
     })
 }

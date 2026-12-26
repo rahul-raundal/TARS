@@ -7,7 +7,6 @@ use tars_core::{
     Block, BlockId, BlockKind, EditKind, MENTION, Mention, PageId, PageLink, PageRole, Place,
     Position, RichText, Selection, Tag, find_all,
 };
-use tars_data::Layout;
 
 use super::{Editor, EditorEvent, typed_text};
 use crate::{NewDatabase, actions::*, movement};
@@ -263,7 +262,7 @@ impl Editor {
     pub(super) fn add_database(
         &mut self,
         typed: &Range<Position>,
-        layout: Layout,
+        new_database: NewDatabase,
         role: PageRole,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -279,7 +278,7 @@ impl Editor {
         };
         let mut added = false;
         // Before the block, which is drawn with it.
-        host.create_database(page, NewDatabase::Blank(layout), cx);
+        host.create_database(page, new_database, cx);
         self.edit(window, cx, |document, selection| {
             let edit = document.insert_new(typed, new, selection)?;
             added = true;
@@ -568,6 +567,7 @@ fn page_in(block: &Block) -> Option<PageLink> {
         | BlockKind::Bookmark(_)
         | BlockKind::Embed(_)
         | BlockKind::Equation(_)
+        | BlockKind::Button(_)
         | BlockKind::Unknown { .. } => None,
     }
 }

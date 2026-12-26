@@ -45,6 +45,7 @@ fn outline(page: &Harness) -> Vec<String> {
                     BlockKind::Contents => "contents".into(),
                     BlockKind::Breadcrumb => "breadcrumb".into(),
                     BlockKind::Divider => "divider".into(),
+                    BlockKind::Button(_) => "button".into(),
                     BlockKind::Page { .. } => "page".into(),
                     BlockKind::Unknown { .. } => "unknown".into(),
                 };

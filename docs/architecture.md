@@ -45,7 +45,7 @@ Tars/
     tars_store/   SQLite, migrations, search, attachments         (no GPUI)
     tars_media/   equations, diagrams, code colours, PDF, video,
                   small pictures, downloads                       (no GPUI)
-    tars_data/    properties, filters, sorts, formulas            (no GPUI)
+    tars_data/    properties, filters, sorts, formulas, charts    (no GPUI)
   docs/
 ```
 
@@ -90,15 +90,15 @@ Permanent IDs and operations also leave the door open for sync later. Sync itsel
 
 ## Storage
 
-`pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. `0004_files_and_synced_blocks.sql` added icons, covers, files and synced blocks. `0005_databases.sql` added databases. Columns below that it lacks come with the phase that needs them.
+`pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. `0004_files_and_synced_blocks.sql` added icons, covers, files and synced blocks. `0005_databases.sql` added databases. `0006_templates_and_linked_databases.sql` added templates, the settings of a database, and databases that show the rows of another one. Columns below that it lacks come with the phase that needs them.
 
 One database in the user's local app data folder, plus an `attachments` folder with files named by content hash.
 
 | Table | Holds |
 |---|---|
-| `pages` | Title, icon, cover, folder or parent page, created, edited, deleted, last opened, pinned, place among the favourites, checklist state, font, small text, full width, edit lock (P05), encrypted flag (L25) |
+| `pages` | Title, icon, cover, folder or parent page, created, edited, deleted, last opened, pinned, place among the favourites, checklist state, font, small text, full width, edit lock (P05), whether it is a template, encrypted flag (L25) |
 | `folders` | Name, parent, sort settings, and rules when it is a smart folder |
-| `blocks` | Page, position, depth, type, JSON body with a version number. Bodies are version 6, which added databases inside a page. Older versions still open |
+| `blocks` | Page, position, depth, type, JSON body with a version number. Bodies are version 7, which added buttons. Older versions still open |
 | `settings` | One JSON value for each key |
 | `links` | From page and block, to page (may be empty) and block, typed title, kind. A copy of what is in the blocks |
 | `page_tags` | The tags of each page, also a copy. A tag exists while a page has it, so there is no `tags` table |
@@ -107,7 +107,7 @@ One database in the user's local app data folder, plus an `attachments` folder w
 | `page_files` | The files and websites of each page with their names, also a copy |
 | `synced`, `synced_blocks` | Content shown in more than one place |
 | `synced_places` | Which pages show it, also a copy |
-| `databases` | Marks a page as a database: its two locks and the next unique ID |
+| `databases` | Marks a page as a database: its two locks, the next unique ID, settings for sub-items, dependencies and the usual template as JSON, and the database whose rows it shows if it is a linked one |
 | `properties` | Name, kind, order, whether pages show it, settings such as the options of a select as JSON, and when it was deleted |
 | `views` | Name, layout and order, with its columns, filters, sorts, groups and totals as JSON |
 | `database_rows` | Unique ID and place of each row. The row itself is an entry in `pages`, with the database as its parent |
@@ -122,6 +122,12 @@ Rules:
 - A page is a row while its parent is a database. If it moves away, its values stay and come back with it. Rows are left out of the lists of notes, except in search and the graph.
 - A deleted property keeps its values until the database is deleted, so it can be restored.
 - Filtering, sorting and grouping happen in `tars_data`, in memory. A database loads its rows when it is first shown. SQL never looks inside a cell.
+- A linked database has only views. Its properties and rows are those of its source, so an edit in either place shows in both. When the source is deleted for good, a linked page stays but is no longer a database.
+- Both sides of a two-way relation are stored. They are always changed together, in one transaction and one undo step.
+- Results of formulas and rollups are never stored. `World` in `tars_data` works them out from the databases they lead to, each cell once. A cell that needs itself shows an error, chains may be 15 properties deep, and the work and length of one cell are limited, so a formula can't hang the app.
+- Formulas are stored with the IDs of properties, so renaming one breaks nothing.
+- A template is a page that is in no list, search or graph. The template of a row belongs to its database.
+- Charts are drawn once in `tars_data` as shapes. The screen and the saved PNG and SVG files use the same shapes.
 - Every change to a database is one `Edit` with an opposite, which undo applies. A change is saved in one transaction.
 - All windows share one `Library`. A window that saves a note tells the others, which reload it unless the user is typing there.
 - A file that no note has used for 30 days is deleted at the next start, before a note opens. Until then undo and Recently Deleted can bring it back.

@@ -4,7 +4,7 @@ use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, ObjectFit, SharedString,
-    Stateful, Window, canvas, div, img, list, prelude::*, rems,
+    Stateful, Window, div, img, list, prelude::*, rems,
 };
 use gpui_component::{
     ActiveTheme as _, Sizable as _,
@@ -17,17 +17,18 @@ use gpui_kit_assets::IconName;
 use jiff::Timestamp;
 use tars_core::{FileHash, PageId};
 use tars_data::{
-    CardPreview, CardSize, Cards, Grouping, Layout, Property, PropertyKind, Row, Schema, Value,
-    View,
+    CardPreview, CardSize, Cards, GroupKey, Grouping, Layout, Property, PropertyKind, Row, Schema,
+    Value, View,
 };
 
 use super::{
-    DatabaseView, DraggedRow, Excerpt, INLINE_ITEMS, Item, Place,
+    At, DatabaseView, DraggedRow, Excerpt, INLINE_ITEMS, Item, Place,
     cell::{Lines, first_picture, render_value, tag_color},
-    panels::DraggedGroup,
+    measure,
+    panels::{DraggedGroup, Which},
+    table::row_color,
 };
 use crate::{
-    dates,
     drag::DragLabel,
     icons::{SmallPicture, page_icon, symbol, thumbnail},
     library::databases::clock,
@@ -41,6 +42,8 @@ const INLINE_CARDS: usize = 8;
 /// In rems.
 const INLINE_HEIGHT: f32 = 34.;
 const CARD_GAP: f32 = 0.6;
+/// Cards in one part of a column, if the board has groups in both directions.
+const LANE_CARDS: usize = 30;
 
 const fn card_width(size: CardSize) -> f32 {
     match size {
@@ -65,6 +68,8 @@ struct CardShape {
     /// The visible properties, apart from the title.
     properties: Vec<Property>,
     shows_title: bool,
+    /// Whether rows can have others under them.
+    is_nested: bool,
     can_edit: bool,
 }
 
@@ -82,6 +87,7 @@ impl DatabaseView {
             cards: view.cards,
             properties,
             shows_title,
+            is_nested: self.is_nested(schema, view),
             can_edit: self.access(cx).rows,
         })
     }
@@ -98,7 +104,7 @@ impl DatabaseView {
         let shape = self.card_shape(schema, view, cx);
         let margin = self.margin();
         if view.layout == Layout::Gallery {
-            let room = self.width.get() / window.rem_size();
+            let room = self.cards_place.get().size.width / window.rem_size();
             let width = card_width(view.cards.size);
             let fitting = ((room + CARD_GAP) / (width + CARD_GAP)) as usize;
             if self.cards_in_row != fitting.max(1) {
@@ -106,18 +112,7 @@ impl DatabaseView {
                 self.build_items(cx);
             }
         }
-        let width = self.width.clone();
-        let entity = cx.entity_id();
-        let measure = canvas(
-            move |bounds, _, cx| {
-                if width.replace(bounds.size.width) != bounds.size.width {
-                    cx.notify(entity);
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .size_full();
+        let measure = measure(self.cards_place.clone(), cx);
         let is_page = self.place == Place::Page;
         let area = div()
             .debug_selector(|| "cards".into())
@@ -164,14 +159,12 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match item {
-            Item::Heading(group) => self.heading(group, cx),
-            Item::Row { group, row } => self.list_row(row, group, shape, window, cx),
-            Item::Cards { group, first } => {
+            Item::Heading(at) => self.heading(at, cx),
+            Item::Row { at, row, depth } => self.list_row(row, at, depth, shape, window, cx),
+            Item::Cards { at, first } => {
                 let in_row = self.cards_in_row;
                 let rows: Vec<_> = self
-                    .shown
-                    .groups
-                    .get(group)
+                    .group_at(at)
                     .map(|group| {
                         let rows = group.rows.iter().skip(first).take(in_row);
                         rows.copied().collect()
@@ -181,7 +174,7 @@ impl DatabaseView {
                 let cards: Vec<_> = rows
                     .into_iter()
                     .map(|row| {
-                        let card = self.card(row, group, shape, window, cx);
+                        let card = self.card(row, at, shape, window, cx);
                         div().flex_1().min_w_0().child(card)
                     })
                     .collect();
@@ -194,22 +187,27 @@ impl DatabaseView {
                     .children((0..empty).map(|_| div().flex_1().min_w_0()))
                     .into_any_element()
             }
-            Item::New(group) => self.new_line(group, 0., cx),
-            Item::Totals(_) => div().into_any_element(),
+            Item::New(at) => self.new_line(at, 0., cx),
+            Item::NewChild { parent, depth } => self.new_child(parent, depth, 0., cx),
+            Item::Lane(_) | Item::Totals(_) => div().into_any_element(),
         }
     }
 
     fn list_row(
         &self,
         row: PageId,
-        group: usize,
+        at: At,
+        depth: u8,
         shape: &CardShape,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(values) = self.library.read(cx).row(row) else {
+        let Some(values) = self.row(row, cx) else {
             return div().into_any_element();
         };
+        let toggle = shape
+            .is_nested
+            .then(|| self.nest_toggle(row, self.nest(row, depth), "line", cx));
         let title = self.title_line(&values, cx);
         let library = self.library.clone();
         let zone = clock().zone;
@@ -219,9 +217,35 @@ impl DatabaseView {
             .filter_map(|property| {
                 let value = values.cell(property, &zone);
                 let value = value.as_deref();
-                let shown = render_value(row, property, value, Lines::One, &library, window, cx)?;
+                let shown = match &property.kind {
+                    PropertyKind::Button(button) => self.row_button(row, property.id, button, cx),
+                    PropertyKind::Title
+                    | PropertyKind::Text
+                    | PropertyKind::Number(_)
+                    | PropertyKind::Select(_)
+                    | PropertyKind::MultiSelect(_)
+                    | PropertyKind::Status(_)
+                    | PropertyKind::Date(_)
+                    | PropertyKind::Checkbox
+                    | PropertyKind::Url
+                    | PropertyKind::Email
+                    | PropertyKind::Phone
+                    | PropertyKind::Files
+                    | PropertyKind::CreatedTime(_)
+                    | PropertyKind::EditedTime(_)
+                    | PropertyKind::UniqueId { .. }
+                    | PropertyKind::Relation(_)
+                    | PropertyKind::Rollup(_)
+                    | PropertyKind::Formula(_)
+                    | PropertyKind::Place => {
+                        render_value(row, property, value, Lines::One, &library, window, cx)?
+                    }
+                };
                 Some(
                     div()
+                        .when_some(self.cell_color(row, property, cx), |cell, color| {
+                            cell.px_1().rounded_sm().bg(color)
+                        })
                         .flex_none()
                         .max_w(rems(14.))
                         .overflow_hidden()
@@ -231,17 +255,27 @@ impl DatabaseView {
             .collect();
         let hover = cx.theme().accent;
         let muted = cx.theme().muted_foreground;
+        let color = self.row_background(row, cx);
         self.opens(
             h_flex()
-                .id(SharedString::from(format!("line-{group}-{row}")))
+                .id(SharedString::from(format!("line-{}-{row}", at.name())))
+                .group("line")
                 .debug_selector(|| format!("row-{}", values.title))
                 .w_full()
                 .min_h(rems(2.1))
                 .px_1p5()
                 .gap_3()
                 .rounded(cx.theme().radius)
+                .when_some(color, |line, color| line.bg(color))
                 .hover(move |line| line.bg(hover))
-                .child(div().flex_1().min_w(rems(6.)).child(title))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w(rems(6.))
+                        .gap_1()
+                        .children(toggle)
+                        .child(title),
+                )
                 .child(
                     h_flex()
                         .min_w_0()
@@ -251,15 +285,32 @@ impl DatabaseView {
                         .children(properties),
                 ),
             &values,
-            group,
+            at,
             shape.can_edit,
             cx,
         )
         .into_any_element()
     }
 
+    /// The colour that a rule gives a row.
+    fn row_background(&self, row: PageId, cx: &Context<Self>) -> Option<gpui::Hsla> {
+        let color = self.shown.colors.get(&row)?.row?;
+        Some(row_color(color, cx))
+    }
+
+    fn cell_color(
+        &self,
+        row: PageId,
+        property: &Property,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Hsla> {
+        let cells = &self.shown.colors.get(&row)?.cells;
+        let (_, color) = cells.iter().find(|(id, _)| *id == property.id)?;
+        Some(row_color(*color, cx))
+    }
+
     /// The icon and the title of a row.
-    fn title_line(&self, row: &Row, cx: &mut Context<Self>) -> Div {
+    pub(super) fn title_line(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let is_untitled = row.title.trim().is_empty();
         let note = self.library.read(cx).note(row.page);
@@ -277,25 +328,21 @@ impl DatabaseView {
     }
 
     /// Makes something open its row, show the row's menu and be dragged.
-    fn opens(
+    pub(super) fn opens(
         &self,
         area: Stateful<Div>,
         row: &Row,
-        group: usize,
+        at: At,
         can_edit: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let page = row.page;
         let label = self.row_label(row);
-        let key = self
-            .shown
-            .groups
-            .get(group)
-            .and_then(|group| group.key.clone());
+        let keys = self.keys_at(at);
         let dragged = DraggedRow {
             database: self.page,
             row: page,
-            group: key.clone(),
+            groups: keys.clone(),
         };
         area.cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -318,7 +365,7 @@ impl DatabaseView {
                     move |this, dragged: &DraggedRow, window, cx| {
                         // The column around it takes rows as well.
                         cx.stop_propagation();
-                        this.drop_row(dragged, Some(page), key.as_ref(), window, cx);
+                        this.drop_row(dragged, Some(page), &keys, window, cx);
                     },
                 ))
             })
@@ -329,12 +376,12 @@ impl DatabaseView {
     fn card(
         &mut self,
         row: PageId,
-        group: usize,
+        at: At,
         shape: &CardShape,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(values) = self.library.read(cx).row(row) else {
+        let Some(values) = self.row(row, cx) else {
             return div().into_any_element();
         };
         let preview = self.preview(&values, shape, window, cx);
@@ -354,16 +401,49 @@ impl DatabaseView {
                     let name = SharedString::from(property.name.clone());
                     return Some(h_flex().gap_1p5().children(shown).child(name));
                 }
-                let shown = render_value(row, property, value, Lines::Wrap, &library, window, cx)?;
-                Some(div().min_w_0().overflow_hidden().child(shown))
+                let shown = match &property.kind {
+                    PropertyKind::Button(button) => self.row_button(row, property.id, button, cx),
+                    PropertyKind::Title
+                    | PropertyKind::Text
+                    | PropertyKind::Number(_)
+                    | PropertyKind::Select(_)
+                    | PropertyKind::MultiSelect(_)
+                    | PropertyKind::Status(_)
+                    | PropertyKind::Date(_)
+                    | PropertyKind::Checkbox
+                    | PropertyKind::Url
+                    | PropertyKind::Email
+                    | PropertyKind::Phone
+                    | PropertyKind::Files
+                    | PropertyKind::CreatedTime(_)
+                    | PropertyKind::EditedTime(_)
+                    | PropertyKind::UniqueId { .. }
+                    | PropertyKind::Relation(_)
+                    | PropertyKind::Rollup(_)
+                    | PropertyKind::Formula(_)
+                    | PropertyKind::Place => {
+                        render_value(row, property, value, Lines::Wrap, &library, window, cx)?
+                    }
+                };
+                let color = self.cell_color(row, property, cx);
+                Some(
+                    h_flex().child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when_some(color, |cell, color| cell.px_1().rounded_sm().bg(color))
+                            .child(shown),
+                    ),
+                )
             })
             .collect();
+        let color = self.row_background(row, cx);
         let theme = cx.theme();
         let hover = theme.accent.opacity(0.5);
         let title = shape.shows_title.then(|| self.title_line(&values, cx));
         let theme = cx.theme();
         let card = v_flex()
-            .id(SharedString::from(format!("card-{group}-{row}")))
+            .id(SharedString::from(format!("card-{}-{row}", at.name())))
             .debug_selector(|| format!("card-{}", values.title))
             .group("card")
             .relative()
@@ -374,6 +454,7 @@ impl DatabaseView {
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
+            .when_some(color, |card, color| card.bg(color))
             .shadow_xs()
             .hover(move |card| card.bg(hover))
             .children(preview)
@@ -386,7 +467,7 @@ impl DatabaseView {
                         .children(properties),
                 ),
             );
-        self.opens(card, &values, group, shape.can_edit, cx)
+        self.opens(card, &values, at, shape.can_edit, cx)
             .into_any_element()
     }
 
@@ -474,7 +555,7 @@ impl DatabaseView {
         if self.excerpts_load.is_some() || is_current(self, row.page, row.edited_at) {
             return;
         }
-        let rows: Vec<_> = self.shown_rows().collect();
+        let rows: Vec<_> = self.shown_rows();
         let start = rows.iter().position(|one| *one == row.page).unwrap_or(0);
         let library = self.library.read(cx);
         let missing: Vec<_> = rows
@@ -545,6 +626,14 @@ impl DatabaseView {
         };
         let shape = self.card_shape(schema, view, cx);
         let groups = self.shown.groups.len();
+        if self
+            .shown
+            .groups
+            .iter()
+            .any(|group| !group.inner.is_empty())
+        {
+            return self.lanes(grouping, property, &shape, window, cx);
+        }
         let columns: Vec<_> = (0..groups)
             .map(|group| self.board_column(group, grouping, property, &shape, window, cx))
             .collect();
@@ -571,6 +660,120 @@ impl DatabaseView {
             .into_any_element()
     }
 
+    /// The background of a column.
+    fn column_color(
+        &self,
+        group: usize,
+        grouping: &Grouping,
+        property: &Property,
+        shape: &CardShape,
+        cx: &Context<Self>,
+    ) -> gpui::Hsla {
+        let key = self.shown.groups.get(group);
+        let key = key.and_then(|group| group.key.as_ref());
+        let color = key
+            .and_then(|key| grouping.color(key, property))
+            .filter(|_| shape.cards.color_columns);
+        color.map_or_else(
+            || cx.theme().muted.opacity(0.5),
+            |color| tag_color(color, cx).opacity(0.10),
+        )
+    }
+
+    fn column_heading(
+        &self,
+        group: usize,
+        grouping: &Grouping,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (key, label) = self.group_label(At::group(group), cx)?;
+        let access = self.access(cx);
+        let total = self.shown.groups[group].total.clone();
+        let muted = cx.theme().muted_foreground;
+        let name = SharedString::from(self.key_name(grouping, &key, cx));
+        let dragged = DraggedGroup {
+            database: self.page,
+            which: Which::Outer,
+            key: key.clone(),
+        };
+        let menu = key.clone();
+        let heading = h_flex()
+            .id(("column-heading", group))
+            .group("column-heading")
+            .flex_none()
+            .px_1()
+            .gap_1p5()
+            .h(rems(1.75))
+            .child(div().min_w_0().child(label))
+            .child(div().text_color(muted).child(SharedString::from(total)))
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .invisible()
+                    .group_hover("column-heading", |buttons| buttons.visible())
+                    .when(access.views, |row| {
+                        row.child(
+                            Button::new("column-menu")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Ellipsis)
+                                .on_click(cx.listener(
+                                    move |this, event: &ClickEvent, window, cx| {
+                                        let place = event.position();
+                                        this.group_menu(Which::Outer, &menu, place, window, cx);
+                                    },
+                                )),
+                        )
+                    }),
+            );
+        Some(heading.when(access.views, |heading| {
+            heading
+                .on_drag(dragged, move |_, _, _, cx| DragLabel::new(name.clone(), cx))
+                .drag_over::<DraggedGroup>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+                .on_drop(cx.listener(move |this, dragged: &DraggedGroup, _, cx| {
+                    if dragged.database == this.page && dragged.which == Which::Outer {
+                        this.move_group(Which::Outer, &dragged.key, &key, cx);
+                    }
+                }))
+        }))
+    }
+
+    /// The line under the cards that adds another one.
+    fn new_card(&self, at: At, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let hover = cx.theme().accent;
+        let keys = self.keys_at(at);
+        let name = at.name();
+        h_flex()
+            .id("add-card")
+            .debug_selector(|| format!("new-{name}"))
+            .flex_none()
+            .px_1p5()
+            .py_1()
+            .gap_1p5()
+            .rounded(cx.theme().radius)
+            .text_color(muted)
+            .cursor_pointer()
+            .hover(move |line| line.bg(hover))
+            .child(symbol("plus", 0.85, muted))
+            .child("New")
+            .on_click(cx.listener(move |this, _, window, cx| this.add_in(&keys, window, cx)))
+            .into_any_element()
+    }
+
+    /// Lets rows be dropped into a column, after the others.
+    fn takes_rows(
+        &self,
+        area: Stateful<Div>,
+        keys: Vec<GroupKey>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        area.drag_over::<DraggedRow>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .on_drop(cx.listener(move |this, dragged: &DraggedRow, window, cx| {
+                this.drop_row(dragged, None, &keys, window, cx);
+            }))
+    }
+
     fn board_column(
         &mut self,
         group: usize,
@@ -580,20 +783,13 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some((key, label)) = self.group_label(group, cx) else {
+        let Some(heading) = self.column_heading(group, grouping, cx) else {
             return div().into_any_element();
         };
+        let at = At::group(group);
         let access = self.access(cx);
-        let one = &self.shown.groups[group];
-        let (count, total) = (one.rows.len(), one.total.clone());
-        let muted = cx.theme().muted_foreground;
-        let color = grouping
-            .color(&key, property)
-            .filter(|_| shape.cards.color_columns);
-        let background = color.map_or_else(
-            || cx.theme().muted.opacity(0.5),
-            |color| tag_color(color, cx).opacity(0.10),
-        );
+        let count = self.shown.groups[group].rows.len();
+        let background = self.column_color(group, grouping, property, shape, cx);
         let is_page = self.place == Place::Page;
         let is_long = is_page || count > INLINE_CARDS;
         let cards = if is_long {
@@ -605,11 +801,9 @@ impl DatabaseView {
                 state.clone(),
                 cx.processor(move |this, index: usize, window, cx| {
                     let row = this
-                        .shown
-                        .groups
-                        .get(group)
+                        .group_at(at)
                         .and_then(|group| group.rows.get(index).copied());
-                    let card = row.map(|row| this.card(row, group, &shape, window, cx));
+                    let card = row.map(|row| this.card(row, at, &shape, window, cx));
                     div().pb_1p5().children(card).into_any_element()
                 }),
             )
@@ -631,66 +825,12 @@ impl DatabaseView {
             let rows = self.shown.groups[group].rows.clone();
             let cards: Vec<_> = rows
                 .into_iter()
-                .map(|row| self.card(row, group, shape, window, cx))
+                .map(|row| self.card(row, at, shape, window, cx))
                 .collect();
             v_flex().gap_1p5().children(cards).into_any_element()
         };
-        let name = match &key {
-            tars_data::GroupKey::Choice(_) => "Column".into(),
-            other @ tars_data::GroupKey::Empty
-            | other @ tars_data::GroupKey::Status(_)
-            | other @ tars_data::GroupKey::Checked(_)
-            | other @ tars_data::GroupKey::Text(_)
-            | other @ tars_data::GroupKey::Number(_)
-            | other @ tars_data::GroupKey::Day(_) => {
-                SharedString::from(grouping.label(other, property, dates::today()))
-            }
-        };
-        let dragged = DraggedGroup {
-            database: self.page,
-            key: key.clone(),
-        };
-        let (dropped, moved, menu, added) = (key.clone(), key.clone(), key.clone(), key);
-        let heading = h_flex()
-            .id("column-heading")
-            .group("column-heading")
-            .flex_none()
-            .px_1()
-            .gap_1p5()
-            .h(rems(1.75))
-            .child(div().min_w_0().child(label))
-            .child(div().text_color(muted).child(SharedString::from(total)))
-            .child(div().flex_1())
-            .child(
-                h_flex()
-                    .invisible()
-                    .group_hover("column-heading", |buttons| buttons.visible())
-                    .when(access.views, |row| {
-                        row.child(
-                            Button::new("column-menu")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Ellipsis)
-                                .on_click(cx.listener(
-                                    move |this, event: &ClickEvent, window, cx| {
-                                        this.group_menu(&menu, event.position(), window, cx);
-                                    },
-                                )),
-                        )
-                    }),
-            )
-            .when(access.views, |heading| {
-                heading
-                    .on_drag(dragged, move |_, _, _, cx| DragLabel::new(name.clone(), cx))
-                    .drag_over::<DraggedGroup>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-                    .on_drop(cx.listener(move |this, dragged: &DraggedGroup, _, cx| {
-                        if dragged.database == this.page {
-                            this.move_group(&dragged.key, &moved, cx);
-                        }
-                    }))
-            });
-        let hover = cx.theme().accent;
-        v_flex()
+        let new = access.rows.then(|| self.new_card(at, cx));
+        let column = v_flex()
             .id(("board-column", group))
             .debug_selector(|| format!("board-column-{group}"))
             .flex_none()
@@ -702,30 +842,165 @@ impl DatabaseView {
             .bg(background)
             .child(heading)
             .child(cards)
-            .when(access.rows, |column| {
-                column.child(
-                    h_flex()
-                        .id("add-card")
-                        .debug_selector(|| format!("new-{group}"))
-                        .flex_none()
-                        .px_1p5()
-                        .py_1()
-                        .gap_1p5()
-                        .rounded(cx.theme().radius)
-                        .text_color(muted)
-                        .cursor_pointer()
-                        .hover(move |line| line.bg(hover))
-                        .child(symbol("plus", 0.85, muted))
-                        .child("New")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.add_and_edit(Some(&added), None, window, cx);
-                        })),
-                )
+            .children(new);
+        self.takes_rows(column, self.keys_at(at), cx)
+            .into_any_element()
+    }
+
+    // A board with groups in both directions
+
+    fn lanes(
+        &mut self,
+        grouping: &Grouping,
+        property: &Property,
+        shape: &Rc<CardShape>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_page = self.place == Place::Page;
+        let count = self.shown.groups.len();
+        let width = card_width(shape.cards.size) + 1.;
+        let colors: Rc<[_]> = (0..count)
+            .map(|group| self.column_color(group, grouping, property, shape, cx))
+            .collect();
+        let headings: Vec<_> = (0..count)
+            .map(|group| {
+                let heading = self.column_heading(group, grouping, cx);
+                div().flex_none().w(rems(width)).children(heading)
             })
-            .drag_over::<DraggedRow>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-            .on_drop(cx.listener(move |this, dragged: &DraggedRow, window, cx| {
-                this.drop_row(dragged, None, Some(&dropped), window, cx);
-            }))
+            .collect();
+        // In rems, with the space between the columns.
+        let all = (width + 0.5) * count as f32;
+        let lanes = if !is_page && self.items.len() <= INLINE_CARDS {
+            let lanes: Vec<_> = (0..self.items.len())
+                .map(|lane| self.lane(lane, shape, &colors, window, cx))
+                .collect();
+            v_flex().children(lanes).into_any_element()
+        } else {
+            let scroll = self.list.clone();
+            let shape = shape.clone();
+            let lanes = list(
+                self.list.clone(),
+                cx.processor(move |this, lane: usize, window, cx| {
+                    this.lane(lane, &shape, &colors, window, cx)
+                }),
+            )
+            .size_full();
+            div()
+                .relative()
+                .map(|area| {
+                    if is_page {
+                        area.flex_1().min_h_0()
+                    } else {
+                        area.h(rems(INLINE_HEIGHT))
+                    }
+                })
+                .child(lanes)
+                .vertical_scrollbar(&scroll)
+                .into_any_element()
+        };
+        div()
+            .id("board")
+            .debug_selector(|| "board".into())
+            .w_full()
+            .when(is_page, |area| area.flex_1().min_h_0())
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.sideways)
+            .px(rems(self.margin()))
+            .pb_2()
+            .child(
+                v_flex()
+                    .w(rems(all))
+                    .when(is_page, |area| area.h_full())
+                    .child(h_flex().flex_none().gap_2().children(headings))
+                    .child(lanes),
+            )
+            .into_any_element()
+    }
+
+    fn lane(
+        &mut self,
+        lane: usize,
+        shape: &CardShape,
+        colors: &[gpui::Hsla],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let first = At {
+            group: 0,
+            inner: Some(lane),
+        };
+        let schema = self.schema(cx);
+        let closed = schema
+            .as_ref()
+            .and_then(|schema| schema.view(self.view)?.sub_grouping.as_ref())
+            .map(|grouping| &grouping.closed);
+        let key = self.group_at(first).and_then(|group| group.key.clone());
+        let is_closed = closed
+            .zip(key)
+            .is_some_and(|(closed, key)| closed.contains(&key));
+        let heading = self.heading(first, cx);
+        if is_closed {
+            return heading;
+        }
+        let can_add = self.access(cx).rows;
+        let muted = cx.theme().muted_foreground;
+        let columns: Vec<_> = colors
+            .iter()
+            .enumerate()
+            .map(|(group, color)| {
+                let at = At {
+                    group,
+                    inner: Some(lane),
+                };
+                let mut rows = self.group_at(at).map(|one| one.rows.clone());
+                let rows = rows.get_or_insert_default();
+                let more = rows.len().saturating_sub(LANE_CARDS);
+                if more > 0 && !self.long_lanes.contains(&at) {
+                    rows.truncate(LANE_CARDS);
+                }
+                let is_cut = more > 0 && !self.long_lanes.contains(&at);
+                let cards: Vec<_> = rows
+                    .iter()
+                    .map(|row| self.card(*row, at, shape, window, cx))
+                    .collect();
+                let new = can_add.then(|| self.new_card(at, cx));
+                let name = at.name();
+                let column = v_flex()
+                    .id(SharedString::from(format!("board-column-{name}")))
+                    .debug_selector(|| format!("board-column-{name}"))
+                    .flex_none()
+                    .w(rems(card_width(shape.cards.size) + 1.))
+                    .p_1p5()
+                    .gap_1p5()
+                    .rounded(cx.theme().radius_lg)
+                    .bg(*color)
+                    .children(cards)
+                    .when(is_cut, |column| {
+                        column.child(
+                            div()
+                                .id("more")
+                                .px_1p5()
+                                .text_color(muted)
+                                .cursor_pointer()
+                                .child(format!("Show {more} more"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.long_lanes.insert(at);
+                                    // The lane has another height now.
+                                    this.list.splice(lane..lane + 1, 1);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .children(new);
+                self.takes_rows(column, self.keys_at(at), cx)
+            })
+            .collect();
+        v_flex()
+            .w_full()
+            .child(heading)
+            .child(h_flex().items_stretch().gap_2().children(columns))
             .into_any_element()
     }
 
@@ -741,7 +1016,7 @@ impl DatabaseView {
             .iter()
             .enumerate()
             .map(|(index, (key, count))| {
-                let label = self.key_label(key, cx);
+                let label = self.key_label(Which::Outer, key, cx);
                 let shown = key.clone();
                 h_flex()
                     .id(("hidden", index))
@@ -751,7 +1026,9 @@ impl DatabaseView {
                     .children(label)
                     .child(div().text_color(muted).child(count.to_string()))
                     .child(symbol("eye", 0.8, muted))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(&shown, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_group(Which::Outer, &shown, cx)
+                    }))
             })
             .collect();
         let column = v_flex()

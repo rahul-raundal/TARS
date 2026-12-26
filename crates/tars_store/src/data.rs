@@ -5,11 +5,12 @@ use std::{
     sync::Arc,
 };
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, types::ValueRef};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tars_core::{NoteSummary, PageId, PropertyId};
 use tars_data::{
-    CellChange, Edit, Layout, OnPage, Property, PropertyKind, RowValues, Schema, Value, View,
+    CellChange, Dependencies, Edit, Layout, OnPage, Property, PropertyKind, RowValues, Schema,
+    SubItems, Value, View,
 };
 
 use crate::{
@@ -28,6 +29,30 @@ pub struct StoredDatabase {
     pub schema: Schema,
     /// The unique ID of the next row.
     pub next_number: u64,
+    /// The database whose properties and rows it shows. It only has views then.
+    pub source: Option<PageId>,
+}
+
+/// What belongs to a whole database.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sub_items: Option<SubItems>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dependencies: Option<Dependencies>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    template: Option<PageId>,
+}
+
+impl Settings {
+    const fn of(schema: &Schema) -> Self {
+        Self {
+            sub_items: schema.sub_items,
+            dependencies: schema.dependencies,
+            template: schema.template,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -77,16 +102,28 @@ const fn integer(number: u64) -> i64 {
 
 pub(crate) fn read_all(connection: &Connection) -> Result<Vec<StoredDatabase>> {
     let mut databases: BTreeMap<PageId, StoredDatabase> = connection
-        .prepare("SELECT page_id, next_number, locked, views_locked FROM databases")?
+        .prepare(
+            "SELECT page_id, next_number, locked, views_locked, settings, source_id
+             FROM databases",
+        )?
         .query_map([], |row| {
             let page = read_id(row, 0)?;
+            let settings: Settings =
+                from_json(&row.get::<_, String>(4)?, "database").unwrap_or_default();
             let database = StoredDatabase {
                 page,
                 next_number: row.get::<_, i64>(1)?.unsigned_abs(),
                 schema: Schema {
                     locked: row.get(2)?,
                     views_locked: row.get(3)?,
+                    sub_items: settings.sub_items,
+                    dependencies: settings.dependencies,
+                    template: settings.template,
                     ..Schema::default()
+                },
+                source: match row.get_ref(5)? {
+                    ValueRef::Null => None,
+                    _ => Some(read_id(row, 5)?),
                 },
             };
             Ok((page, database))
@@ -138,7 +175,10 @@ pub(crate) fn read_all(connection: &Connection) -> Result<Vec<StoredDatabase>> {
         }
     }
     let databases = databases.into_values().map(|database| StoredDatabase {
-        schema: database.schema.repaired(),
+        schema: match database.source {
+            None => database.schema.repaired(),
+            Some(_) => database.schema,
+        },
         ..database
     });
     Ok(databases.collect())
@@ -151,7 +191,14 @@ fn write_schema(
     before: &Schema,
     schema: &Schema,
 ) -> Result<()> {
+    write_views(connection, page, &before.views, &schema.views)?;
     let page = page.to_string();
+    if Settings::of(before) != Settings::of(schema) {
+        connection.execute(
+            "UPDATE databases SET settings = ?2 WHERE page_id = ?1",
+            params![page, to_json(&Settings::of(schema))?],
+        )?;
+    }
     if (before.locked, before.views_locked) != (schema.locked, schema.views_locked) {
         connection.execute(
             "UPDATE databases SET locked = ?2, views_locked = ?3 WHERE page_id = ?1",
@@ -191,13 +238,23 @@ fn write_schema(
                 property.deleted_at.map(|time| time.as_millisecond()),
             ])?;
     }
-    for old in &before.views {
-        if !schema.views.iter().any(|new| new.id == old.id) {
+    Ok(())
+}
+
+fn write_views(
+    connection: &Connection,
+    page: PageId,
+    before: &[View],
+    views: &[View],
+) -> Result<()> {
+    let page = page.to_string();
+    for old in before {
+        if !views.iter().any(|new| new.id == old.id) {
             connection.execute("DELETE FROM views WHERE id = ?1", [old.id.to_string()])?;
         }
     }
-    for (index, view) in schema.views.iter().enumerate() {
-        if before.views.get(index) == Some(view) {
+    for (index, view) in views.iter().enumerate() {
+        if before.get(index) == Some(view) {
             continue;
         }
         connection
@@ -257,18 +314,58 @@ impl Database {
         Ok(())
     }
 
+    /// Makes a page show the rows of another database.
+    pub fn link_database(
+        &mut self,
+        page: PageId,
+        source: PageId,
+        views: &[View],
+        views_locked: bool,
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO databases (page_id, next_number, views_locked, source_id)
+             VALUES (?1, 1, ?3, ?2) ON CONFLICT (page_id) DO NOTHING",
+            params![page.to_string(), source.to_string(), views_locked],
+        )?;
+        write_views(&transaction, page, &[], views)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Where the relations of all rows lead, for the graph.
+    pub fn related_pages(&self) -> Result<Vec<(PageId, Vec<PageId>)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT page_id, value FROM properties
+             JOIN property_values ON property_id = properties.id
+             WHERE kind = 'relation' AND deleted_at IS NULL
+             ORDER BY page_id, property_id",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let json: String = row.get(1)?;
+            if let Some(Value::Pages(pages)) = from_json(&json, "value") {
+                found.push((read_id(row, 0)?, pages));
+            }
+        }
+        Ok(found)
+    }
+
     /// Every row of a database with its values, also deleted ones.
     pub fn rows(&self, database: PageId) -> Result<HashMap<PageId, Arc<RowValues>>> {
         let database = database.to_string();
         let mut found: HashMap<PageId, RowValues> = self
             .connection
             .prepare_cached(
-                "SELECT page_id, number, position FROM database_rows WHERE database_id = ?1",
+                "SELECT page_id, number, database_rows.position, is_template
+                 FROM database_rows JOIN pages ON pages.id = page_id WHERE database_id = ?1",
             )?
             .query_map([&database], |row| {
                 let values = RowValues {
                     number: row.get::<_, i64>(1)?.unsigned_abs(),
                     position: row.get(2)?,
+                    is_template: row.get(3)?,
                     cells: BTreeMap::new(),
                 };
                 Ok((read_id(row, 0)?, values))
@@ -313,6 +410,15 @@ impl Database {
         Ok(())
     }
 
+    /// Forgets what a database knows about a page, which is not its row any more.
+    pub fn remove_row(&mut self, page: PageId) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM database_rows WHERE page_id = ?1",
+            [page.to_string()],
+        )?;
+        Ok(())
+    }
+
     /// Saves a change. `before` is what the properties and views were, and
     /// `notes` are the pages of rows with a new title or date.
     pub fn save_edit(
@@ -325,6 +431,22 @@ impl Database {
         let transaction = self.connection.transaction()?;
         if let Some(schema) = &edit.schema {
             write_schema(&transaction, database, before, schema)?;
+        }
+        if let Some(linked) = &edit.linked {
+            let page = linked.database.to_string();
+            transaction.execute(
+                "UPDATE databases SET views_locked = ?2 WHERE page_id = ?1",
+                params![page, linked.views_locked],
+            )?;
+            let old = transaction
+                .prepare_cached("SELECT id FROM views WHERE database_id = ?1")?
+                .query_map([page], |row| {
+                    let mut view = View::new("", Layout::Table);
+                    view.id = read_id(row, 0)?;
+                    Ok(view)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            write_views(&transaction, linked.database, &old, &linked.views)?;
         }
         write_cells(&transaction, &edit.cells)?;
         for (row, position) in &edit.positions {
@@ -363,11 +485,15 @@ fn write_row(
             number,
             values.position
         ])?;
-    connection
-        .prepare_cached(
-            "UPDATE databases SET next_number = max(next_number, ?2 + 1) WHERE page_id = ?1",
-        )?
-        .execute(params![database.to_string(), number])?;
+    // Templates have numbers of their own, which must not use up any.
+    if !values.is_template {
+        connection
+            .prepare_cached(
+                "UPDATE databases SET next_number = max(next_number, ?2 + 1)
+                 WHERE page_id = ?1",
+            )?
+            .execute(params![database.to_string(), number])?;
+    }
     let cells: Vec<_> = values
         .cells
         .iter()
@@ -384,7 +510,7 @@ fn write_row(
 mod tests {
     use jiff::Timestamp;
     use tars_core::{Block, FileHash, StoredFile};
-    use tars_data::{CellFile, DateValue, Moment, PropertyType, Total};
+    use tars_data::{CellFile, DateValue, LinkedEdit, Moment, PropertyType, Total};
 
     use super::*;
     use crate::Files;
@@ -428,6 +554,7 @@ mod tests {
             let values = RowValues {
                 number,
                 position: number as f64 + 0.5,
+                is_template: false,
                 cells: cells
                     .iter()
                     .map(|(kind, value)| (self.id(*kind), value.clone()))
@@ -546,6 +673,104 @@ mod tests {
                 .cells
                 .len(),
             1
+        );
+    }
+
+    #[test]
+    fn a_linked_database_only_has_views() {
+        let mut fixture = fixture();
+        let page = NoteSummary::new(None);
+        fixture.database.save_note(&page, &[]).unwrap();
+        let mut views = vec![View::new("Mine", Layout::Board)];
+        fixture
+            .database
+            .link_database(page.id, fixture.page, &views, true)
+            .unwrap();
+        let linked = |fixture: &Fixture| {
+            let mut all = read_all(&fixture.database.connection).unwrap().into_iter();
+            all.find(|database| database.page == page.id)
+        };
+        let stored = linked(&fixture).unwrap();
+        assert_eq!(stored.source, Some(fixture.page));
+        assert_eq!(stored.schema.views, views);
+        assert!(stored.schema.properties.is_empty() && stored.schema.views_locked);
+
+        views.insert(0, View::new("New", Layout::Calendar));
+        views.pop();
+        let edit = Edit {
+            linked: Some(LinkedEdit {
+                database: page.id,
+                views: views.clone().into(),
+                views_locked: false,
+            }),
+            ..Edit::default()
+        };
+        let schema = fixture.schema.clone();
+        fixture
+            .database
+            .save_edit(fixture.page, &schema, &edit, &[])
+            .unwrap();
+        let stored = linked(&fixture).unwrap();
+        assert_eq!(stored.schema.views, views);
+        assert!(!stored.schema.views_locked);
+        fixture.database.delete_note(fixture.page).unwrap();
+        assert_eq!(linked(&fixture), None);
+    }
+
+    #[test]
+    fn templates_use_up_no_numbers() {
+        let mut fixture = fixture();
+        fixture.row(1, &[]);
+        let note = NoteSummary {
+            parent: Some(fixture.page),
+            is_template: true,
+            ..NoteSummary::new(None)
+        };
+        let values = RowValues {
+            number: 1 << 40,
+            is_template: true,
+            ..RowValues::default()
+        };
+        fixture
+            .database
+            .add_rows(fixture.page, &[(note.clone(), values)])
+            .unwrap();
+        assert_eq!(fixture.stored().next_number, 2);
+        assert!(fixture.database.rows(fixture.page).unwrap()[&note.id].is_template);
+        let library = fixture.database.library().unwrap();
+        assert_eq!(
+            library.notes.iter().filter(|one| one.is_template).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn settings_of_a_database_and_its_relations_survive_saving() {
+        let mut fixture = fixture();
+        let mut schema = fixture.schema.clone();
+        schema.turn_on_sub_items(fixture.page);
+        schema.turn_on_dependencies(fixture.page);
+        schema.template = Some(PageId::new());
+        let edit = Edit {
+            schema: Some(Arc::new(schema.clone())),
+            ..Edit::default()
+        };
+        let before = fixture.schema.clone();
+        fixture
+            .database
+            .save_edit(fixture.page, &before, &edit, &[])
+            .unwrap();
+        assert_eq!(fixture.stored().schema, schema);
+        let parent = schema.sub_items().unwrap().parent;
+        let (a, b) = (fixture.row(1, &[]), fixture.row(2, &[]));
+        let edit = Edit::cell(b.id, parent, Some(Value::Pages(vec![a.id])));
+        fixture
+            .database
+            .save_edit(fixture.page, &schema, &edit, &[])
+            .unwrap();
+        assert_eq!(
+            fixture.database.related_pages().unwrap(),
+            [(b.id, vec![a.id])]
         );
     }
 
@@ -670,6 +895,7 @@ mod tests {
                 let values = RowValues {
                     number: index,
                     position: index as f64,
+                    is_template: false,
                     cells: cells.into(),
                 };
                 (note, values)

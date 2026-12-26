@@ -19,6 +19,8 @@ pub struct GraphSettings {
     pub orphans: bool,
     /// Draws a line from a page to each page inside it.
     pub sub_pages: bool,
+    /// Draws a line between rows of databases that are related.
+    pub relations: bool,
     pub hidden_folders: Vec<FolderId>,
     /// The first group that finds a page gives it its colour.
     pub groups: Vec<Group>,
@@ -68,6 +70,7 @@ impl Default for GraphSettings {
             existing_only: false,
             orphans: true,
             sub_pages: true,
+            relations: true,
             hidden_folders: Vec::new(),
             groups: Vec::new(),
             arrows: false,

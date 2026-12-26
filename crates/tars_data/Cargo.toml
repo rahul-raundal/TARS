@@ -8,11 +8,11 @@ publish.workspace = true
 
 [dependencies]
 jiff.workspace = true
+regex.workspace = true
 serde.workspace = true
-tars_core.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
+tars_core.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

@@ -85,6 +85,7 @@ impl Block {
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => None,
         }
     }

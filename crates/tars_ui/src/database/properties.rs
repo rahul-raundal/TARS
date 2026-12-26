@@ -13,7 +13,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 use tars_core::{PageId, PropertyId};
-use tars_data::{OnPage, Property, Schema};
+use tars_data::{OnPage, Property, PropertyKind, Schema};
 
 use super::{DatabaseView, cell::Lines, cell::type_icon};
 use crate::{drag::DragLabel, icons::symbol, library::databases::clock};
@@ -33,7 +33,7 @@ impl DatabaseView {
         row: PageId,
         cx: &App,
     ) -> Vec<Property> {
-        let Some(values) = self.library.read(cx).row(row) else {
+        let Some(values) = self.row(row, cx) else {
             return Vec::new();
         };
         let zone = clock().zone;
@@ -59,7 +59,7 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(values) = self.library.read(cx).row(row) else {
+        let Some(values) = self.row(row, cx) else {
             return div().into_any_element();
         };
         let access = self.access(cx);
@@ -79,9 +79,20 @@ impl DatabaseView {
                 let name = SharedString::from(property.name.clone());
                 let label = name.clone();
                 let is_empty = values.cell(property, &clock().zone).is_none()
-                    && property.kind != tars_data::PropertyKind::Checkbox;
+                    && !matches!(
+                        property.kind,
+                        PropertyKind::Checkbox | PropertyKind::Button(_)
+                    );
                 let value = self
-                    .cell(&values, property, Lines::Wrap, access.rows, window, cx)
+                    .cell(
+                        &values,
+                        property,
+                        Lines::Wrap,
+                        None,
+                        access.rows,
+                        window,
+                        cx,
+                    )
                     .flex_1()
                     .min_w_0()
                     .min_h(rems(1.9))

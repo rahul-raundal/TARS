@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{NumberFormat, Property, PropertyKind, PropertyType, Value};
+use crate::{Moment, NumberFormat, Property, PropertyType, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +42,17 @@ const COUNTS: [Total; 7] = [
     Total::PercentNotEmpty,
 ];
 
+/// A total before it is written down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Figure {
+    Count(usize),
+    /// A part of all rows, from 0 to 1.
+    Percent(f64),
+    Number(f64),
+    Date(Moment),
+    Dates(Moment, Moment),
+}
+
 impl Total {
     pub fn for_type(kind: PropertyType) -> Vec<Self> {
         let own: &[Self] = match kind {
@@ -74,7 +85,12 @@ impl Total {
             | PropertyType::Email
             | PropertyType::Phone
             | PropertyType::Files
-            | PropertyType::UniqueId => &[],
+            | PropertyType::UniqueId
+            | PropertyType::Relation
+            | PropertyType::Rollup
+            | PropertyType::Formula
+            | PropertyType::Button
+            | PropertyType::Place => &[],
         };
         COUNTS.iter().chain(own).copied().collect()
     }
@@ -126,24 +142,35 @@ impl Total {
         }
     }
 
-    /// Works out the total of a column. The text is empty if there is nothing
-    /// to work with, such as the average of no numbers.
-    pub(crate) fn of(self, property: &Property, cells: &[Option<Value>], today: Date) -> String {
+    pub const fn is_percent(self) -> bool {
+        matches!(
+            self,
+            Self::PercentEmpty
+                | Self::PercentNotEmpty
+                | Self::PercentChecked
+                | Self::PercentUnchecked
+        )
+    }
+
+    /// Works out the total of a column. `None` if there is nothing to work
+    /// with, such as the average of no numbers.
+    pub(crate) fn figure(
+        self,
+        property: &Property,
+        cells: &[Option<Value>],
+        today: Date,
+    ) -> Option<Figure> {
         let all = cells.len();
         let values = || cells.iter().flatten();
         let filled = values().count();
         let percent = |part: usize| {
             if all == 0 {
-                return "0%".into();
+                return Some(Figure::Percent(0.));
             }
-            let format = NumberFormat {
-                style: crate::NumberStyle::Percent,
-                ..NumberFormat::default()
-            };
             // One decimal is enough for a part of the rows.
-            format.text(rounded(part as f64 / all as f64, 1e3))
+            Some(Figure::Percent(rounded(part as f64 / all as f64, 1e3)))
         };
-        let count = |number: usize| number.to_string();
+        let count = |number: usize| Some(Figure::Count(number));
         match self {
             Self::CountAll => count(all),
             Self::CountValues => count(
@@ -151,11 +178,15 @@ impl Total {
                     .map(|value| match value {
                         Value::Choices(ids) => ids.len(),
                         Value::Files(files) => files.len(),
+                        Value::Pages(pages) => pages.len(),
+                        Value::Links(links) => links.len(),
                         Value::Text(_)
                         | Value::Number(_)
                         | Value::Choice(_)
                         | Value::Date(_)
-                        | Value::Checked => 1,
+                        | Value::Checked
+                        | Value::Rich(_)
+                        | Value::Problem(_) => 1,
                     })
                     .sum(),
             ),
@@ -168,7 +199,16 @@ impl Total {
                             seen.extend(files.iter().map(|file| file.name().to_string()));
                         }
                         Value::Choice(id) => _ = seen.insert(id.to_string()),
-                        Value::Text(_) | Value::Number(_) | Value::Date(_) | Value::Checked => {
+                        Value::Pages(pages) => seen.extend(pages.iter().map(ToString::to_string)),
+                        Value::Links(links) => {
+                            seen.extend(links.iter().map(|link| link.page.to_string()));
+                        }
+                        Value::Text(_)
+                        | Value::Number(_)
+                        | Value::Date(_)
+                        | Value::Checked
+                        | Value::Rich(_)
+                        | Value::Problem(_) => {
                             seen.insert(property.text(value, today));
                         }
                     }
@@ -181,84 +221,64 @@ impl Total {
             Self::PercentNotEmpty | Self::PercentChecked => percent(filled),
             Self::Sum | Self::Average | Self::Median | Self::Min | Self::Max | Self::Range => {
                 let mut numbers: Vec<f64> = values()
-                    .filter_map(|value| match value {
-                        Value::Number(number) => Some(*number),
-                        Value::Text(_)
-                        | Value::Choice(_)
-                        | Value::Choices(_)
-                        | Value::Date(_)
-                        | Value::Checked
-                        | Value::Files(_) => None,
+                    .filter_map(|value| {
+                        if let Value::Number(number) = value {
+                            Some(*number)
+                        } else {
+                            None
+                        }
                     })
                     .collect();
-                let Some(number) = self.of_numbers(&mut numbers) else {
-                    return String::new();
-                };
+                let number = self.of_numbers(&mut numbers)?;
                 // An average such as 3.3333333333 is only noise after a while.
                 let digits = if self == Self::Average { 1e4 } else { 1e8 };
-                let number = rounded(number, digits);
-                match &property.kind {
-                    PropertyKind::Number(format) => format.text(number),
-                    PropertyKind::Title
-                    | PropertyKind::Text
-                    | PropertyKind::Select(_)
-                    | PropertyKind::MultiSelect(_)
-                    | PropertyKind::Status(_)
-                    | PropertyKind::Date(_)
-                    | PropertyKind::Checkbox
-                    | PropertyKind::Url
-                    | PropertyKind::Email
-                    | PropertyKind::Phone
-                    | PropertyKind::Files
-                    | PropertyKind::CreatedTime(_)
-                    | PropertyKind::EditedTime(_)
-                    | PropertyKind::UniqueId { .. } => NumberFormat::default().text(number),
-                }
+                Some(Figure::Number(rounded(number, digits)))
             }
             Self::Earliest | Self::Latest | Self::DateRange => {
                 let dates = || {
-                    values().filter_map(|value| match value {
-                        Value::Date(date) => Some(date),
-                        Value::Text(_)
-                        | Value::Number(_)
-                        | Value::Choice(_)
-                        | Value::Choices(_)
-                        | Value::Checked
-                        | Value::Files(_) => None,
+                    values().filter_map(|value| {
+                        if let Value::Date(date) = value {
+                            Some(date)
+                        } else {
+                            None
+                        }
                     })
                 };
-                let first = dates().map(|date| date.start).min();
-                let last = dates().map(crate::DateValue::last).max();
-                let (Some(first), Some(last)) = (first, last) else {
-                    return String::new();
+                let first = dates().map(|date| date.start).min()?;
+                let last = dates().map(crate::DateValue::last).max()?;
+                Some(if self == Self::Earliest {
+                    Figure::Date(first)
+                } else if self == Self::Latest {
+                    Figure::Date(last)
+                } else {
+                    Figure::Dates(first, last)
+                })
+            }
+        }
+    }
+
+    /// The total of a column as text, which is empty if there is none.
+    pub(crate) fn of(self, property: &Property, cells: &[Option<Value>], today: Date) -> String {
+        let date = |moment: Moment| {
+            let format = property.kind.date_format().unwrap_or_default();
+            moment.text(format, today)
+        };
+        match self.figure(property, cells, today) {
+            None => String::new(),
+            Some(Figure::Count(number)) => number.to_string(),
+            Some(Figure::Percent(part)) => {
+                let format = NumberFormat {
+                    style: crate::NumberStyle::Percent,
+                    ..NumberFormat::default()
                 };
-                let format = property.kind.date_format().unwrap_or_default();
-                match self {
-                    Self::Earliest => first.text(format, today),
-                    Self::Latest => last.text(format, today),
-                    Self::CountAll
-                    | Self::CountValues
-                    | Self::CountUnique
-                    | Self::CountEmpty
-                    | Self::CountNotEmpty
-                    | Self::PercentEmpty
-                    | Self::PercentNotEmpty
-                    | Self::Checked
-                    | Self::Unchecked
-                    | Self::PercentChecked
-                    | Self::PercentUnchecked
-                    | Self::Sum
-                    | Self::Average
-                    | Self::Median
-                    | Self::Min
-                    | Self::Max
-                    | Self::Range
-                    | Self::DateRange => {
-                        let days = (last.date - first.date).get_days();
-                        let plural = if days == 1 { "" } else { "s" };
-                        format!("{days} day{plural}")
-                    }
-                }
+                format.text(part)
+            }
+            Some(Figure::Number(number)) => property.number_format().text(number),
+            Some(Figure::Date(moment)) => date(moment),
+            Some(Figure::Dates(first, last)) => {
+                let days = (last.date - first.date).get_days();
+                let plural = if days == 1 { "" } else { "s" };
+                format!("{days} day{plural}")
             }
         }
     }

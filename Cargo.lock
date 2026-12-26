@@ -8790,9 +8790,11 @@ name = "tars_data"
 version = "0.1.0"
 dependencies = [
  "jiff 1.1.1",
+ "regex",
  "serde",
  "serde_json",
  "tars_core",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -8880,6 +8882,7 @@ dependencies = [
  "tars_media",
  "tars_store",
  "tempfile",
+ "thiserror 2.0.24",
  "tracing",
  "wry",
 ]

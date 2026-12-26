@@ -98,7 +98,7 @@ pub fn convert(
     }
     let mut schema = schema.clone();
     *schema.property_mut(id)? = new;
-    schema.refit_views(id);
+    schema.refit_views(id, false);
     Some(Conversion {
         edit: Edit {
             schema: Some(Arc::new(schema)),
@@ -138,7 +138,12 @@ fn new_kind(old: &Property, to: PropertyType) -> PropertyKind {
         | PropertyType::Files
         | PropertyType::CreatedTime
         | PropertyType::EditedTime
-        | PropertyType::UniqueId => {
+        | PropertyType::UniqueId
+        | PropertyType::Relation
+        | PropertyType::Rollup
+        | PropertyType::Formula
+        | PropertyType::Button
+        | PropertyType::Place => {
             let mut kind = PropertyKind::new(to);
             if let Some(format) = old.kind.date_format() {
                 kind.set_date_format(format);
@@ -199,7 +204,11 @@ fn convert_value(value: &Value, old: &Property, new: &mut Property, clock: &Cloc
         }
     };
     match to {
-        PropertyType::Text | PropertyType::Url | PropertyType::Email | PropertyType::Phone => {
+        PropertyType::Text
+        | PropertyType::Url
+        | PropertyType::Email
+        | PropertyType::Phone
+        | PropertyType::Place => {
             let stored = matches!(value, Value::Files(files)
                 if files.iter().any(|file| matches!(file, CellFile::Stored(_))));
             let text = text();
@@ -215,7 +224,11 @@ fn convert_value(value: &Value, old: &Property, new: &mut Property, clock: &Cloc
             | Value::Choice(_)
             | Value::Choices(_)
             | Value::Date(_)
-            | Value::Files(_) => parse_number(&text()).map_or(Converted::LOST, |number| {
+            | Value::Files(_)
+            | Value::Pages(_)
+            | Value::Links(_)
+            | Value::Rich(_)
+            | Value::Problem(_) => parse_number(&text()).map_or(Converted::LOST, |number| {
                 Converted::kept(Value::Number(number))
             }),
         },
@@ -246,7 +259,11 @@ fn convert_value(value: &Value, old: &Property, new: &mut Property, clock: &Cloc
             | Value::Number(_)
             | Value::Date(_)
             | Value::Checked
-            | Value::Files(_) => {
+            | Value::Files(_)
+            | Value::Pages(_)
+            | Value::Links(_)
+            | Value::Rich(_)
+            | Value::Problem(_) => {
                 let (name, is_whole) = one_line(&text());
                 match find_or_add(&mut new.kind, &name) {
                     Some(id) if !name.is_empty() => kept_if(is_whole, Value::Choice(id)),
@@ -261,7 +278,11 @@ fn convert_value(value: &Value, old: &Property, new: &mut Property, clock: &Cloc
             | Value::Number(_)
             | Value::Date(_)
             | Value::Checked
-            | Value::Files(_) => {
+            | Value::Files(_)
+            | Value::Pages(_)
+            | Value::Links(_)
+            | Value::Rich(_)
+            | Value::Problem(_) => {
                 let (names, is_whole) = one_line(&text().replace('\n', ","));
                 let mut ids: Vec<OptionId> = Vec::new();
                 for name in names.split(',').map(str::trim) {
@@ -280,7 +301,7 @@ fn convert_value(value: &Value, old: &Property, new: &mut Property, clock: &Cloc
         },
         PropertyType::Date => match value {
             Value::Date(date) => Converted::kept(Value::Date(*date)),
-            Value::Text(_) | Value::Choice(_) => {
+            Value::Text(_) | Value::Choice(_) | Value::Rich(_) => {
                 let text = text();
                 match new.parse(&text, clock.today) {
                     Some(value) => Converted::kept(value),
@@ -289,9 +310,13 @@ fn convert_value(value: &Value, old: &Property, new: &mut Property, clock: &Cloc
                     }),
                 }
             }
-            Value::Number(_) | Value::Choices(_) | Value::Checked | Value::Files(_) => {
-                Converted::LOST
-            }
+            Value::Number(_)
+            | Value::Choices(_)
+            | Value::Checked
+            | Value::Files(_)
+            | Value::Pages(_)
+            | Value::Links(_)
+            | Value::Problem(_) => Converted::LOST,
         },
         PropertyType::Files => match value {
             Value::Text(url) if tars_core::is_safe_link(url) && url.starts_with("http") => {
@@ -303,12 +328,20 @@ fn convert_value(value: &Value, old: &Property, new: &mut Property, clock: &Cloc
             | Value::Choices(_)
             | Value::Date(_)
             | Value::Checked
-            | Value::Files(_) => Converted::LOST,
+            | Value::Files(_)
+            | Value::Pages(_)
+            | Value::Links(_)
+            | Value::Rich(_)
+            | Value::Problem(_) => Converted::LOST,
         },
         // Tars fills these in, so nothing that was typed can stay.
         PropertyType::CreatedTime
         | PropertyType::EditedTime
         | PropertyType::UniqueId
-        | PropertyType::Title => Converted::LOST,
+        | PropertyType::Title
+        | PropertyType::Relation
+        | PropertyType::Rollup
+        | PropertyType::Formula
+        | PropertyType::Button => Converted::LOST,
     }
 }

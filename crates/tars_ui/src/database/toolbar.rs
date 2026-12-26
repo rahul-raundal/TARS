@@ -15,8 +15,8 @@ use gpui_kit_assets::IconName;
 use tars_core::{PageId, ViewId};
 use tars_data::{Layout, OpenIn, Schema, View};
 
-use super::{DatabaseView, Place, cell::type_icon, panels::Panel};
-use crate::{drag::DragLabel, icons::symbol, theme};
+use super::{DatabaseView, Place, cell::type_icon, filters::filter_text, panels::Panel};
+use crate::{drag::DragLabel, icons::symbol, library::databases::NewRow, theme};
 
 /// A view being dragged to another place among the tabs.
 #[derive(Clone, Copy)]
@@ -31,6 +31,10 @@ pub(super) const fn layout_icon(layout: Layout) -> &'static str {
         Layout::Board => "square-kanban",
         Layout::List => "layout-list",
         Layout::Gallery => "layout-grid",
+        Layout::Calendar => "calendar-days",
+        Layout::Timeline => "chart-gantt",
+        Layout::Chart => "chart-column",
+        Layout::Form => "clipboard-list",
     }
 }
 
@@ -46,7 +50,8 @@ impl DatabaseView {
             .map(|view| self.tab(view, access.views, cx))
             .collect();
         let view = schema.view(self.view);
-        let is_filtered = view.is_some_and(|view| !view.filters.is_empty());
+        let is_filtered =
+            view.is_some_and(|view| !view.filters.is_empty() || !view.advanced.is_empty());
         let is_sorted = view.is_some_and(|view| !view.sorts.is_empty());
         let is_locked = schema.locked || schema.views_locked;
         let muted = cx.theme().muted_foreground;
@@ -134,10 +139,22 @@ impl DatabaseView {
                         .xsmall()
                         .label("New")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(row) = this.add_row(None, None, cx) {
+                            if let Some(row) = this.add_row(NewRow::default(), cx) {
                                 this.open_row(row, this.open_in(cx), window, cx);
                             }
                         })),
+                )
+                .child(
+                    div().debug_selector(|| "templates".into()).child(
+                        Button::new("templates")
+                            .primary()
+                            .xsmall()
+                            .icon(IconName::ChevronDown)
+                            .tooltip("Templates")
+                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                this.template_menu(event, window, cx);
+                            })),
+                    ),
                 )
             });
         v_flex()
@@ -174,10 +191,15 @@ impl DatabaseView {
     /// The name of a database inside a page, which opens it by itself.
     fn name_line(&self, can_edit: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let page = self.page;
+        let muted = cx.theme().muted_foreground;
+        let is_linked = self.library.read(cx).is_linked(page);
         h_flex()
             .group("database-name")
             .w_full()
             .gap_1()
+            .when(is_linked, |line| {
+                line.child(symbol("arrow-up-right", 0.95, muted))
+            })
             .child(
                 Input::new(&self.name)
                     .appearance(false)
@@ -258,7 +280,7 @@ impl DatabaseView {
         can_change: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if view.sorts.is_empty() && view.filters.is_empty() {
+        if view.sorts.is_empty() && view.filters.is_empty() && view.advanced.is_empty() {
             return None;
         }
         let blue = theme::link(cx);
@@ -307,18 +329,8 @@ impl DatabaseView {
             .enumerate()
             .filter_map(|(index, filter)| {
                 let property = schema.property(filter.property)?;
+                let label = filter_text(filter, property, self.library.read(cx));
                 let kind = property.kind.kind();
-                let label = if filter.is_ready() {
-                    let operator = filter.operator.label(kind);
-                    let value = if filter.operator.needs_value() {
-                        filter.value_label(property)
-                    } else {
-                        String::new()
-                    };
-                    format!("{}: {operator} {value}", property.name)
-                } else {
-                    property.name.to_string()
-                };
                 let id = format!("filter-{index}").into();
                 let chip = chip(id, type_icon(kind), label, filter.is_ready());
                 Some(chip.when(can_change, |chip| {
@@ -328,11 +340,24 @@ impl DatabaseView {
                 }))
             })
             .collect();
+        let count = view.advanced.count();
+        let advanced = (!view.advanced.is_empty()).then(|| {
+            let label = match count {
+                1 => "1 rule".into(),
+                _ => format!("{count} rules"),
+            };
+            chip("advanced".into(), "list-tree", label, true).when(can_change, |chip| {
+                chip.on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    this.open_advanced(event.position(), window, cx);
+                }))
+            })
+        });
         let row = h_flex()
             .flex_wrap()
             .gap_1()
             .children(sorts)
             .children(filters)
+            .children(advanced)
             .when(can_change, |row| {
                 row.child(
                     Button::new("add-filter")

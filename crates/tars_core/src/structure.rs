@@ -38,6 +38,7 @@ pub(crate) const fn is_special(block: &Block) -> bool {
         | BlockKind::Breadcrumb
         | BlockKind::Bookmark(_)
         | BlockKind::Equation(_)
+        | BlockKind::Button(_)
         | BlockKind::Unknown { .. } => false,
     }
 }
@@ -109,6 +110,7 @@ fn settle(trees: Vec<Tree>, in_synced: bool) -> Vec<Tree> {
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => {
                 let inside = settle(tree.inside, in_synced);
                 if tree.block.accepts_children() {

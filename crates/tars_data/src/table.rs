@@ -10,13 +10,15 @@ use std::{
 use jiff::{Timestamp, tz::TimeZone};
 use tars_core::{PageId, PropertyId};
 
-use crate::{DateValue, Property, PropertyKind, Schema, Value};
+use crate::{DateValue, Property, PropertyKind, Schema, Value, View};
 
 /// What a database knows about a row, apart from its page.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RowValues {
     /// Given to the row once and never used again.
     pub number: u64,
+    /// Whether it is not a row, but what new rows can start with.
+    pub is_template: bool,
     /// Rows are in this order unless the view sorts them.
     pub position: f64,
     pub cells: BTreeMap<PropertyId, Value>,
@@ -30,6 +32,8 @@ pub struct Row {
     pub created_at: Timestamp,
     pub edited_at: Timestamp,
     pub values: Arc<RowValues>,
+    /// What rollups, formulas and relations show. See [`crate::World`].
+    pub worked_out: Arc<BTreeMap<PropertyId, Value>>,
 }
 
 impl Row {
@@ -44,6 +48,7 @@ impl Row {
             PropertyKind::CreatedTime(_) => time(self.created_at),
             PropertyKind::EditedTime(_) => time(self.edited_at),
             // Numbers stay far below the point where a float skips some.
+            PropertyKind::UniqueId { .. } if self.values.is_template => None,
             PropertyKind::UniqueId { .. } => {
                 Some(Cow::Owned(Value::Number(self.values.number as f64)))
             }
@@ -65,7 +70,11 @@ impl Row {
                     | Value::Number(_)
                     | Value::Date(_)
                     | Value::Checked
-                    | Value::Files(_) => false,
+                    | Value::Files(_)
+                    | Value::Pages(_)
+                    | Value::Links(_)
+                    | Value::Rich(_)
+                    | Value::Problem(_) => false,
                 };
                 is_known.then_some(Cow::Borrowed(value))
             }
@@ -76,7 +85,18 @@ impl Row {
             | PropertyKind::Url
             | PropertyKind::Email
             | PropertyKind::Phone
-            | PropertyKind::Files => self.values.cells.get(&property.id).map(Cow::Borrowed),
+            | PropertyKind::Files
+            | PropertyKind::Place => self.values.cells.get(&property.id).map(Cow::Borrowed),
+            PropertyKind::Relation(_) => {
+                let known = self.worked_out.get(&property.id);
+                let value = known.or_else(|| self.values.cells.get(&property.id))?;
+                let is_empty = matches!(value, Value::Links(links) if links.is_empty());
+                (!is_empty).then_some(Cow::Borrowed(value))
+            }
+            PropertyKind::Rollup(_) | PropertyKind::Formula(_) => {
+                self.worked_out.get(&property.id).map(Cow::Borrowed)
+            }
+            PropertyKind::Button(_) => None,
         }
     }
 }
@@ -94,6 +114,8 @@ pub struct CellChange {
 pub struct Edit {
     /// The properties and views, if any of them change.
     pub schema: Option<Arc<Schema>>,
+    /// The views of a database that shows this one, if those change.
+    pub linked: Option<LinkedEdit>,
     pub cells: Vec<CellChange>,
     pub positions: Vec<(PageId, f64)>,
     pub titles: Vec<(PageId, Arc<str>)>,
@@ -106,6 +128,7 @@ pub struct Edit {
 impl Edit {
     pub fn is_empty(&self) -> bool {
         self.schema.is_none()
+            && self.linked.is_none()
             && self.cells.is_empty()
             && self.positions.is_empty()
             && self.titles.is_empty()
@@ -125,6 +148,14 @@ impl Edit {
     }
 }
 
+/// New views of a database that shows the rows of another one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkedEdit {
+    pub database: PageId,
+    pub views: Arc<[View]>,
+    pub views_locked: bool,
+}
+
 /// A database with all its rows in memory.
 #[derive(Debug, Clone, Default)]
 pub struct Table {
@@ -134,29 +165,14 @@ pub struct Table {
 
 impl Table {
     /// Makes a change and returns how to undo it. Titles and deleted rows
-    /// belong to the pages, so those parts are left to the caller. Rows that
-    /// don't exist any more are skipped.
+    /// belong to the pages, so those parts are left to the caller. So are the
+    /// cells, which may be in other databases too: see [`crate::set_cells`].
     pub fn apply(&mut self, edit: &Edit) -> Edit {
         let mut undo = Edit::default();
         if let Some(schema) = &edit.schema {
             let schema = self.with_properties_in_use(schema);
             undo.schema = Some(mem::replace(&mut self.schema, schema));
         }
-        for change in &edit.cells {
-            let Some(values) = self.rows.get_mut(&change.row).map(Arc::make_mut) else {
-                continue;
-            };
-            let old = match &change.value {
-                Some(value) => values.cells.insert(change.property, value.clone()),
-                None => values.cells.remove(&change.property),
-            };
-            undo.cells.push(CellChange {
-                value: old,
-                ..change.clone()
-            });
-        }
-        // The same cell can be in one edit twice, so undo goes backwards.
-        undo.cells.reverse();
         for (row, position) in &edit.positions {
             let Some(values) = self.rows.get_mut(row).map(Arc::make_mut) else {
                 continue;
@@ -190,6 +206,20 @@ impl Table {
                 ..property.clone()
             }));
         Arc::new(schema)
+    }
+
+    /// Returns the old value, or `None` if there is no such row.
+    pub(crate) fn set_cell(
+        &mut self,
+        row: PageId,
+        property: PropertyId,
+        value: Option<Value>,
+    ) -> Option<Option<Value>> {
+        let values = Arc::make_mut(self.rows.get_mut(&row)?);
+        Some(match value {
+            Some(value) => values.cells.insert(property, value),
+            None => values.cells.remove(&property),
+        })
     }
 
     /// The position of a new row at the end.

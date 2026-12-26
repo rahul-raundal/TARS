@@ -8,13 +8,16 @@ use jiff::{
     tz::TimeZone,
 };
 use serde::{Deserialize, Serialize};
-use tars_core::{OptionId, StoredFile, date_label, parse_date};
+use tars_core::{OptionId, PageId, StoredFile, date_label, parse_date};
 
-use crate::{DateFormat, NumberFormat, Property, PropertyKind};
+use crate::{
+    DateFormat, NumberFormat, NumberStyle, Piece, Problem, Property, PropertyKind, rich::plain,
+};
 
-/// The day it is and where the user is.
+/// The time it is and where the user is.
 #[derive(Debug, Clone)]
 pub struct Clock {
+    pub now: Timestamp,
     pub today: Date,
     pub zone: TimeZone,
 }
@@ -33,6 +36,30 @@ pub enum Value {
     /// A box that is not ticked has no value.
     Checked,
     Files(Vec<CellFile>),
+    /// The rows that a relation leads to, as they are stored.
+    Pages(Vec<PageId>),
+    // The rest is worked out from other values and never stored.
+    /// Rows that still exist, with their titles.
+    #[serde(skip)]
+    Links(Arc<[PageLink]>),
+    /// Text that may have a look.
+    #[serde(skip)]
+    Rich(Arc<[Piece]>),
+    #[serde(skip)]
+    Problem(Problem),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageLink {
+    pub page: PageId,
+    pub title: Arc<str>,
+}
+
+impl PageLink {
+    pub fn label(&self) -> &str {
+        let title = self.title.trim();
+        if title.is_empty() { "Untitled" } else { title }
+    }
 }
 
 /// A date, with an end if it is a range.
@@ -79,7 +106,7 @@ impl DateValue {
         Self { start, end: None }
     }
 
-    pub(crate) fn of_time(time: Timestamp, zone: &TimeZone) -> Self {
+    pub fn of_time(time: Timestamp, zone: &TimeZone) -> Self {
         let time = zone.to_datetime(time);
         Self::on(Moment {
             date: time.date(),
@@ -134,7 +161,7 @@ impl Moment {
         }
     }
 
-    pub(crate) const fn at(self) -> DateTime {
+    pub const fn at(self) -> DateTime {
         let time = match self.time {
             Some(time) => time,
             None => Time::midnight(),
@@ -196,23 +223,12 @@ impl Property {
         };
         match value {
             Value::Text(text) => text.to_string(),
-            Value::Number(number) => match &self.kind {
-                PropertyKind::Number(format) => format.text(*number),
-                PropertyKind::UniqueId { prefix } => unique_id(prefix, *number),
-                PropertyKind::Title
-                | PropertyKind::Text
-                | PropertyKind::Select(_)
-                | PropertyKind::MultiSelect(_)
-                | PropertyKind::Status(_)
-                | PropertyKind::Date(_)
-                | PropertyKind::Checkbox
-                | PropertyKind::Url
-                | PropertyKind::Email
-                | PropertyKind::Phone
-                | PropertyKind::Files
-                | PropertyKind::CreatedTime(_)
-                | PropertyKind::EditedTime(_) => NumberFormat::default().text(*number),
-            },
+            Value::Number(number) => {
+                if let PropertyKind::UniqueId { prefix } = &self.kind {
+                    return unique_id(prefix, *number);
+                }
+                self.number_format().text(*number)
+            }
             Value::Choice(id) => name(id),
             Value::Choices(ids) => {
                 let names: Vec<_> = ids
@@ -231,7 +247,29 @@ impl Property {
                 let names: Vec<_> = files.iter().map(|file| &**file.name()).collect();
                 names.join(", ")
             }
+            // Their titles are not known here.
+            Value::Pages(_) => String::new(),
+            Value::Links(links) => {
+                let titles: Vec<_> = links.iter().map(PageLink::label).collect();
+                titles.join(", ")
+            }
+            Value::Rich(pieces) => plain(pieces),
+            Value::Problem(problem) => problem.to_string(),
         }
+    }
+
+    /// How its numbers are shown. A rollup that gives a part of all rows is
+    /// shown as a percent unless the user chose something else.
+    pub fn number_format(&self) -> NumberFormat {
+        let mut format = self.kind.number_format().copied().unwrap_or_default();
+        if let PropertyKind::Rollup(rollup) = &self.kind
+            && rollup.is_percent()
+            && format.style == NumberStyle::Plain
+        {
+            format.style = NumberStyle::Percent;
+            format.decimals.get_or_insert(0);
+        }
+        format
     }
 
     /// Reads text that was typed or pasted into a cell of this property. `None`
@@ -246,7 +284,8 @@ impl Property {
             | PropertyKind::Text
             | PropertyKind::Url
             | PropertyKind::Email
-            | PropertyKind::Phone => Some(Value::Text(text.into())),
+            | PropertyKind::Phone
+            | PropertyKind::Place => Some(Value::Text(text.into())),
             PropertyKind::Number(format) => format.parse(text).map(Value::Number),
             PropertyKind::Select(_) | PropertyKind::Status(_) => {
                 Some(Value::Choice(self.kind.choice_named(text)?.id))
@@ -270,7 +309,11 @@ impl Property {
             PropertyKind::Files
             | PropertyKind::CreatedTime(_)
             | PropertyKind::EditedTime(_)
-            | PropertyKind::UniqueId { .. } => None,
+            | PropertyKind::UniqueId { .. }
+            | PropertyKind::Relation(_)
+            | PropertyKind::Rollup(_)
+            | PropertyKind::Formula(_)
+            | PropertyKind::Button(_) => None,
         }
     }
 }
@@ -284,7 +327,7 @@ pub(crate) fn is_yes(text: &str) -> Option<bool> {
     }
 }
 
-fn unique_id(prefix: &str, number: f64) -> String {
+pub(crate) fn unique_id(prefix: &str, number: f64) -> String {
     let number = NumberFormat::default().text(number);
     if prefix.is_empty() {
         number

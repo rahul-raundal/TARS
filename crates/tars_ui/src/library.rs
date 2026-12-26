@@ -30,6 +30,8 @@ pub(crate) enum Source {
     Folder(FolderId),
     /// Notes with some tags.
     Tags(TagFilter),
+    /// Pages that new notes are made from.
+    Templates,
     RecentlyDeleted,
 }
 
@@ -49,7 +51,7 @@ impl Counts {
             Source::Notes => folder(None),
             Source::Folder(id) => folder(Some(*id)),
             // The sidebar shows no count for these.
-            Source::Tags(_) => 0,
+            Source::Tags(_) | Source::Templates => 0,
             Source::RecentlyDeleted => self.deleted,
         }
     }
@@ -164,6 +166,7 @@ impl Library {
         for (page, links) in links_from {
             library.set_links(page, links);
         }
+        library.refresh_schemas(None);
         Ok(library)
     }
 
@@ -214,7 +217,15 @@ impl Library {
 
     pub(crate) fn contains(&self, source: &Source, note: &NoteSummary) -> bool {
         let is_deleted = note.deleted_at.is_some();
+        if note.is_template {
+            return match source {
+                Source::Templates => !is_deleted && !self.is_row(note),
+                Source::RecentlyDeleted => is_deleted && !self.went_with_database(note),
+                Source::AllNotes | Source::Notes | Source::Folder(_) | Source::Tags(_) => false,
+            };
+        }
         match source {
+            Source::Templates => false,
             // Rows are only listed in their database.
             Source::AllNotes => !is_deleted && !self.is_row(note),
             Source::Notes => !is_deleted && note.folder.is_none() && note.parent.is_none(),
@@ -239,7 +250,11 @@ impl Library {
     pub(crate) fn sort(&self, source: &Source) -> NoteSort {
         let own = match source {
             Source::Folder(id) => self.folder(*id).and_then(|folder| folder.sort),
-            Source::AllNotes | Source::Notes | Source::Tags(_) | Source::RecentlyDeleted => None,
+            Source::AllNotes
+            | Source::Notes
+            | Source::Tags(_)
+            | Source::Templates
+            | Source::RecentlyDeleted => None,
         };
         own.unwrap_or(self.settings.sort)
     }
@@ -255,7 +270,11 @@ impl Library {
             Source::RecentlyDeleted => {
                 notes.sort_by_key(|note| std::cmp::Reverse(note.deleted_at));
             }
-            Source::AllNotes | Source::Notes | Source::Folder(_) | Source::Tags(_) => {
+            Source::AllNotes
+            | Source::Notes
+            | Source::Folder(_)
+            | Source::Tags(_)
+            | Source::Templates => {
                 self.sort(source).apply(&mut notes);
             }
         }
@@ -272,7 +291,7 @@ impl Library {
         for note in self.notes.values() {
             if note.deleted_at.is_some() {
                 counts.deleted += usize::from(!self.went_with_database(note));
-            } else {
+            } else if !note.is_template {
                 counts.all += usize::from(!self.is_row(note));
                 if note.parent.is_none() {
                     *counts.folders.entry(note.folder).or_default() += 1;
@@ -301,9 +320,12 @@ impl Library {
                 };
                 (None, tags)
             }
-            Source::AllNotes | Source::Notes | Source::RecentlyDeleted => (None, Vec::new()),
+            Source::AllNotes | Source::Notes | Source::Templates | Source::RecentlyDeleted => {
+                (None, Vec::new())
+            }
         };
-        let note = NoteSummary::new(folder);
+        let mut note = NoteSummary::new(folder);
+        note.is_template = *source == Source::Templates;
         let id = note.id;
         let blocks = if tags.is_empty() {
             Vec::new()
@@ -325,6 +347,7 @@ impl Library {
         if !original.title.is_empty() {
             copy.title = format!("{} copy", original.title);
         }
+        copy.is_template = original.is_template;
         let copy_id = copy.id;
         self.notes.insert(copy_id, copy);
         self.copy_page(id, copy_id, cx);
@@ -332,6 +355,66 @@ impl Library {
             self.copy_database(id, copy_id, cx);
         }
         Some(copy_id)
+    }
+
+    /// The templates for notes, by name.
+    pub(crate) fn note_templates(&self) -> Vec<&NoteSummary> {
+        let mut found = self.notes_in(&Source::Templates);
+        found.sort_by_key(|note| note.display_title().to_lowercase());
+        found
+    }
+
+    pub(crate) fn has_templates(&self) -> bool {
+        let mut notes = self.notes.values();
+        notes.any(|note| self.contains(&Source::Templates, note))
+    }
+
+    /// Copies a note to a template. Save the open note first.
+    pub(crate) fn save_as_template(
+        &mut self,
+        id: PageId,
+        cx: &mut Context<Self>,
+    ) -> Option<PageId> {
+        let original = self.notes.get(&id)?;
+        let template = NoteSummary {
+            title: original.title.clone(),
+            is_template: true,
+            ..NoteSummary::new(None)
+        };
+        let template_id = template.id;
+        self.notes.insert(template_id, template);
+        self.copy_page(id, template_id, cx);
+        Some(template_id)
+    }
+
+    /// Makes a note from a template, in the folder that `source` shows.
+    pub(crate) fn create_from_template(
+        &mut self,
+        template: PageId,
+        source: &Source,
+        cx: &mut Context<Self>,
+    ) -> Option<PageId> {
+        let folder = match source {
+            Source::Folder(id) => {
+                let is_smart = self
+                    .folder(*id)
+                    .is_some_and(|folder| folder.rules.is_some());
+                (!is_smart).then_some(*id)
+            }
+            Source::AllNotes
+            | Source::Notes
+            | Source::Tags(_)
+            | Source::Templates
+            | Source::RecentlyDeleted => None,
+        };
+        let note = NoteSummary {
+            title: self.note(template)?.title.clone(),
+            ..NoteSummary::new(folder)
+        };
+        let id = note.id;
+        self.notes.insert(id, note);
+        self.copy_page(template, id, cx);
+        Some(id)
     }
 
     /// Fills a page with the content and looks of another. Its title, folder and
@@ -615,6 +698,13 @@ impl Library {
             self.databases.remove(page);
             self.notes.remove(page);
         }
+        // The database does the same with `ON DELETE CASCADE`.
+        self.databases.retain(|_, database| {
+            !database
+                .source()
+                .is_some_and(|source| gone.contains(&source))
+        });
+        self.refresh_schemas(None);
         let removed: HashSet<_> = gone.iter().copied().collect();
         // The database does the same with `ON DELETE SET NULL`.
         for note in self.notes.values_mut() {

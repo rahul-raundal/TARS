@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tars_core::{Color, OptionId, PropertyId};
 
-use crate::NumberFormat;
+use crate::{Button, Formula, NumberFormat, Relation, Rollup};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Property {
@@ -42,6 +42,15 @@ pub enum PropertyKind {
     UniqueId {
         prefix: Arc<str>,
     },
+    /// Rows of this or another database.
+    Relation(Relation),
+    /// Something about the rows that a relation leads to.
+    Rollup(Rollup),
+    Formula(Formula),
+    /// Does something when it is clicked. It has no value.
+    Button(Button),
+    /// An address.
+    Place,
 }
 
 /// A kind of property without its settings.
@@ -62,6 +71,11 @@ pub enum PropertyType {
     CreatedTime,
     EditedTime,
     UniqueId,
+    Relation,
+    Rollup,
+    Formula,
+    Button,
+    Place,
 }
 
 /// One of the values that a select, multi-select or status can have.
@@ -157,7 +171,7 @@ impl OnPage {
 
 impl PropertyType {
     /// Every type that can be added. A title can't: there is only one.
-    pub const NEW: [Self; 14] = [
+    pub const NEW: [Self; 19] = [
         Self::Text,
         Self::Number,
         Self::Select,
@@ -172,6 +186,11 @@ impl PropertyType {
         Self::CreatedTime,
         Self::EditedTime,
         Self::UniqueId,
+        Self::Relation,
+        Self::Rollup,
+        Self::Formula,
+        Self::Button,
+        Self::Place,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -191,6 +210,11 @@ impl PropertyType {
             Self::CreatedTime => "Created time",
             Self::EditedTime => "Last edited time",
             Self::UniqueId => "ID",
+            Self::Relation => "Relation",
+            Self::Rollup => "Rollup",
+            Self::Formula => "Formula",
+            Self::Button => "Button",
+            Self::Place => "Place",
         }
     }
 
@@ -212,13 +236,18 @@ impl PropertyType {
             Self::CreatedTime => "created_time",
             Self::EditedTime => "edited_time",
             Self::UniqueId => "unique_id",
+            Self::Relation => "relation",
+            Self::Rollup => "rollup",
+            Self::Formula => "formula",
+            Self::Button => "button",
+            Self::Place => "place",
         }
     }
 
     pub const fn is_text(self) -> bool {
         matches!(
             self,
-            Self::Title | Self::Text | Self::Url | Self::Email | Self::Phone
+            Self::Title | Self::Text | Self::Url | Self::Email | Self::Phone | Self::Place
         )
     }
 
@@ -228,7 +257,15 @@ impl PropertyType {
 
     /// Whether Tars fills it in, so nobody can edit it.
     pub const fn is_automatic(self) -> bool {
-        matches!(self, Self::CreatedTime | Self::EditedTime | Self::UniqueId)
+        matches!(
+            self,
+            Self::CreatedTime
+                | Self::EditedTime
+                | Self::UniqueId
+                | Self::Rollup
+                | Self::Formula
+                | Self::Button
+        )
     }
 }
 
@@ -263,6 +300,11 @@ impl PropertyKind {
             PropertyType::CreatedTime => Self::CreatedTime(DateFormat::default()),
             PropertyType::EditedTime => Self::EditedTime(DateFormat::default()),
             PropertyType::UniqueId => Self::UniqueId { prefix: "".into() },
+            PropertyType::Relation => Self::Relation(Relation::default()),
+            PropertyType::Rollup => Self::Rollup(Rollup::default()),
+            PropertyType::Formula => Self::Formula(Formula::default()),
+            PropertyType::Button => Self::Button(Button::default()),
+            PropertyType::Place => Self::Place,
         }
     }
 
@@ -283,6 +325,42 @@ impl PropertyKind {
             Self::CreatedTime(_) => PropertyType::CreatedTime,
             Self::EditedTime(_) => PropertyType::EditedTime,
             Self::UniqueId { .. } => PropertyType::UniqueId,
+            Self::Relation(_) => PropertyType::Relation,
+            Self::Rollup(_) => PropertyType::Rollup,
+            Self::Formula(_) => PropertyType::Formula,
+            Self::Button(_) => PropertyType::Button,
+            Self::Place => PropertyType::Place,
+        }
+    }
+
+    /// The kind that its values are of. It is another one for a rollup or
+    /// formula, and decides how rows are filtered, sorted and grouped.
+    pub const fn acts_as(&self) -> PropertyType {
+        match self {
+            Self::Rollup(Rollup { result, .. }) | Self::Formula(Formula { result, .. }) => {
+                match result {
+                    Some(result) => *result,
+                    None => PropertyType::Text,
+                }
+            }
+            Self::Title
+            | Self::Text
+            | Self::Number(_)
+            | Self::Select(_)
+            | Self::MultiSelect(_)
+            | Self::Status(_)
+            | Self::Date(_)
+            | Self::Checkbox
+            | Self::Url
+            | Self::Email
+            | Self::Phone
+            | Self::Files
+            | Self::CreatedTime(_)
+            | Self::EditedTime(_)
+            | Self::UniqueId { .. }
+            | Self::Relation(_)
+            | Self::Button(_)
+            | Self::Place => self.kind(),
         }
     }
 
@@ -301,7 +379,12 @@ impl PropertyKind {
             | Self::Files
             | Self::CreatedTime(_)
             | Self::EditedTime(_)
-            | Self::UniqueId { .. } => &[],
+            | Self::UniqueId { .. }
+            | Self::Relation(_)
+            | Self::Rollup(_)
+            | Self::Formula(_)
+            | Self::Button(_)
+            | Self::Place => &[],
         }
     }
 
@@ -321,7 +404,12 @@ impl PropertyKind {
             | Self::Files
             | Self::CreatedTime(_)
             | Self::EditedTime(_)
-            | Self::UniqueId { .. } => None,
+            | Self::UniqueId { .. }
+            | Self::Relation(_)
+            | Self::Rollup(_)
+            | Self::Formula(_)
+            | Self::Button(_)
+            | Self::Place => None,
         }
     }
 
@@ -351,9 +439,11 @@ impl PropertyKind {
 
     pub const fn date_format(&self) -> Option<DateFormat> {
         match self {
-            Self::Date(format) | Self::CreatedTime(format) | Self::EditedTime(format) => {
-                Some(*format)
-            }
+            Self::Date(format)
+            | Self::CreatedTime(format)
+            | Self::EditedTime(format)
+            | Self::Rollup(Rollup { dates: format, .. })
+            | Self::Formula(Formula { dates: format, .. }) => Some(*format),
             Self::Title
             | Self::Text
             | Self::Number(_)
@@ -365,12 +455,93 @@ impl PropertyKind {
             | Self::Email
             | Self::Phone
             | Self::Files
-            | Self::UniqueId { .. } => None,
+            | Self::UniqueId { .. }
+            | Self::Relation(_)
+            | Self::Button(_)
+            | Self::Place => None,
+        }
+    }
+
+    pub const fn number_format(&self) -> Option<&NumberFormat> {
+        match self {
+            Self::Number(format)
+            | Self::Rollup(Rollup { format, .. })
+            | Self::Formula(Formula { format, .. }) => Some(format),
+            Self::Title
+            | Self::Text
+            | Self::Select(_)
+            | Self::MultiSelect(_)
+            | Self::Status(_)
+            | Self::Date(_)
+            | Self::Checkbox
+            | Self::Url
+            | Self::Email
+            | Self::Phone
+            | Self::Files
+            | Self::CreatedTime(_)
+            | Self::EditedTime(_)
+            | Self::UniqueId { .. }
+            | Self::Relation(_)
+            | Self::Button(_)
+            | Self::Place => None,
+        }
+    }
+
+    pub const fn number_format_mut(&mut self) -> Option<&mut NumberFormat> {
+        match self {
+            Self::Number(format)
+            | Self::Rollup(Rollup { format, .. })
+            | Self::Formula(Formula { format, .. }) => Some(format),
+            Self::Title
+            | Self::Text
+            | Self::Select(_)
+            | Self::MultiSelect(_)
+            | Self::Status(_)
+            | Self::Date(_)
+            | Self::Checkbox
+            | Self::Url
+            | Self::Email
+            | Self::Phone
+            | Self::Files
+            | Self::CreatedTime(_)
+            | Self::EditedTime(_)
+            | Self::UniqueId { .. }
+            | Self::Relation(_)
+            | Self::Button(_)
+            | Self::Place => None,
+        }
+    }
+
+    /// What a rollup or formula gives. `None` if it is neither.
+    pub(crate) const fn result(&self) -> Option<Option<PropertyType>> {
+        if let Self::Rollup(Rollup { result, .. }) | Self::Formula(Formula { result, .. }) = self {
+            Some(*result)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) const fn set_result(&mut self, new: Option<PropertyType>) {
+        if let Self::Rollup(Rollup { result, .. }) | Self::Formula(Formula { result, .. }) = self {
+            *result = new;
+        }
+    }
+
+    pub const fn relation(&self) -> Option<&Relation> {
+        if let Self::Relation(relation) = self {
+            Some(relation)
+        } else {
+            None
         }
     }
 
     pub const fn set_date_format(&mut self, new: DateFormat) {
-        if let Self::Date(format) | Self::CreatedTime(format) | Self::EditedTime(format) = self {
+        if let Self::Date(format)
+        | Self::CreatedTime(format)
+        | Self::EditedTime(format)
+        | Self::Rollup(Rollup { dates: format, .. })
+        | Self::Formula(Formula { dates: format, .. }) = self
+        {
             *format = new;
         }
     }

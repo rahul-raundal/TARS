@@ -72,13 +72,14 @@ impl Library {
         for note in self.notes.values() {
             if let Some(database) = note.parent.filter(|parent| self.is_database(*parent))
                 && note.deleted_at.is_none()
+                && !note.is_template
             {
                 rows.entry(database).or_default().push(note.id);
             }
         }
         self.notes
             .values()
-            .filter(|note| note.deleted_at.is_none())
+            .filter(|note| note.deleted_at.is_none() && !note.is_template)
             .map(|note| GraphPage {
                 page: note.id,
                 title: note.display_title().into(),
@@ -114,6 +115,20 @@ impl Library {
                 hidden: is_hidden(note),
             })
             .collect()
+    }
+
+    /// Where the relations of rows lead.
+    pub(crate) fn related_pages(
+        &self,
+    ) -> impl Future<Output = Result<HashMap<PageId, Vec<PageId>>>> + Send + use<> {
+        let found = self.store.run(|database| database.related_pages());
+        async move {
+            let mut related: HashMap<PageId, Vec<PageId>> = HashMap::new();
+            for (row, pages) in found.await? {
+                related.entry(row).or_default().extend(pages);
+            }
+            Ok(related)
+        }
     }
 
     /// Where a link goes, unless that page was deleted for good.

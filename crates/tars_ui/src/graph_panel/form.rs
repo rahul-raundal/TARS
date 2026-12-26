@@ -214,7 +214,7 @@ impl GraphPanel {
     pub(super) fn render_form(&self, form: &Form, cx: &mut Context<Self>) -> AnyElement {
         let settings = &self.settings;
         let search = Input::new(&form.search).small().cleanable(true);
-        let filters: [Toggle; 5] = [
+        let filters: [Toggle; 6] = [
             ("Tags", settings.tags, |settings, on| settings.tags = on),
             ("Attachments", settings.attachments, |settings, on| {
                 settings.attachments = on;
@@ -229,6 +229,9 @@ impl GraphPanel {
             }),
             ("Lines to sub-pages", settings.sub_pages, |settings, on| {
                 settings.sub_pages = on
+            }),
+            ("Database relations", settings.relations, |settings, on| {
+                settings.relations = on
             }),
         ];
         // Every dot around a page has a link, so that filter has no use there.

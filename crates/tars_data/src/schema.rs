@@ -1,16 +1,13 @@
 //! The properties and views of a database.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 use jiff::Timestamp;
-use tars_core::{OptionId, PropertyId, ViewId};
+use tars_core::{OptionId, PageId, PropertyId, ViewId};
 
 use crate::{
-    CardPreview, Filter, GroupKey, GroupUnit, Grouping, Layout, Operator, Property, PropertyKind,
-    PropertyType, Total, View,
+    CardPreview, ChartAxis, Dependencies, EditPages, Filter, Form, GroupKey, GroupUnit, Grouping,
+    Layout, Property, PropertyKind, PropertyType, SetTo, Step, SubItems, Total, View,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -23,6 +20,12 @@ pub struct Schema {
     pub locked: bool,
     /// Whether only the views are protected.
     pub views_locked: bool,
+    /// Read these with [`Schema::sub_items`] and [`Schema::dependencies`],
+    /// which make sure that their properties are still there.
+    pub sub_items: Option<SubItems>,
+    pub dependencies: Option<Dependencies>,
+    /// What new rows start with.
+    pub template: Option<PageId>,
 }
 
 impl Schema {
@@ -32,7 +35,11 @@ impl Schema {
         let second = match layout {
             // Boards need something to group by.
             Layout::Board => Property::new("Status", PropertyKind::new(PropertyType::Status)),
-            Layout::Table | Layout::List | Layout::Gallery => {
+            Layout::Chart => Property::new("Status", PropertyKind::new(PropertyType::Status)),
+            Layout::Calendar | Layout::Timeline => {
+                Property::new("Date", PropertyKind::new(PropertyType::Date))
+            }
+            Layout::Table | Layout::List | Layout::Gallery | Layout::Form => {
                 Property::new("Tags", PropertyKind::new(PropertyType::MultiSelect))
             }
         };
@@ -59,56 +66,144 @@ impl Schema {
 
     /// The same properties and views for another database, which needs IDs of its
     /// own. Deleted properties are left out. Also returns the new IDs.
-    pub fn copied(&self) -> (Self, HashMap<PropertyId, PropertyId>) {
+    ///
+    /// A relation to another database is only one-way in the copy, as in Notion.
+    pub fn copied(&self, from: PageId, to: PageId) -> (Self, HashMap<PropertyId, PropertyId>) {
         let ids: HashMap<_, _> = self
             .live()
             .map(|property| (property.id, PropertyId::new()))
             .collect();
         let new = |id: PropertyId| ids.get(&id).copied();
+        let database = |id: PageId| if id == from { to } else { id };
+        // A property of another database keeps its ID.
+        let of = |other: Option<PageId>, id: PropertyId| {
+            if other == Some(from) {
+                new(id)
+            } else {
+                Some(id)
+            }
+        };
+        let formula = |source: &str| -> Arc<str> {
+            let mut source = source.to_owned();
+            for (old, new) in &ids {
+                source = source.replace(&old.to_string(), &new.to_string());
+            }
+            source.into()
+        };
+        let target = |relation: Option<PropertyId>| {
+            let property = relation.and_then(|id| self.property(id));
+            property.and_then(|property| property.kind.relation()?.database)
+        };
         let properties = self.live().filter_map(|property| {
-            Some(Property {
+            let mut copy = Property {
                 id: new(property.id)?,
                 ..property.clone()
-            })
+            };
+            match &mut copy.kind {
+                PropertyKind::Relation(relation) => {
+                    let is_own = relation.database == Some(from);
+                    relation.other = relation.other.filter(|_| is_own).and_then(new);
+                    relation.database = relation.database.map(database);
+                }
+                PropertyKind::Rollup(rollup) => {
+                    let other = target(rollup.relation);
+                    rollup.relation = rollup.relation.and_then(new);
+                    rollup.property = rollup.property.and_then(|id| of(other, id));
+                }
+                PropertyKind::Formula(one) => one.source = formula(&one.source),
+                PropertyKind::Button(button) => {
+                    for step in &mut button.steps {
+                        let (of_step, set) = match step {
+                            Step::Add { database, set } => (*database, set),
+                            Step::Edit {
+                                pages: EditPages::This,
+                                set,
+                            } => (Some(from), set),
+                            Step::Edit {
+                                pages: EditPages::In { database, filter },
+                                set,
+                            } => {
+                                let other = *database;
+                                filter.retain(&mut |filter| {
+                                    let id = of(other, filter.property);
+                                    filter.property = id.unwrap_or(filter.property);
+                                    id.is_some()
+                                });
+                                (other, set)
+                            }
+                            Step::Define(variables) => {
+                                for variable in variables {
+                                    variable.formula = formula(&variable.formula);
+                                }
+                                continue;
+                            }
+                            Step::Insert { .. } | Step::Confirm { .. } | Step::Open(_) => continue,
+                        };
+                        set.retain_mut(|cell| {
+                            let id = of(of_step, cell.property);
+                            cell.property = id.unwrap_or(cell.property);
+                            if let SetTo::Formula(source) = &mut cell.to {
+                                *source = formula(source);
+                            }
+                            id.is_some()
+                        });
+                        if let Step::Add {
+                            database: other, ..
+                        }
+                        | Step::Edit {
+                            pages:
+                                EditPages::In {
+                                    database: other, ..
+                                },
+                            ..
+                        } = step
+                        {
+                            *other = other.map(database);
+                        }
+                    }
+                }
+                PropertyKind::Title
+                | PropertyKind::Text
+                | PropertyKind::Number(_)
+                | PropertyKind::Select(_)
+                | PropertyKind::MultiSelect(_)
+                | PropertyKind::Status(_)
+                | PropertyKind::Date(_)
+                | PropertyKind::Checkbox
+                | PropertyKind::Url
+                | PropertyKind::Email
+                | PropertyKind::Phone
+                | PropertyKind::Files
+                | PropertyKind::CreatedTime(_)
+                | PropertyKind::EditedTime(_)
+                | PropertyKind::UniqueId { .. }
+                | PropertyKind::Place => {}
+            }
+            Some(copy)
         });
         let views = self.views.iter().map(|view| {
             let mut copy = view.clone();
             copy.id = ViewId::new();
-            copy.columns.retain_mut(|column| {
-                let id = new(column.property);
-                column.property = id.unwrap_or(column.property);
-                id.is_some()
-            });
-            copy.filters.retain_mut(|filter| {
-                let id = new(filter.property);
-                filter.property = id.unwrap_or(filter.property);
-                id.is_some()
-            });
-            copy.sorts.retain_mut(|sort| {
-                let id = new(sort.property);
-                sort.property = id.unwrap_or(sort.property);
-                id.is_some()
-            });
-            copy.freeze = view.freeze.and_then(new);
-            copy.grouping = view.grouping.clone().and_then(|mut grouping| {
-                grouping.property = new(grouping.property)?;
-                grouping.total = grouping
-                    .total
-                    .and_then(|(id, total)| Some((new(id)?, total)));
-                Some(grouping)
-            });
-            let totals = view.totals.iter();
-            copy.totals = totals
-                .filter_map(|(id, total)| Some((new(*id)?, *total)))
-                .collect::<BTreeMap<_, _>>();
-            if let CardPreview::Files(id) = view.cards.preview {
-                copy.cards.preview = new(id).map_or(CardPreview::None, CardPreview::Files);
-            }
+            copy.replace_properties(&new);
             copy
         });
         let copy = Self {
             properties: properties.collect(),
             views: views.collect(),
+            sub_items: self.sub_items().and_then(|items| {
+                Some(SubItems {
+                    parent: new(items.parent)?,
+                    children: new(items.children)?,
+                })
+            }),
+            dependencies: self.dependencies().and_then(|old| {
+                Some(Dependencies {
+                    blocked_by: new(old.blocked_by)?,
+                    blocking: new(old.blocking)?,
+                    date: new(old.date)?,
+                    ..old
+                })
+            }),
             ..Self::default()
         };
         (copy, ids)
@@ -210,20 +305,28 @@ impl Schema {
 
     /// Removes settings of the views that don't fit the kind of a property,
     /// after that kind changed.
-    pub(crate) fn refit_views(&mut self, id: PropertyId) {
+    pub(crate) fn refit_views(&mut self, id: PropertyId, keeps_values: bool) {
         let Some(property) = self.property(id).cloned() else {
             return;
         };
-        let kind = property.kind.kind();
-        let operators = Operator::for_type(kind);
+        let kind = property.kind.acts_as();
         let units = GroupUnit::for_type(kind);
         let totals = Total::for_type(kind);
         let fits = |filter: &Filter| {
             filter.property != id
-                || (operators.contains(&filter.operator) && !filter.operator.needs_value())
+                || (filter.suits(kind) && (keeps_values || !filter.operator.needs_value()))
         };
         for view in &mut self.views {
             view.filters.retain(fits);
+            view.advanced.retain(&mut |filter| fits(filter));
+            view.colors.retain(|rule| fits(&rule.filter));
+            let can_group = |axis: &ChartAxis| axis.property != id || units.contains(&axis.unit);
+            view.chart.by = view.chart.by.take().filter(can_group);
+            view.chart.split = view.chart.split.take().filter(can_group);
+            view.chart.value = view
+                .chart
+                .value
+                .filter(|(of, total)| *of != id || totals.contains(total));
             if view
                 .totals
                 .get(&id)
@@ -234,7 +337,10 @@ impl Schema {
             if view.cards.preview == CardPreview::Files(id) && kind != PropertyType::Files {
                 view.cards.preview = CardPreview::None;
             }
-            if let Some(grouping) = &mut view.grouping {
+            for place in [&mut view.grouping, &mut view.sub_grouping] {
+                let Some(grouping) = place else {
+                    continue;
+                };
                 let is_wrong =
                     |(of, total): &(PropertyId, Total)| *of == id && !totals.contains(total);
                 if grouping.total.as_ref().is_some_and(is_wrong) {
@@ -248,7 +354,8 @@ impl Schema {
                         | GroupKey::Checked(_)
                         | GroupKey::Text(_)
                         | GroupKey::Number(_)
-                        | GroupKey::Day(_) => false,
+                        | GroupKey::Day(_)
+                        | GroupKey::Page(_) => false,
                     };
                     grouping.order.retain(still_known);
                     grouping.hidden.retain(still_known);
@@ -256,7 +363,7 @@ impl Schema {
                     match units.first() {
                         Some(_) if units.contains(&grouping.unit) => {}
                         Some(unit) => grouping.unit = *unit,
-                        None => view.grouping = None,
+                        None => *place = None,
                     }
                 }
             }
@@ -277,6 +384,9 @@ impl Schema {
         let mut view = View::new(self.free_view_name(layout.label()), layout);
         if layout == Layout::Board {
             view.grouping = self.board_grouping();
+        }
+        if layout == Layout::Form {
+            view.form = Form::new(self);
         }
         let id = view.id;
         self.views.push(view);
@@ -321,9 +431,20 @@ impl Schema {
                 self.property(status).and_then(Grouping::new)
             })
         });
+        // Nothing can be on a calendar or timeline without a date.
+        let needs_date = matches!(layout, Layout::Calendar | Layout::Timeline);
+        if needs_date && self.date_or_first(None).is_none() {
+            self.add_property(PropertyType::Date);
+        }
+        let form = (layout == Layout::Form).then(|| Form::new(self));
         let Some(view) = self.view_mut(id) else {
             return;
         };
+        if view.form.questions.is_empty()
+            && let Some(form) = form
+        {
+            view.form = form;
+        }
         if view.name.starts_with(view.layout.label()) {
             view.name = layout.label().into();
         }

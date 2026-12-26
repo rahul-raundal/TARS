@@ -22,7 +22,7 @@ use super::{
     tables::{TableCommand, TablePart},
     view::Popup,
 };
-use crate::{actions::*, emoji::find_emojis, movement};
+use crate::{EditorEvent, NewDatabase, actions::*, emoji::find_emojis, movement};
 
 /// Longer text after `/` or `:` is not a search.
 const LONGEST_QUERY: usize = 30;
@@ -68,6 +68,8 @@ pub(super) enum MenuKind {
     PageBlock,
     /// Picks the page to move blocks to.
     MoveTo,
+    /// Picks the database to show here too.
+    LinkDatabase,
     /// Picks the icon of a callout.
     Icon(BlockId),
     /// What can be done with a part of a table.
@@ -97,6 +99,7 @@ impl MenuKind {
             Self::Tags(at) => Some((at, "#")),
             Self::PageBlock
             | Self::MoveTo
+            | Self::LinkDatabase
             | Self::Icon(_)
             | Self::Table(..)
             | Self::Media(_)
@@ -123,6 +126,7 @@ impl MenuKind {
             | Self::Emoji { .. }
             | Self::PageBlock
             | Self::MoveTo
+            | Self::LinkDatabase
             | Self::Icon(_)
             | Self::Table(..)
             | Self::Media(_)
@@ -178,12 +182,13 @@ enum Command {
     MentionNewPage(Arc<str>),
     NewPage,
     /// A database shown whole, or as a line that opens it.
-    NewDatabase(Layout, PageRole),
+    NewDatabase(NewDatabase, PageRole),
     /// Shows a database that lives here whole, or as a line that opens it.
     ShowDatabase(BlockId, PageRole),
     TableToDatabase(BlockId),
     TurnIntoPage,
     PickPage,
+    PickDatabase,
     PickMoveTo,
     MoveTo(PageId),
     CopyBlockLink,
@@ -485,6 +490,13 @@ fn rich_items() -> Vec<Item> {
             "math latex formula tex",
             "∑",
             Command::InsertAndAsk(BlockKind::Equation("".into())),
+        ),
+        item(
+            more,
+            "Button".into(),
+            "steps insert add edit open",
+            "◉",
+            Command::InsertAndAsk(BlockKind::Button("{}".into())),
         ),
         item(
             more,
@@ -795,6 +807,10 @@ fn database_items() -> impl Iterator<Item = Item> {
             Layout::Board => ("database inline kanban", "▥"),
             Layout::List => ("database inline", "☰"),
             Layout::Gallery => ("database inline cards", "▣"),
+            Layout::Calendar => ("database inline month date", "▦"),
+            Layout::Timeline => ("database inline gantt date", "▤"),
+            Layout::Chart => ("database inline graph bar line donut", "◔"),
+            Layout::Form => ("database inline questions survey", "☑"),
         };
         Item {
             group: "Databases",
@@ -803,7 +819,7 @@ fn database_items() -> impl Iterator<Item = Item> {
                 words,
                 symbol,
                 "",
-                Command::NewDatabase(layout, PageRole::Inline),
+                Command::NewDatabase(NewDatabase::Blank(layout), PageRole::Inline),
             )
         }
     });
@@ -814,10 +830,20 @@ fn database_items() -> impl Iterator<Item = Item> {
             "full page table",
             "▤",
             "",
-            Command::NewDatabase(Layout::Table, PageRole::SubPage),
+            Command::NewDatabase(NewDatabase::Blank(Layout::Table), PageRole::SubPage),
         )
     };
-    views.into_iter().chain([page])
+    let linked = Item {
+        group: "Databases",
+        ..action(
+            "Linked view of database",
+            "existing source inline",
+            "↗",
+            "",
+            Command::PickDatabase,
+        )
+    };
+    views.into_iter().chain([page, linked])
 }
 
 /// Items about other pages, for the `/` menu.
@@ -935,6 +961,7 @@ impl Menu {
         match self.kind {
             MenuKind::PageBlock
             | MenuKind::MoveTo
+            | MenuKind::LinkDatabase
             | MenuKind::Icon(_)
             | MenuKind::Table(..)
             | MenuKind::Media(_)
@@ -1212,6 +1239,24 @@ impl Editor {
             MenuKind::MoveTo => {
                 Some(self.found_pages(query, |page, _| Command::MoveTo(page), None, cx))
             }
+            MenuKind::LinkDatabase => {
+                let found = self
+                    .host
+                    .as_ref()
+                    .map(|host| host.find_databases(query, cx));
+                let items = found.into_iter().flatten().map(|found| Item {
+                    group: "Databases",
+                    label: found.title.to_string(),
+                    words: "",
+                    symbol: "▤",
+                    keys: found.place,
+                    command: Command::NewDatabase(
+                        NewDatabase::Linked(found.page),
+                        PageRole::Inline,
+                    ),
+                });
+                Some(items.collect())
+            }
             MenuKind::Commands(_)
             | MenuKind::Emoji { .. }
             | MenuKind::Icon(_)
@@ -1243,7 +1288,8 @@ impl Editor {
             | MenuKind::Mentions(_)
             | MenuKind::Tags(_)
             | MenuKind::PageBlock
-            | MenuKind::MoveTo => Items::Commands(about_pages.unwrap_or_default()),
+            | MenuKind::MoveTo
+            | MenuKind::LinkDatabase => Items::Commands(about_pages.unwrap_or_default()),
             MenuKind::Table(..)
             | MenuKind::Media(_)
             | MenuKind::Web(_)
@@ -1252,7 +1298,11 @@ impl Editor {
             | MenuKind::Pasted(_) => Items::Commands(search(about_block, query)),
             MenuKind::Commands(_) => {
                 let items = insert_items()
-                    .chain(rich_items())
+                    .chain(rich_items().into_iter().filter(|item| {
+                        let is_button =
+                            matches!(item.command, Command::InsertAndAsk(BlockKind::Button(_)));
+                        has_pages || !is_button
+                    }))
                     .chain(page_items().into_iter().filter(|_| has_pages))
                     .chain(database_items().filter(|_| has_pages))
                     .chain(turn_into_items())
@@ -1383,6 +1433,7 @@ impl Editor {
             | MenuKind::Tags(_)
             | MenuKind::PageBlock
             | MenuKind::MoveTo
+            | MenuKind::LinkDatabase
             | MenuKind::Icon(_)
             | MenuKind::Actions
             | MenuKind::Colors => None,
@@ -1582,8 +1633,8 @@ impl Editor {
                 return self.insert_mention(typed, Mention::Page { link, title }, window, cx);
             }
             Command::NewPage => return self.add_page(&typed, window, cx),
-            Command::NewDatabase(layout, role) => {
-                return self.add_database(&typed, layout, role, window, cx);
+            Command::NewDatabase(new, role) => {
+                return self.add_database(&typed, new, role, window, cx);
             }
             Command::InsertAndAsk(kind) => return self.insert_and_ask(&typed, kind, window, cx),
             _ => {}
@@ -1621,6 +1672,10 @@ impl Editor {
             Command::PickPage => {
                 let at = MenuPlace::Text(self.selection.head);
                 self.open_menu(MenuKind::PageBlock, at, cx);
+            }
+            Command::PickDatabase => {
+                let at = MenuPlace::Text(self.selection.head);
+                self.open_menu(MenuKind::LinkDatabase, at, cx);
             }
             Command::PickMoveTo => self.open_menu_for_targets(MenuKind::MoveTo, cx),
             Command::MoveTo(page) => self.move_to_page(page, window, cx),
@@ -1688,11 +1743,18 @@ impl Editor {
             BlockKind::Bookmark(_) | BlockKind::Embed(_) => Some(Ask::WebAddress),
             _ => None,
         };
+        let steps = match &kind {
+            BlockKind::Button(steps) => Some(steps.clone()),
+            _ => None,
+        };
         let block = Block::new(kind);
         let id = block.id;
         self.edit(window, cx, |document, selection| {
             document.insert_new(typed, NewBlock::Blocks(vec![block]), selection)
         });
+        if let Some(steps) = steps {
+            cx.emit(EditorEvent::EditButton { block: id, steps });
+        }
         if let Some(ask) = ask {
             // The block has no place until it was drawn once.
             cx.on_next_frame(window, move |this, _, cx| this.ask(ask(id), "", id, cx));

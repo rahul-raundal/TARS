@@ -63,6 +63,15 @@ impl PageHost for LibraryHost {
             .collect()
     }
 
+    fn find_databases(&self, typed: &str, cx: &App) -> Vec<FoundPage> {
+        let library = self.library.read(cx);
+        let databases = library.databases_titled(typed).into_iter();
+        databases
+            .take(PAGES_IN_MENU)
+            .map(|note| found(library, note))
+            .collect()
+    }
+
     fn page_titled(&self, title: &str, cx: &App) -> Option<FoundPage> {
         let library = self.library.read(cx);
         Some(found(library, library.page_titled(title)?))
@@ -131,6 +140,7 @@ impl PageHost for LibraryHost {
                 NewDatabase::Filled { names, lines } => {
                     library.fill_database(page, &names, lines, cx);
                 }
+                NewDatabase::Linked(source) => library.link_database(page, source, cx),
             }
         });
     }

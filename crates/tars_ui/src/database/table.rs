@@ -3,7 +3,7 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
+    AnyElement, App, ClickEvent, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
     SharedString, Stateful, Window, div, list, prelude::*, px, rems,
 };
 use gpui_component::{
@@ -14,21 +14,22 @@ use gpui_component::{
     v_flex,
 };
 use gpui_kit_assets::IconName;
-use tars_core::{PageId, PropertyId};
+use tars_core::{Color, PageId, PropertyId};
 use tars_data::{
-    Column, DEFAULT_WIDTH, GroupKey, Property, PropertyKind, PropertyType, Row, Schema,
-    TITLE_WIDTH, Value, View,
+    Column, DEFAULT_WIDTH, GroupKey, Grouping, Nesting, Property, PropertyKind, PropertyType, Row,
+    Schema, TITLE_WIDTH, Value, View,
 };
 
 use super::{
-    DatabaseView, DraggedRow, INLINE_ITEMS, Item, Place, Resizing,
-    cell::{Lines, render_value, tag, type_icon},
+    At, DatabaseView, DraggedRow, INLINE_ITEMS, Item, Place, Resizing,
+    cell::{Lines, render_value, tag, tag_color, type_icon},
+    panels::Which,
 };
 use crate::{
     dates,
     drag::DragLabel,
     icons::{page_icon, symbol},
-    library::databases::clock,
+    library::databases::{NewRow, clock},
     theme,
 };
 
@@ -39,6 +40,8 @@ const NARROWEST: f32 = 48.;
 const WIDEST: f32 = 1200.;
 /// How tall a long table inside a page is.
 const INLINE_HEIGHT: f32 = 34.;
+/// How far each level of sub-items is moved in, in rems.
+const NEST_WIDTH: f32 = 1.4;
 const ROW: &str = "table-row";
 const HEADER: &str = "table-header";
 
@@ -61,9 +64,18 @@ struct TableShape {
     columns: Vec<TableColumn>,
     /// How many columns stay in place.
     frozen: usize,
-    keys: Vec<Option<GroupKey>>,
+    /// Whether rows can have others under them.
+    is_nested: bool,
     can_edit: bool,
     can_move: bool,
+}
+
+/// How a row is shown under others.
+#[derive(Clone, Copy)]
+pub(super) struct Nest {
+    pub depth: u8,
+    pub has_children: bool,
+    pub is_open: bool,
 }
 
 impl TableShape {
@@ -102,15 +114,19 @@ impl DatabaseView {
         TableShape {
             columns,
             frozen,
-            keys: self
-                .shown
-                .groups
-                .iter()
-                .map(|group| group.key.clone())
-                .collect(),
+            is_nested: self.is_nested(schema, view),
             can_edit,
             can_move: can_edit,
         }
+    }
+
+    /// Whether a view shows sub-items under their rows.
+    pub(super) fn is_nested(&self, schema: &Schema, view: &View) -> bool {
+        let is_searching = self
+            .seen
+            .as_ref()
+            .is_some_and(|(_, _, search, _)| !search.is_empty());
+        schema.sub_items().is_some() && view.nesting == Nesting::Nested && !is_searching
     }
 
     pub(super) fn table(
@@ -431,42 +447,58 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match item {
-            Item::Heading(group) => div()
+            Item::Heading(at) => div()
                 .pl(rems(GUTTER))
-                .child(self.heading(group, cx))
+                .child(self.heading(at, cx))
                 .into_any_element(),
-            Item::Row { group, row } => self.table_row(row, group, shape, window, cx),
-            Item::New(group) => self.new_line(group, GUTTER, cx),
-            Item::Totals(group) => {
-                let totals = self.shown.groups.get(group).map(|group| &group.totals);
+            Item::Row { at, row, depth } => self.table_row(row, at, depth, shape, window, cx),
+            Item::New(at) => self.new_line(at, GUTTER, cx),
+            Item::NewChild { parent, depth } => self.new_child(parent, depth, GUTTER, cx),
+            Item::Totals(at) => {
+                let totals = self.group_at(at).map(|group| &group.totals);
                 let totals = totals.cloned().unwrap_or_default();
                 self.totals(shape, &totals, false, cx)
             }
-            Item::Cards { .. } => div().into_any_element(),
+            Item::Cards { .. } | Item::Lane(_) => div().into_any_element(),
         }
     }
 
     fn table_row(
         &self,
         row: PageId,
-        group: usize,
+        at: At,
+        depth: u8,
         shape: &TableShape,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(values) = self.library.read(cx).row(row) else {
+        let Some(values) = self.row(row, cx) else {
             return div().into_any_element();
         };
         let border = cx.theme().border;
+        let nest = shape.is_nested.then(|| self.nest(row, depth));
+        let colors = self.shown.colors.get(&row).cloned();
         let cells: Vec<_> = shape
             .columns
             .iter()
-            .map(|column| self.table_cell(&values, column, shape.can_edit, window, cx))
+            .map(|column| {
+                let nest = nest.filter(|_| column.property.is_title());
+                let id = column.property.id;
+                let color = colors
+                    .as_ref()
+                    .and_then(|colors| colors.cells.iter().find(|(one, _)| *one == id))
+                    .map(|(_, color)| *color);
+                self.table_cell(&values, column, nest, color, shape.can_edit, window, cx)
+            })
             .collect();
-        let gutter = self.row_handle(&values, group, shape, cx);
-        let key = shape.keys.get(group).cloned().flatten();
+        let gutter = self.row_handle(&values, at, shape, cx);
+        let keys = self.keys_at(at);
+        let background = colors
+            .and_then(|colors| colors.row)
+            .map(|color| row_color(color, cx));
         self.line(shape, gutter, cells, cx)
-            .id(SharedString::from(format!("row-{group}-{row}")))
+            .id(SharedString::from(format!("row-{}-{row}", at.name())))
+            .when_some(background, |line, color| line.bg(color))
             .group(ROW)
             .border_b_1()
             .border_color(border)
@@ -479,17 +511,68 @@ impl DatabaseView {
             .when(shape.can_move, |line| {
                 line.drag_over::<DraggedRow>(|style, _, _, cx| style.bg(cx.theme().drop_target))
                     .on_drop(cx.listener(move |this, dragged: &DraggedRow, window, cx| {
-                        this.drop_row(dragged, Some(row), key.as_ref(), window, cx);
+                        this.drop_row(dragged, Some(row), &keys, window, cx);
                     }))
             })
             .into_any_element()
+    }
+
+    pub(super) fn nest(&self, row: PageId, depth: u8) -> Nest {
+        let children = self.shown.children.get(&row);
+        Nest {
+            depth,
+            has_children: children.is_some_and(|children| !children.is_empty()),
+            is_open: self.opened.contains(&row),
+        }
+    }
+
+    /// The space in front of a title, with a button for the rows under it.
+    pub(super) fn nest_toggle(
+        &self,
+        row: PageId,
+        nest: Nest,
+        group: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        let hover = cx.theme().accent;
+        div()
+            .flex_none()
+            .pl(rems(f32::from(nest.depth) * NEST_WIDTH))
+            .child(
+                div()
+                    .id("toggle-row")
+                    .debug_selector(move || format!("toggle-row-{row}"))
+                    .rounded(px(3.))
+                    .cursor_pointer()
+                    .hover(move |button| button.bg(hover))
+                    // A row without any can still get one.
+                    .when(!nest.has_children && !nest.is_open, |button| {
+                        button
+                            .invisible()
+                            .group_hover(group, |button| button.visible())
+                    })
+                    .child(symbol(
+                        if nest.is_open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        1.,
+                        muted,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_row(row, cx);
+                    })),
+            )
     }
 
     /// The dots beside a row: a menu, and the place to drag it by.
     fn row_handle(
         &self,
         values: &Row,
-        group: usize,
+        at: At,
         shape: &TableShape,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -503,7 +586,7 @@ impl DatabaseView {
         let dragged = DraggedRow {
             database: self.page,
             row,
-            group: shape.keys.get(group).cloned().flatten(),
+            groups: self.keys_at(at),
         };
         Self::gutter()
             .flex()
@@ -539,10 +622,16 @@ impl DatabaseView {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "all of it says how one cell looks"
+    )]
     fn table_cell(
         &self,
         row: &Row,
         column: &TableColumn,
+        nest: Option<Nest>,
+        color: Option<Color>,
         can_edit: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -553,7 +642,9 @@ impl DatabaseView {
             Lines::One
         };
         let border = cx.theme().border;
-        self.cell(row, &column.property, lines, can_edit, window, cx)
+        let color = color.map(|color| row_color(color, cx));
+        self.cell(row, &column.property, lines, nest, can_edit, window, cx)
+            .when_some(color, |cell, color| cell.bg(color))
             .flex_none()
             .w(rems(column.width))
             .min_h(rems(ROW_HEIGHT))
@@ -565,11 +656,16 @@ impl DatabaseView {
     }
 
     /// The value of a property, which can be selected and edited.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "all of it says how one cell looks"
+    )]
     pub(super) fn cell(
         &self,
         row: &Row,
         property: &Property,
         lines: Lines,
+        nest: Option<Nest>,
         can_edit: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -579,20 +675,46 @@ impl DatabaseView {
         let kind = property.kind.kind();
         let value = row.cell(property, &clock().zone);
         let is_selected = self.selected == Some((page, id));
+        let is_marked = self
+            .marked
+            .as_ref()
+            .is_some_and(|marked| marked.has(page, id));
+        let toggle = nest.map(|nest| self.nest_toggle(page, nest, "cell", cx));
         let blue = theme::link(cx);
         let theme = cx.theme();
         let (muted, hover, radius) = (theme.muted_foreground, theme.accent, theme.radius);
         let background = theme.background;
         let library = self.library.clone();
-        let shown = render_value(
-            page,
-            property,
-            value.as_deref(),
-            lines,
-            &library,
-            window,
-            cx,
-        );
+        let shown = match &property.kind {
+            PropertyKind::Button(button) => Some(self.row_button(page, id, button, cx)),
+            PropertyKind::Title
+            | PropertyKind::Text
+            | PropertyKind::Number(_)
+            | PropertyKind::Select(_)
+            | PropertyKind::MultiSelect(_)
+            | PropertyKind::Status(_)
+            | PropertyKind::Date(_)
+            | PropertyKind::Checkbox
+            | PropertyKind::Url
+            | PropertyKind::Email
+            | PropertyKind::Phone
+            | PropertyKind::Files
+            | PropertyKind::CreatedTime(_)
+            | PropertyKind::EditedTime(_)
+            | PropertyKind::UniqueId { .. }
+            | PropertyKind::Relation(_)
+            | PropertyKind::Rollup(_)
+            | PropertyKind::Formula(_)
+            | PropertyKind::Place => render_value(
+                page,
+                property,
+                value.as_deref(),
+                lines,
+                &library,
+                window,
+                cx,
+            ),
+        };
         let content = if property.is_title() && !matches!(self.place, Place::Row(_)) {
             let note = self.library.read(cx).note(page);
             let icon = note
@@ -603,6 +725,7 @@ impl DatabaseView {
                 .items_start()
                 .gap_1p5()
                 .font_weight(gpui::FontWeight::MEDIUM)
+                .children(toggle)
                 .children(icon)
                 .children(shown)
                 .into_any_element()
@@ -666,6 +789,29 @@ impl DatabaseView {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.click_cell(page, id, window, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.pressed = Some((page, id))),
+            )
+            // Dragging over cells selects them.
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.pressed = None;
+                    } else if let Some(pressed) = this.pressed
+                        && !cx.has_active_drag()
+                        && (this.anchor.is_some() || pressed != (page, id))
+                        && this.selected != Some((page, id))
+                    {
+                        this.close_popup(window, cx);
+                        this.focus.focus(window, cx);
+                        this.anchor = Some(pressed);
+                        this.selected = Some((page, id));
+                        cx.notify();
+                    }
+                }),
+            )
+            .when(is_marked, |cell| cell.bg(blue.opacity(0.14)))
             .child(content)
             .children(extra)
             .when(is_selected, |cell| {
@@ -688,27 +834,31 @@ impl DatabaseView {
 
     // Headings and the lines under the rows
 
-    pub(super) fn heading(&self, group: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some((key, label)) = self.group_label(group, cx) else {
+    pub(super) fn heading(&self, at: At, cx: &mut Context<Self>) -> AnyElement {
+        let Some((key, label)) = self.group_label(at, cx) else {
             return div().into_any_element();
         };
         let access = self.access(cx);
         let schema = self.schema(cx);
+        let which = Which::of(at);
         let is_closed = schema
             .as_ref()
-            .and_then(|schema| schema.view(self.view)?.grouping.as_ref())
+            .and_then(|schema| which.of_view(schema.view(self.view)?))
             .is_some_and(|grouping| grouping.closed.contains(&key));
-        let total = self.shown.groups[group].total.clone();
+        let total = self.group_at(at).map(|group| group.total.clone());
+        let keys = self.keys_at(at);
+        let name = at.name();
         let muted = cx.theme().muted_foreground;
         let hover = cx.theme().accent;
         let toggled = key.clone();
-        let menu = key.clone();
-        let dropped = key.clone();
+        let menu = key;
+        let dropped = keys.clone();
         h_flex()
-            .id(("heading", group))
-            .debug_selector(|| format!("heading-{group}"))
+            .id(SharedString::from(format!("heading-{name}")))
+            .debug_selector(|| format!("heading-{name}"))
             .group("heading")
             .gap_1p5()
+            .when(at.inner.is_some(), |line| line.pl_4())
             .pt_3()
             .pb_1()
             .child(
@@ -729,14 +879,14 @@ impl DatabaseView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let key = toggled.clone();
                         this.change_view(cx, move |view| {
-                            if let Some(grouping) = &mut view.grouping {
+                            if let Some(grouping) = which.of_view_mut(view) {
                                 grouping.toggle_closed(&key);
                             }
                         });
                     })),
             )
             .child(label)
-            .child(div().text_color(muted).child(SharedString::from(total)))
+            .children(total.map(|total| div().text_color(muted).child(SharedString::from(total))))
             .child(
                 h_flex()
                     .invisible()
@@ -749,7 +899,7 @@ impl DatabaseView {
                                 .icon(IconName::Ellipsis)
                                 .on_click(cx.listener(
                                     move |this, event: &ClickEvent, window, cx| {
-                                        this.group_menu(&menu, event.position(), window, cx);
+                                        this.group_menu(which, &menu, event.position(), window, cx);
                                     },
                                 )),
                         )
@@ -761,35 +911,50 @@ impl DatabaseView {
                                 .xsmall()
                                 .icon(IconName::Plus)
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    let key = key.clone();
-                                    this.add_and_edit(Some(&key), None, window, cx);
+                                    this.add_in(&keys, window, cx);
                                 })),
                         )
                     }),
             )
             .drag_over::<DraggedRow>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(move |this, dragged: &DraggedRow, window, cx| {
-                this.drop_row(dragged, None, Some(&dropped), window, cx);
+                this.drop_row(dragged, None, &dropped, window, cx);
             }))
             .into_any_element()
     }
 
     /// The key of a group and how it is written.
-    pub(super) fn group_label(
-        &self,
-        group: usize,
-        cx: &Context<Self>,
-    ) -> Option<(GroupKey, AnyElement)> {
-        let key = self.shown.groups.get(group)?.key.clone()?;
-        let label = self.key_label(&key, cx)?;
+    pub(super) fn group_label(&self, at: At, cx: &Context<Self>) -> Option<(GroupKey, AnyElement)> {
+        let key = self.group_at(at)?.key.clone()?;
+        let label = self.key_label(Which::of(at), &key, cx)?;
         Some((key, label))
     }
 
-    pub(super) fn key_label(&self, key: &GroupKey, cx: &Context<Self>) -> Option<AnyElement> {
+    /// How a group is called.
+    pub(super) fn key_name(&self, grouping: &Grouping, key: &GroupKey, cx: &App) -> String {
+        if let GroupKey::Page(page) = key {
+            let note = self.library.read(cx).note(*page);
+            return note.map_or("Untitled", |note| note.display_title()).into();
+        }
+        let schema = self.schema(cx);
+        let property = schema
+            .as_ref()
+            .and_then(|schema| schema.property(grouping.property));
+        property.map_or_else(String::new, |property| {
+            grouping.label(key, property, dates::today())
+        })
+    }
+
+    pub(super) fn key_label(
+        &self,
+        which: Which,
+        key: &GroupKey,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let schema = self.schema(cx)?;
-        let grouping = schema.view(self.view)?.grouping.as_ref()?;
+        let grouping = which.of_view(schema.view(self.view)?)?;
         let property = schema.property(grouping.property)?;
-        let text = grouping.label(key, property, dates::today());
+        let text = self.key_name(grouping, key, cx);
         Some(match grouping.color(key, property) {
             Some(color) => tag(text, color, cx).into_any_element(),
             None => div()
@@ -801,23 +966,70 @@ impl DatabaseView {
         })
     }
 
-    pub(super) fn new_line(&self, group: usize, inset: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// Adds a row to some groups.
+    pub(super) fn add_in(
+        &mut self,
+        groups: &[GroupKey],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new = NewRow {
+            groups,
+            ..NewRow::default()
+        };
+        self.add_and_edit(new, window, cx);
+    }
+
+    /// The line that adds a row under another one.
+    pub(super) fn new_child(
+        &self,
+        parent: PageId,
+        depth: u8,
+        inset: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.access(cx).rows {
+            return div().into_any_element();
+        }
+        let muted = cx.theme().muted_foreground;
+        let hover = cx.theme().accent;
+        div()
+            .pl(rems(inset))
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("new-under-{parent}")))
+                    .debug_selector(|| format!("new-under-{parent}"))
+                    .h(rems(ROW_HEIGHT))
+                    .pl(rems(f32::from(depth) * NEST_WIDTH + 0.5))
+                    .pr_2()
+                    .gap_1p5()
+                    .rounded(cx.theme().radius)
+                    .text_color(muted)
+                    .cursor_pointer()
+                    .hover(move |line| line.bg(hover))
+                    .child(symbol("plus", 0.85, muted))
+                    .child("New sub-item")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.add_child(parent, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn new_line(&self, at: At, inset: f32, cx: &mut Context<Self>) -> AnyElement {
         if !self.access(cx).rows {
             return div().h(rems(0.5)).into_any_element();
         }
         let muted = cx.theme().muted_foreground;
         let hover = cx.theme().accent;
-        let key = self
-            .shown
-            .groups
-            .get(group)
-            .and_then(|group| group.key.clone());
+        let keys = self.keys_at(at);
+        let name = at.name();
         div()
             .pl(rems(inset))
             .child(
                 h_flex()
-                    .id(("new", group))
-                    .debug_selector(|| format!("new-{group}"))
+                    .id(SharedString::from(format!("new-{name}")))
+                    .debug_selector(|| format!("new-{name}"))
                     .h(rems(ROW_HEIGHT))
                     .px_2()
                     .gap_1p5()
@@ -828,8 +1040,50 @@ impl DatabaseView {
                     .child(symbol("plus", 0.85, muted))
                     .child("New")
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let key = key.clone();
-                        this.add_and_edit(key.as_ref(), None, window, cx);
+                        this.add_in(&keys, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The button of a row, which does something.
+    pub(super) fn row_button(
+        &self,
+        row: PageId,
+        property: PropertyId,
+        button: &tars_data::Button,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (border, hover, muted) = (theme.border, theme.accent, theme.muted_foreground);
+        let is_ready = !button.steps.is_empty();
+        let label = SharedString::from(button.label.clone());
+        let button = button.clone();
+        h_flex()
+            .min_w_0()
+            .child(
+                div()
+                    .id(SharedString::from(format!("button-{row}-{property}")))
+                    .debug_selector(|| format!("button-{label}-{row}"))
+                    .min_w_0()
+                    .px_2()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(border)
+                    .truncate()
+                    .when(!is_ready, |one| one.text_color(muted))
+                    .when(is_ready, |one| {
+                        one.cursor_pointer().hover(move |one| one.bg(hover))
+                    })
+                    .child(if label.trim().is_empty() {
+                        "Button".into()
+                    } else {
+                        label
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // The card or cell around it would open.
+                        cx.stop_propagation();
+                        this.press(row, &button, window, cx);
                     })),
             )
             .into_any_element()
@@ -904,6 +1158,11 @@ impl DatabaseView {
     }
 }
 
+/// The background of a row that a rule coloured.
+pub(super) fn row_color(color: Color, cx: &App) -> Hsla {
+    tag_color(color, cx).opacity(0.5)
+}
+
 /// What opens when an address in a cell is followed.
 pub(super) fn address(property: &Property, text: &str) -> Option<String> {
     let text = text.trim();
@@ -931,7 +1190,12 @@ pub(super) fn address(property: &Property, text: &str) -> Option<String> {
         | PropertyKind::Files
         | PropertyKind::CreatedTime(_)
         | PropertyKind::EditedTime(_)
-        | PropertyKind::UniqueId { .. } => return None,
+        | PropertyKind::UniqueId { .. }
+        | PropertyKind::Relation(_)
+        | PropertyKind::Rollup(_)
+        | PropertyKind::Formula(_)
+        | PropertyKind::Button(_)
+        | PropertyKind::Place => return None,
     };
     tars_core::is_safe_link(&address).then_some(address)
 }

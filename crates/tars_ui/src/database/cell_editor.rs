@@ -29,6 +29,7 @@ use crate::{
     dates,
     icons::symbol,
     library::{Library, databases::clock, files},
+    page_picker::{PagePicker, PickEvent, PickFrom},
     theme,
 };
 
@@ -41,7 +42,13 @@ pub(crate) enum After {
     Previous,
 }
 
-pub(crate) struct CellClosed(pub After);
+pub(crate) enum CellEvent {
+    Closed(After),
+    /// The new value, if it isn't the one of a row.
+    Changed(Option<Value>),
+    /// A page that a relation leads to.
+    Open(PageId),
+}
 
 enum Body {
     /// A title, number, address and so on.
@@ -62,19 +69,27 @@ enum Body {
         adding: Option<Task<()>>,
         problem: Option<SharedString>,
     },
+    Pages(Entity<PagePicker>),
+}
+
+/// What is being changed.
+enum Target {
+    Cell(PageId),
+    /// Something else that takes the same values, such as an answer in a form.
+    Held(Option<Value>),
 }
 
 pub(crate) struct CellEditor {
     library: Entity<Library>,
     database: PageId,
-    row: PageId,
+    target: Target,
     property: PropertyId,
     body: Body,
     is_done: bool,
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<CellClosed> for CellEditor {}
+impl EventEmitter<CellEvent> for CellEditor {}
 
 /// An option in the list, or a new one with this name.
 enum Offered {
@@ -97,23 +112,50 @@ impl CellEditor {
             return None;
         }
         let property = property.clone();
-        Some(cx.new(|cx| Self::new(library, database, row, &property, window, cx)))
+        let target = Target::Cell(row);
+        Some(cx.new(|cx| Self::new(library, database, target, &property, window, cx)))
+    }
+
+    /// Edits a value that is in no row. It is sent back with every change.
+    pub(crate) fn hold(
+        library: Entity<Library>,
+        database: PageId,
+        property: &Property,
+        value: Option<Value>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Option<Entity<Self>> {
+        let kind = property.kind.kind();
+        if kind.is_automatic() || kind == PropertyType::Checkbox {
+            return None;
+        }
+        let property = property.clone();
+        let target = Target::Held(value);
+        Some(cx.new(|cx| Self::new(library, database, target, &property, window, cx)))
+    }
+
+    fn value_of(library: &Library, target: &Target, property: &Property) -> Option<Value> {
+        match target {
+            Target::Cell(row) => {
+                let row = library.row(*row)?;
+                if property.kind.relation().is_some() {
+                    return row.values.cells.get(&property.id).cloned();
+                }
+                Some(row.cell(property, &clock().zone)?.into_owned())
+            }
+            Target::Held(value) => value.clone(),
+        }
     }
 
     fn new(
         library: Entity<Library>,
         database: PageId,
-        row: PageId,
+        target: Target,
         property: &Property,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let values = library.read(cx).row(row);
-        let zone = clock().zone;
-        let value = values
-            .as_ref()
-            .and_then(|row| row.cell(property, &zone))
-            .map(|value| value.into_owned());
+        let value = Self::value_of(library.read(cx), &target, property);
         let today = dates::today();
         let mut subscriptions = Vec::new();
         let line =
@@ -149,7 +191,8 @@ impl CellEditor {
             | PropertyType::Number
             | PropertyType::Url
             | PropertyType::Email
-            | PropertyType::Phone => {
+            | PropertyType::Phone
+            | PropertyType::Place => {
                 let text = match &value {
                     // Without its format, so that it can be typed over.
                     Some(Value::Number(number)) => plain_number(property, *number),
@@ -216,11 +259,46 @@ impl CellEditor {
                     has_end: date.is_some_and(|date| date.end.is_some()),
                 }
             }
+            PropertyType::Relation => {
+                let chosen = match value {
+                    Some(Value::Pages(pages)) => pages,
+                    _ => Vec::new(),
+                };
+                let relation = property.kind.relation();
+                let only_one = relation.is_some_and(|relation| relation.one);
+                let from = relation.and_then(|relation| relation.database);
+                let from = PickFrom::Rows(from.unwrap_or(database));
+                let itself = match target {
+                    Target::Cell(row) => Some(row),
+                    Target::Held(_) => None,
+                };
+                let picker = cx.new(|cx| {
+                    let picker =
+                        PagePicker::new(library.clone(), from, chosen, only_one, window, cx);
+                    match itself {
+                        Some(row) => picker.without(row, cx),
+                        None => picker,
+                    }
+                });
+                picker.update(cx, |picker, cx| picker.focus(window, cx));
+                subscriptions.push(cx.subscribe(&picker, |this, _, event, cx| match event {
+                    PickEvent::Changed(pages) => {
+                        let value = (!pages.is_empty()).then(|| Value::Pages(pages.clone()));
+                        this.set(value, cx);
+                    }
+                    PickEvent::Done => this.finish(After::Down, cx),
+                    PickEvent::Open(page) => cx.emit(CellEvent::Open(*page)),
+                }));
+                Body::Pages(picker)
+            }
             PropertyType::Files
             | PropertyType::Checkbox
             | PropertyType::CreatedTime
             | PropertyType::EditedTime
-            | PropertyType::UniqueId => {
+            | PropertyType::UniqueId
+            | PropertyType::Rollup
+            | PropertyType::Formula
+            | PropertyType::Button => {
                 let address = line(String::new(), "Paste a link, then press Enter", window, cx);
                 address.update(cx, |address, cx| address.focus(window, cx));
                 subscriptions.push(cx.subscribe_in(
@@ -244,7 +322,7 @@ impl CellEditor {
         Self {
             library,
             database,
-            row,
+            target,
             property: property.id,
             body,
             is_done: false,
@@ -262,16 +340,22 @@ impl CellEditor {
 
     fn value(&self, cx: &Context<Self>) -> Option<Value> {
         let property = self.property(cx)?;
-        let row = self.library.read(cx).row(self.row)?;
-        let value = row.cell(&property, &clock().zone)?;
-        Some(value.into_owned())
+        Self::value_of(self.library.read(cx), &self.target, &property)
     }
 
-    fn set(&self, value: Option<Value>, cx: &mut Context<Self>) {
+    fn set(&mut self, value: Option<Value>, cx: &mut Context<Self>) {
         if self.value(cx) == value {
             return;
         }
-        let edit = Edit::cell(self.row, self.property, value);
+        let row = match &mut self.target {
+            Target::Cell(row) => *row,
+            Target::Held(held) => {
+                held.clone_from(&value);
+                cx.emit(CellEvent::Changed(value));
+                return cx.notify();
+            }
+        };
+        let edit = Edit::cell(row, self.property, value);
         self.library.update(cx, |library, cx| {
             library.edit_database(self.database, edit, cx)
         });
@@ -289,11 +373,13 @@ impl CellEditor {
         match &self.body {
             Body::Line(state) => {
                 let text = state.read(cx).value().trim().to_owned();
-                if property.is_title() {
-                    let old = self.library.read(cx).note(self.row);
+                if let Target::Cell(row) = self.target
+                    && property.is_title()
+                {
+                    let old = self.library.read(cx).note(row);
                     if old.is_some_and(|note| note.title != text) {
                         let edit = Edit {
-                            titles: vec![(self.row, text.into())],
+                            titles: vec![(row, text.into())],
                             ..Edit::default()
                         };
                         self.library.update(cx, |library, cx| {
@@ -315,13 +401,13 @@ impl CellEditor {
             }
             Body::Date { .. } => self.save_date(cx),
             // These are saved with every click.
-            Body::Choices { .. } | Body::Files { .. } => {}
+            Body::Choices { .. } | Body::Files { .. } | Body::Pages(_) => {}
         }
     }
 
     fn finish(&mut self, after: After, cx: &mut Context<Self>) {
         self.save(cx);
-        cx.emit(CellClosed(after));
+        cx.emit(CellEvent::Closed(after));
     }
 
     // Options
@@ -419,10 +505,19 @@ impl CellEditor {
         } else {
             Some(Value::Choice(id))
         };
-        // One edit, so a new option goes away again with its value.
-        let edit = Edit {
-            schema,
-            ..Edit::cell(self.row, self.property, value)
+        let edit = match self.target {
+            // One edit, so a new option goes away again with its value.
+            Target::Cell(row) => Edit {
+                schema,
+                ..Edit::cell(row, self.property, value)
+            },
+            Target::Held(_) => {
+                self.set(value, cx);
+                Edit {
+                    schema,
+                    ..Edit::default()
+                }
+            }
         };
         self.library.update(cx, |library, cx| {
             library.edit_database(self.database, edit, cx)
@@ -460,6 +555,9 @@ impl CellEditor {
     fn move_highlight(&mut self, by: isize, cx: &mut Context<Self>) {
         let count = match &self.body {
             Body::Choices { search, .. } => self.offered(&search.clone(), cx).len(),
+            Body::Pages(picker) => {
+                return picker.update(cx, |picker, cx| picker.move_highlight(by, cx));
+            }
             Body::Line(_) | Body::Text(_) | Body::Date { .. } | Body::Files { .. } => return,
         };
         if let Body::Choices { highlighted, .. } = &mut self.body
@@ -722,7 +820,7 @@ impl CellEditor {
         Some(DateValue { start, end }.in_order())
     }
 
-    fn save_date(&self, cx: &mut Context<Self>) {
+    fn save_date(&mut self, cx: &mut Context<Self>) {
         let Body::Date { start, .. } = &self.body else {
             return;
         };
@@ -734,7 +832,7 @@ impl CellEditor {
         }
     }
 
-    fn pick_date(&self, picked: &Picked, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_date(&mut self, picked: &Picked, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.typed_date(cx);
         let Body::Date { start, end, .. } = &self.body else {
             return;
@@ -848,7 +946,7 @@ impl CellEditor {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set(None, cx);
                         this.is_done = true;
-                        cx.emit(CellClosed(After::Stay));
+                        cx.emit(CellEvent::Closed(After::Stay));
                     })),
             )
     }
@@ -862,7 +960,7 @@ impl CellEditor {
         }
     }
 
-    fn change_files(&self, change: impl FnOnce(&mut Vec<CellFile>), cx: &mut Context<Self>) {
+    fn change_files(&mut self, change: impl FnOnce(&mut Vec<CellFile>), cx: &mut Context<Self>) {
         let mut files = self.files_now(cx);
         change(&mut files);
         self.set((!files.is_empty()).then_some(Value::Files(files)), cx);
@@ -1143,11 +1241,16 @@ impl Render for CellEditor {
                 self.files(&address, is_adding, problem.clone(), cx)
                     .into_any_element()
             }
+            Body::Pages(picker) => div()
+                .w(rems(18.))
+                .p_1p5()
+                .child(picker.clone())
+                .into_any_element(),
         };
         popup_box(cx)
             .debug_selector(|| "cell-editor".into())
             .key_context(match &self.body {
-                Body::Choices { .. } => actions::CELL_OPTIONS,
+                Body::Choices { .. } | Body::Pages(_) => actions::CELL_OPTIONS,
                 Body::Line(_) | Body::Text(_) | Body::Date { .. } | Body::Files { .. } => {
                     actions::CELL_EDITOR
                 }

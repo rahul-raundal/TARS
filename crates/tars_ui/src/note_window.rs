@@ -42,6 +42,8 @@ impl NoteWindow {
                 NotePaneEvent::OpenPage(link) => this.open(*link, window, cx),
                 // There is no list of notes here.
                 NotePaneEvent::OpenTag(_) => {}
+                // A window of its own has no list for the new note.
+                NotePaneEvent::UseTemplate(_) => {}
             }),
             show_problems(&library, window, cx),
             cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),

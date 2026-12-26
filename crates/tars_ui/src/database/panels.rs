@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, Pixels, Point, SharedString, Stateful, Subscription, Window,
-    div, prelude::*, rems,
+    AnyElement, App, Context, Div, Entity, Pixels, Point, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, rems,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
@@ -18,18 +18,53 @@ use gpui_component::{
 use gpui_kit_assets::IconName;
 use tars_core::{Color, OptionId, PageId, PropertyId, ViewId};
 use tars_data::{
-    CardPreview, CardSize, Choice, Currency, DateFormat, Day, FilterValue, GroupKey, GroupUnit,
-    Layout, NumberFormat, NumberShow, NumberStyle, OnPage, OpenIn, Operator, Period, Property,
-    PropertyKind, PropertyType, Schema, StatusGroup, Total, View, new_choice, parse_moment,
-    parse_number,
+    CardPreview, CardSize, Choice, Currency, DateFormat, FilterValue, GroupKey, GroupUnit,
+    Grouping, Layout, NumberFormat, NumberShow, NumberStyle, OnPage, OpenIn, Operator, Property,
+    PropertyKind, PropertyType, Schema, StatusGroup, Total, View, new_choice, parse_number,
 };
 
 use super::{
-    DatabaseView, Place, Popup,
+    At, DatabaseView, Place, Popup,
     cell::{choice_tag, color_label, popup_box, type_icon},
+    filters::{FilterForm, days, periods, read_typed, typed_text},
+    settings::RuleForms,
     toolbar::layout_icon,
 };
-use crate::{dates, drag::DragLabel, icons::symbol};
+use crate::{
+    drag::DragLabel,
+    icons::symbol,
+    page_picker::{PagePicker, PickEvent, PickFrom},
+};
+
+/// The groups of a view, or those inside them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Which {
+    Outer,
+    Inner,
+}
+
+impl Which {
+    pub(super) const fn of(at: At) -> Self {
+        match at.inner {
+            None => Self::Outer,
+            Some(_) => Self::Inner,
+        }
+    }
+
+    pub(super) const fn of_view(self, view: &View) -> Option<&Grouping> {
+        match self {
+            Self::Outer => view.grouping.as_ref(),
+            Self::Inner => view.sub_grouping.as_ref(),
+        }
+    }
+
+    pub(super) const fn of_view_mut(self, view: &mut View) -> Option<&mut Grouping> {
+        match self {
+            Self::Outer => view.grouping.as_mut(),
+            Self::Inner => view.sub_grouping.as_mut(),
+        }
+    }
+}
 
 /// How many digits a number can be shown with.
 const DECIMALS: [Option<u8>; 6] = [None, Some(0), Some(1), Some(2), Some(3), Some(4)];
@@ -58,8 +93,17 @@ pub(super) enum Panel {
     Filter {
         index: usize,
         value: Entity<InputState>,
-        _subscription: Subscription,
+        /// For a relation.
+        pages: Option<Entity<PagePicker>>,
+        _subscriptions: Vec<Subscription>,
     },
+    Advanced {
+        form: Entity<FilterForm>,
+        _changes: Subscription,
+    },
+    Colors(RuleForms),
+    SubItems,
+    Dependencies,
     Sorts,
     Group,
     Layout,
@@ -76,6 +120,7 @@ struct DraggedProperty {
 #[derive(Clone)]
 pub(super) struct DraggedGroup {
     pub database: PageId,
+    pub which: Which,
     pub key: GroupKey,
 }
 
@@ -87,11 +132,11 @@ struct DraggedChoice {
 
 type Choose<T> = fn(&mut DatabaseView, T, &mut Window, &mut Context<DatabaseView>);
 
-fn row() -> Div {
+pub(crate) fn row() -> Div {
     h_flex().w_full().min_h(rems(1.9)).gap_2().justify_between()
 }
 
-fn title(text: impl Into<SharedString>, cx: &Context<DatabaseView>) -> Div {
+pub(crate) fn title(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .px_1()
         .pb_1()
@@ -101,13 +146,19 @@ fn title(text: impl Into<SharedString>, cx: &Context<DatabaseView>) -> Div {
 }
 
 /// A button that shows what is chosen, with a menu of the rest.
-fn select<T: Clone + PartialEq + 'static>(
-    id: impl Into<gpui::ElementId>,
+pub(crate) fn select<I, V, T, F>(
+    id: I,
     now: &T,
     options: Vec<(SharedString, T)>,
-    cx: &Context<DatabaseView>,
-    choose: impl Fn(&mut DatabaseView, T, &mut Window, &mut Context<DatabaseView>) + 'static,
-) -> impl IntoElement {
+    cx: &Context<V>,
+    choose: F,
+) -> impl IntoElement + use<I, V, T, F>
+where
+    I: Into<gpui::ElementId>,
+    V: 'static,
+    T: Clone + PartialEq + 'static,
+    F: Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+{
     let label = options
         .iter()
         .find(|(_, option)| option == now)
@@ -117,7 +168,7 @@ fn select<T: Clone + PartialEq + 'static>(
     let now = now.clone();
     Button::new(id)
         .small()
-        .label(label)
+        .child(div().max_w(rems(14.)).truncate().child(label))
         .dropdown_caret(true)
         .dropdown_menu(move |menu, _, _| {
             options
@@ -149,14 +200,14 @@ fn number_styles() -> Vec<(SharedString, NumberStyle)> {
     plain.into_iter().chain(money).collect()
 }
 
-fn colors() -> Vec<(SharedString, Color)> {
+pub(crate) fn colors() -> Vec<(SharedString, Color)> {
     Color::ALL
         .into_iter()
         .map(|color| (color_label(color).into(), color))
         .collect()
 }
 
-fn labels<T>(
+pub(crate) fn labels<T>(
     all: impl IntoIterator<Item = T>,
     label: fn(T) -> &'static str,
 ) -> Vec<(SharedString, T)>
@@ -223,11 +274,12 @@ impl DatabaseView {
         let Some(property) = schema.property(id) else {
             return;
         };
+        let full = property.kind.number_format().map(|format| format.full);
         let detail = match &property.kind {
             PropertyKind::UniqueId { prefix } => prefix.to_string(),
-            PropertyKind::Number(format) => format.full.to_string(),
             PropertyKind::Title
             | PropertyKind::Text
+            | PropertyKind::Number(_)
             | PropertyKind::Select(_)
             | PropertyKind::MultiSelect(_)
             | PropertyKind::Status(_)
@@ -238,7 +290,12 @@ impl DatabaseView {
             | PropertyKind::Phone
             | PropertyKind::Files
             | PropertyKind::CreatedTime(_)
-            | PropertyKind::EditedTime(_) => String::new(),
+            | PropertyKind::EditedTime(_)
+            | PropertyKind::Relation(_)
+            | PropertyKind::Rollup(_)
+            | PropertyKind::Formula(_)
+            | PropertyKind::Button(_)
+            | PropertyKind::Place => full.map_or_else(String::new, |full| full.to_string()),
         };
         let name = Self::field(property.name.clone(), "Name", window, cx);
         let detail = Self::field(detail, "", window, cx);
@@ -346,30 +403,52 @@ impl DatabaseView {
         else {
             return;
         };
-        let text = match &filter.value {
-            FilterValue::Text(text) => text.to_string(),
-            FilterValue::Number(number) => number.to_string(),
-            FilterValue::Day(Day::Exact(date)) => date.strftime("%-d %b %Y").to_string(),
-            FilterValue::None
-            | FilterValue::Choices(_)
-            | FilterValue::Checked(_)
-            | FilterValue::Day(_)
-            | FilterValue::Period(_) => String::new(),
-        };
-        let value = Self::field(text, "Type a value", window, cx);
-        let subscription =
-            cx.subscribe_in(&value, window, |this, _, event, window, cx| match event {
-                InputEvent::Change => this.filter_typed(cx),
-                InputEvent::PressEnter { .. } => this.close_popup(window, cx),
-                InputEvent::Focus | InputEvent::Blur => {}
-            });
+        let relation = schema
+            .as_ref()
+            .and_then(|schema| schema.property(filter.property))
+            .and_then(|property| property.kind.relation()?.database);
+        let pages = relation.map(|database| {
+            let chosen = match &filter.value {
+                FilterValue::Pages(pages) => pages.clone(),
+                _ => Vec::new(),
+            };
+            let (library, from) = (self.library.clone(), PickFrom::Rows(database));
+            cx.new(|cx| PagePicker::new(library, from, chosen, false, window, cx))
+        });
+        let value = Self::field(typed_text(&filter.value), "Type a value", window, cx);
+        let mut subscriptions =
+            vec![
+                cx.subscribe_in(&value, window, |this, _, event, window, cx| match event {
+                    InputEvent::Change => this.filter_typed(cx),
+                    InputEvent::PressEnter { .. } => this.close_popup(window, cx),
+                    InputEvent::Focus | InputEvent::Blur => {}
+                }),
+            ];
+        subscriptions.extend(pages.as_ref().map(|pages| {
+            cx.subscribe_in(
+                pages,
+                window,
+                move |this, _, event, window, cx| match event {
+                    PickEvent::Changed(pages) => {
+                        let value = FilterValue::Pages(pages.clone());
+                        this.change_filter(index, cx, |filter| filter.value = value);
+                    }
+                    PickEvent::Done => this.close_popup(window, cx),
+                    PickEvent::Open(_) => {}
+                },
+            )
+        }));
         let panel = Panel::Filter {
             index,
             value: value.clone(),
-            _subscription: subscription,
+            pages: pages.clone(),
+            _subscriptions: subscriptions,
         };
         self.open_panel(panel, place, window, cx);
-        value.update(cx, |value, cx| value.focus(window, cx));
+        match pages {
+            Some(pages) => pages.update(cx, |pages, cx| pages.focus(window, cx)),
+            None => value.update(cx, |value, cx| value.focus(window, cx)),
+        }
     }
 
     /// Saves the names that were typed in a panel.
@@ -393,26 +472,12 @@ impl DatabaseView {
                     if is_new && !name.trim().is_empty() {
                         property.name = name;
                     }
-                    match &mut property.kind {
-                        PropertyKind::UniqueId { prefix } => *prefix = detail.into(),
-                        PropertyKind::Number(format) => {
-                            if let Some(full) = parse_number(&detail).filter(|full| *full > 0.) {
-                                format.full = full;
-                            }
-                        }
-                        PropertyKind::Title
-                        | PropertyKind::Text
-                        | PropertyKind::Select(_)
-                        | PropertyKind::MultiSelect(_)
-                        | PropertyKind::Status(_)
-                        | PropertyKind::Date(_)
-                        | PropertyKind::Checkbox
-                        | PropertyKind::Url
-                        | PropertyKind::Email
-                        | PropertyKind::Phone
-                        | PropertyKind::Files
-                        | PropertyKind::CreatedTime(_)
-                        | PropertyKind::EditedTime(_) => {}
+                    if let PropertyKind::UniqueId { prefix } = &mut property.kind {
+                        *prefix = detail.into();
+                    } else if let Some(format) = property.kind.number_format_mut()
+                        && let Some(full) = parse_number(&detail).filter(|full| *full > 0.)
+                    {
+                        format.full = full;
                     }
                 });
             }
@@ -436,6 +501,10 @@ impl DatabaseView {
                 });
             }
             Panel::Filter { .. }
+            | Panel::Advanced { .. }
+            | Panel::Colors(_)
+            | Panel::SubItems
+            | Panel::Dependencies
             | Panel::Sorts
             | Panel::Group
             | Panel::Layout
@@ -471,13 +540,34 @@ impl DatabaseView {
                 self.choice_panel(property, property.kind.choice(*id)?, name, cx)
             }
             Panel::Rename { name, .. } => v_flex().child(Input::new(name).small()),
-            Panel::Filter { index, value, .. } => {
-                self.filter_panel(&schema, view, *index, value, cx)?
-            }
+            Panel::Filter {
+                index,
+                value,
+                pages,
+                ..
+            } => self.filter_panel(&schema, view, *index, value, pages.as_ref(), cx)?,
+            Panel::Advanced { form, .. } => v_flex().child(form.clone()),
+            Panel::Colors(forms) => self.colors_panel(&schema, view, forms, cx),
+            Panel::SubItems => self.sub_items_panel(&schema, view, cx),
+            Panel::Dependencies => self.dependencies_panel(&schema, cx),
             Panel::Sorts => self.sorts_panel(&schema, view, cx),
             Panel::Group => self.group_panel(&schema, view, cx),
             Panel::Layout => self.layout_panel(&schema, view, cx),
             Panel::Properties => self.properties_panel(&schema, view, cx),
+        };
+        let width = match panel {
+            Panel::Advanced { .. } => 38.,
+            Panel::Colors(_) => 28.,
+            Panel::Property { .. }
+            | Panel::Choice { .. }
+            | Panel::Rename { .. }
+            | Panel::Filter { .. }
+            | Panel::SubItems
+            | Panel::Dependencies
+            | Panel::Sorts
+            | Panel::Group
+            | Panel::Layout
+            | Panel::Properties => 18.,
         };
         let height = window.viewport_size().height * 0.7;
         Some(
@@ -492,7 +582,7 @@ impl DatabaseView {
                 )
                 // The space around the panel closes it.
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                .w(rems(18.))
+                .w(rems(width))
                 .max_h(height)
                 .overflow_y_scroll()
                 .p_2()
@@ -503,7 +593,7 @@ impl DatabaseView {
 
     // One property
 
-    fn change_property(
+    pub(super) fn change_property(
         &self,
         id: PropertyId,
         cx: &mut Context<Self>,
@@ -535,7 +625,7 @@ impl DatabaseView {
                 &kind,
                 types,
                 cx,
-                move |this, to, window, cx| {
+                move |this: &mut Self, to, window, cx| {
                     this.save_panel(cx);
                     this.change_type(id, to, window, cx);
                 },
@@ -558,19 +648,11 @@ impl DatabaseView {
             }
             PropertyKind::Date(format)
             | PropertyKind::CreatedTime(format)
-            | PropertyKind::EditedTime(format) => {
-                panel.child(row().child("Date format").child(select(
-                    "date-format",
-                    format,
-                    labels(DateFormat::ALL, DateFormat::label),
-                    cx,
-                    move |this, format, _, cx| {
-                        this.change_property(id, cx, |property| {
-                            property.kind.set_date_format(format);
-                        });
-                    },
-                )))
-            }
+            | PropertyKind::EditedTime(format) => self.date_settings(panel, id, *format, cx),
+            PropertyKind::Relation(relation) => self.relation_settings(panel, id, relation, cx),
+            PropertyKind::Rollup(rollup) => self.rollup_settings(panel, id, rollup, detail, cx),
+            PropertyKind::Formula(formula) => self.formula_settings(panel, id, formula, detail, cx),
+            PropertyKind::Button(button) => self.button_settings(panel, id, button, cx),
             PropertyKind::UniqueId { .. } => panel.child(
                 row()
                     .child("Prefix")
@@ -582,6 +664,7 @@ impl DatabaseView {
             | PropertyKind::Url
             | PropertyKind::Email
             | PropertyKind::Phone
+            | PropertyKind::Place
             | PropertyKind::Files => panel,
         };
         if is_title {
@@ -593,7 +676,7 @@ impl DatabaseView {
                 &property.on_page,
                 labels(OnPage::ALL, OnPage::label),
                 cx,
-                move |this, on_page, _, cx| {
+                move |this: &mut Self, on_page, _, cx| {
                     this.change_property(id, cx, |property| property.on_page = on_page);
                 },
             )))
@@ -610,6 +693,26 @@ impl DatabaseView {
             )
     }
 
+    pub(super) fn date_settings(
+        &self,
+        panel: Div,
+        id: PropertyId,
+        format: DateFormat,
+        cx: &Context<Self>,
+    ) -> Div {
+        panel.child(row().child("Date format").child(select(
+            "date-format",
+            &format,
+            labels(DateFormat::ALL, DateFormat::label),
+            cx,
+            move |this: &mut Self, format, _, cx| {
+                this.change_property(id, cx, |property| {
+                    property.kind.set_date_format(format);
+                });
+            },
+        )))
+    }
+
     fn change_format(
         &self,
         id: PropertyId,
@@ -617,13 +720,13 @@ impl DatabaseView {
         change: impl FnOnce(&mut NumberFormat),
     ) {
         self.change_property(id, cx, |property| {
-            if let PropertyKind::Number(format) = &mut property.kind {
+            if let Some(format) = property.kind.number_format_mut() {
                 change(format);
             }
         });
     }
 
-    fn number_settings(
+    pub(super) fn number_settings(
         &self,
         panel: Div,
         id: PropertyId,
@@ -644,7 +747,7 @@ impl DatabaseView {
                 &format.style,
                 number_styles(),
                 cx,
-                move |this, style, _, cx| {
+                move |this: &mut Self, style, _, cx| {
                     this.change_format(id, cx, |format| {
                         // A whole bar is 100, or 100%.
                         let was = format.style == NumberStyle::Percent;
@@ -663,7 +766,7 @@ impl DatabaseView {
                 &format.decimals,
                 decimals,
                 cx,
-                move |this, decimals, _, cx| {
+                move |this: &mut Self, decimals, _, cx| {
                     this.change_format(id, cx, |format| format.decimals = decimals);
                 },
             )))
@@ -672,7 +775,7 @@ impl DatabaseView {
                 &format.show,
                 labels(NumberShow::ALL, NumberShow::label),
                 cx,
-                move |this, show, _, cx| {
+                move |this: &mut Self, show, _, cx| {
                     this.change_format(id, cx, |format| format.show = show);
                 },
             )));
@@ -684,7 +787,7 @@ impl DatabaseView {
                     &format.color,
                     colors(),
                     cx,
-                    move |this, color, _, cx| {
+                    move |this: &mut Self, color, _, cx| {
                         this.change_format(id, cx, |format| format.color = color);
                     },
                 )))
@@ -830,7 +933,7 @@ impl DatabaseView {
                 &choice.color,
                 colors(),
                 cx,
-                move |this, color, _, cx| {
+                move |this: &mut Self, color, _, cx| {
                     this.change_option(property, id, cx, |choice| choice.color = color);
                 },
             )))
@@ -840,7 +943,7 @@ impl DatabaseView {
                     &choice.group,
                     labels(StatusGroup::ALL, StatusGroup::label),
                     cx,
-                    move |this, group, _, cx| {
+                    move |this: &mut Self, group, _, cx| {
                         this.change_option(property, id, cx, |choice| choice.group = group);
                     },
                 )))
@@ -890,25 +993,12 @@ impl DatabaseView {
         let schema = self.schema(cx);
         let Some(kind) = schema.as_ref().and_then(|schema| {
             let filter = schema.view(self.view)?.filters.get(index)?;
-            Some(schema.property(filter.property)?.kind.kind())
+            Some(schema.property(filter.property)?.kind.acts_as())
         }) else {
             return;
         };
-        let value = if typed.is_empty() {
-            FilterValue::None
-        } else if kind.is_text() {
-            FilterValue::Text(typed.into())
-        } else if kind.is_date() {
-            // Half of a date is not a date yet.
-            let Some(moment) = parse_moment(&typed, dates::today()) else {
-                return;
-            };
-            FilterValue::Day(Day::Exact(moment.date))
-        } else {
-            let Some(number) = parse_number(&typed) else {
-                return;
-            };
-            FilterValue::Number(number)
+        let Some(value) = read_typed(&typed, kind) else {
+            return;
         };
         self.change_filter(index, cx, |filter| filter.value = value);
     }
@@ -919,11 +1009,12 @@ impl DatabaseView {
         view: &View,
         index: usize,
         value: &Entity<InputState>,
+        pages: Option<&Entity<PagePicker>>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let filter = view.filters.get(index)?;
         let property = schema.property(filter.property)?;
-        let kind = property.kind.kind();
+        let kind = property.kind.acts_as();
         let operators = Operator::for_type(kind)
             .iter()
             .map(|operator| (operator.label(kind).into(), *operator))
@@ -952,7 +1043,7 @@ impl DatabaseView {
                         &filter.operator,
                         operators,
                         cx,
-                        move |this, operator, _, cx| {
+                        move |this: &mut Self, operator, _, cx| {
                             this.change_filter(index, cx, |filter| filter.set_operator(operator));
                         },
                     ))
@@ -997,12 +1088,7 @@ impl DatabaseView {
                 let is_status = kind == PropertyType::Status;
                 let chosen = match &filter.value {
                     FilterValue::Choices(ids) => ids.clone(),
-                    FilterValue::None
-                    | FilterValue::Text(_)
-                    | FilterValue::Number(_)
-                    | FilterValue::Checked(_)
-                    | FilterValue::Day(_)
-                    | FilterValue::Period(_) => Vec::new(),
+                    _ => Vec::new(),
                 };
                 let choices = property.kind.choices().iter();
                 let rows = choices.map(|choice| {
@@ -1013,22 +1099,12 @@ impl DatabaseView {
                 panel.children(rows)
             }
             _ if kind.is_date() && filter.operator == Operator::Within => {
-                let options = Period::ALL
-                    .into_iter()
-                    .map(|period| (period.label().into(), FilterValue::Period(period)))
-                    .collect();
-                panel.child(select("period", &filter.value, options, cx, choose))
+                panel.child(select("period", &filter.value, periods(), cx, choose))
             }
-            _ if kind.is_date() => {
-                let options = Day::RELATIVE
-                    .into_iter()
-                    .map(|day| (day.label().into(), FilterValue::Day(day)))
-                    .collect();
-                panel
-                    .child(Input::new(value).small())
-                    .child(title("Or a day that moves along with today", cx).pt_1())
-                    .child(select("day", &filter.value, options, cx, choose))
-            }
+            _ if kind.is_date() => panel
+                .child(Input::new(value).small())
+                .child(title("Or a day that moves along with today", cx).pt_1())
+                .child(select("day", &filter.value, days(), cx, choose)),
             PropertyType::Title
             | PropertyType::Text
             | PropertyType::Number
@@ -1036,10 +1112,15 @@ impl DatabaseView {
             | PropertyType::Url
             | PropertyType::Email
             | PropertyType::Phone
+            | PropertyType::Place
             | PropertyType::Files
             | PropertyType::CreatedTime
             | PropertyType::EditedTime
-            | PropertyType::UniqueId => panel.child(Input::new(value).small()),
+            | PropertyType::UniqueId
+            | PropertyType::Rollup
+            | PropertyType::Formula
+            | PropertyType::Button => panel.child(Input::new(value).small()),
+            PropertyType::Relation => panel.children(pages.cloned()),
         };
         Some(panel)
     }
@@ -1069,12 +1150,7 @@ impl DatabaseView {
                 this.change_filter(index, cx, |filter| {
                     let mut ids = match &filter.value {
                         FilterValue::Choices(ids) => ids.clone(),
-                        FilterValue::None
-                        | FilterValue::Text(_)
-                        | FilterValue::Number(_)
-                        | FilterValue::Checked(_)
-                        | FilterValue::Day(_)
-                        | FilterValue::Period(_) => Vec::new(),
+                        _ => Vec::new(),
                     };
                     match ids.iter().position(|other| *other == id) {
                         Some(index) => _ = ids.remove(index),
@@ -1110,7 +1186,7 @@ impl DatabaseView {
                             &sort.property,
                             options,
                             cx,
-                            move |this, property, _, cx| {
+                            move |this: &mut Self, property, _, cx| {
                                 this.change_view(cx, |view| view.sorts[index].property = property);
                             },
                         ))
@@ -1119,7 +1195,7 @@ impl DatabaseView {
                             &sort.descending,
                             directions,
                             cx,
-                            move |this, descending, _, cx| {
+                            move |this: &mut Self, descending, _, cx| {
                                 this.change_view(cx, |view| {
                                     view.sorts[index].descending = descending;
                                 });
@@ -1188,76 +1264,138 @@ impl DatabaseView {
 
     fn change_grouping(
         &self,
+        which: Which,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut tars_data::Grouping),
+        change: impl FnOnce(&mut Grouping),
     ) {
         self.change_view(cx, |view| {
-            if let Some(grouping) = &mut view.grouping {
+            if let Some(grouping) = which.of_view_mut(view) {
                 change(grouping);
             }
         });
     }
 
+    /// The groups that are shown, in their order.
+    fn shown_keys(&self, which: Which) -> Vec<GroupKey> {
+        let groups = match which {
+            Which::Outer => Some(&self.shown.groups),
+            // They are the same in every group around them.
+            Which::Inner => self.shown.groups.first().map(|group| &group.inner),
+        };
+        let groups = groups.into_iter().flatten();
+        groups.filter_map(|group| group.key.clone()).collect()
+    }
+
     /// Puts a group where another one is.
-    pub(super) fn move_group(&self, from: &GroupKey, to: &GroupKey, cx: &mut Context<Self>) {
-        let mut order: Vec<_> = self
-            .shown
-            .groups
-            .iter()
-            .filter_map(|group| group.key.clone())
-            .collect();
+    pub(super) fn move_group(
+        &self,
+        which: Which,
+        from: &GroupKey,
+        to: &GroupKey,
+        cx: &mut Context<Self>,
+    ) {
+        let mut order = self.shown_keys(which);
         let place = |key| order.iter().position(|other| other == key);
         if let (Some(from), Some(to)) = (place(from), place(to)) {
             let key = order.remove(from);
             order.insert(to, key);
-            self.change_grouping(cx, |grouping| grouping.order = order);
+            self.change_grouping(which, cx, |grouping| grouping.order = order);
         }
     }
 
     fn group_panel(&self, schema: &Schema, view: &View, cx: &mut Context<Self>) -> Div {
-        let now = view.grouping.as_ref().map(|grouping| grouping.property);
+        let panel = self.grouping_settings(Which::Outer, schema, view, cx);
+        // Only these layouts have a place for more groups.
+        let has_inner = match view.layout {
+            Layout::Table | Layout::Board | Layout::List | Layout::Gallery => {
+                view.grouping.is_some()
+            }
+            Layout::Timeline | Layout::Calendar | Layout::Chart | Layout::Form => false,
+        };
+        panel.when(has_inner, |panel| {
+            panel.child(
+                self.grouping_settings(Which::Inner, schema, view, cx)
+                    .mt_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border),
+            )
+        })
+    }
+
+    fn grouping_settings(
+        &self,
+        which: Which,
+        schema: &Schema,
+        view: &View,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = |name: &'static str| {
+            let inner = match which {
+                Which::Outer => "",
+                Which::Inner => "sub-",
+            };
+            SharedString::from(format!("{inner}{name}"))
+        };
+        let grouping = which.of_view(view);
+        let other = match which {
+            Which::Outer => view.sub_grouping.as_ref(),
+            Which::Inner => view.grouping.as_ref(),
+        };
+        let now = grouping.map(|grouping| grouping.property);
+        let other = other.map(|grouping| grouping.property);
         let mut options: Vec<(SharedString, _)> = schema
             .live()
-            .filter(|property| !GroupUnit::for_type(property.kind.kind()).is_empty())
+            .filter(|property| !GroupUnit::for_type(property.kind.acts_as()).is_empty())
+            .filter(|property| which == Which::Outer || other != Some(property.id))
             .map(|property| (property.name.clone().into(), Some(property.id)))
             .collect();
-        if view.layout != Layout::Board {
+        if view.layout != Layout::Board || which == Which::Inner {
             options.insert(0, ("None".into(), None));
         }
-        let panel = v_flex().gap_1().child(row().child("Group by").child(select(
-            "group-by",
+        let label = match which {
+            Which::Outer => "Group by",
+            Which::Inner => "Sub-group by",
+        };
+        let panel = v_flex().gap_1().child(row().child(label).child(select(
+            id("group-by"),
             &now,
             options,
             cx,
-            |this, property, _, cx| this.group_by(property, cx),
+            move |this: &mut Self, property, _, cx| this.group_by(which, property, cx),
         )));
-        let Some((grouping, property)) = view
-            .grouping
-            .as_ref()
-            .and_then(|grouping| Some((grouping, schema.property(grouping.property)?)))
+        let Some((grouping, property)) =
+            grouping.and_then(|grouping| Some((grouping, schema.property(grouping.property)?)))
         else {
             return panel;
         };
-        let kind = property.kind.kind();
+        let kind = property.kind.acts_as();
         let units = GroupUnit::for_type(kind);
         let mut beside: Vec<(SharedString, Option<(PropertyId, Total)>)> =
             vec![("Number of rows".into(), None)];
         for number in schema
             .live()
-            .filter(|property| property.kind.kind() == PropertyType::Number)
+            .filter(|property| property.kind.acts_as() == PropertyType::Number)
         {
             for total in [Total::Sum, Total::Average] {
                 let label = format!("{} of {}", total.label(), number.name);
                 beside.push((label.into(), Some((number.id, total))));
             }
         }
-        let shown = self.shown.groups.iter().filter_map(|group| {
-            let key = group.key.clone()?;
-            Some(self.group_row(key, true, cx))
-        });
-        let mut groups: Vec<_> = shown.collect();
-        let hidden = self.shown.hidden.iter();
-        groups.extend(hidden.map(|(key, _)| self.group_row(key.clone(), false, cx)));
+        let shown = self.shown_keys(which);
+        let mut groups: Vec<_> = shown
+            .iter()
+            .map(|key| self.group_row(which, key.clone(), true, cx))
+            .collect();
+        let hidden: Vec<_> = match which {
+            Which::Outer => self.shown.hidden.iter().map(|(key, _)| key).collect(),
+            Which::Inner => grouping.hidden.iter().collect(),
+        };
+        groups.extend(
+            hidden
+                .into_iter()
+                .map(|key| self.group_row(which, key.clone(), false, cx)),
+        );
         panel
             .when(units.len() > 1, |panel| {
                 let units = units
@@ -1265,12 +1403,12 @@ impl DatabaseView {
                     .map(|unit| (unit.label(kind).into(), *unit))
                     .collect();
                 panel.child(row().child("By").child(select(
-                    "group-unit",
+                    id("group-unit"),
                     &grouping.unit,
                     units,
                     cx,
-                    |this, unit, _, cx| {
-                        this.change_grouping(cx, |grouping| {
+                    move |this: &mut Self, unit, _, cx| {
+                        this.change_grouping(which, cx, |grouping| {
                             // These belong to groups that are gone now.
                             grouping.unit = unit;
                             grouping.order.clear();
@@ -1281,34 +1419,34 @@ impl DatabaseView {
                 )))
             })
             .child(row().child("Order").child(select(
-                "group-order",
+                id("group-order"),
                 &grouping.descending,
                 vec![("Ascending".into(), false), ("Descending".into(), true)],
                 cx,
-                |this, descending, _, cx| {
-                    this.change_grouping(cx, |grouping| {
+                move |this: &mut Self, descending, _, cx| {
+                    this.change_grouping(which, cx, |grouping| {
                         grouping.descending = descending;
                         grouping.order.clear();
                     });
                 },
             )))
             .child(row().child("Beside the name").child(select(
-                "group-total",
+                id("group-total"),
                 &grouping.total,
                 beside,
                 cx,
-                |this, total, _, cx| {
-                    this.change_grouping(cx, |grouping| grouping.total = total);
+                move |this: &mut Self, total, _, cx| {
+                    this.change_grouping(which, cx, |grouping| grouping.total = total);
                 },
             )))
             .child(
                 row().child("Hide empty groups").child(
-                    Switch::new("hide-empty")
+                    Switch::new(id("hide-empty"))
                         .small()
                         .checked(grouping.hide_empty)
-                        .on_click(cx.listener(|this, is_on: &bool, _, cx| {
+                        .on_click(cx.listener(move |this, is_on: &bool, _, cx| {
                             let is_on = *is_on;
-                            this.change_grouping(cx, |grouping| grouping.hide_empty = is_on);
+                            this.change_grouping(which, cx, |grouping| grouping.hide_empty = is_on);
                         })),
                 ),
             )
@@ -1316,12 +1454,19 @@ impl DatabaseView {
             .children(groups)
     }
 
-    fn group_row(&self, key: GroupKey, is_shown: bool, cx: &mut Context<Self>) -> AnyElement {
-        let label = self.key_label(&key, cx);
+    fn group_row(
+        &self,
+        which: Which,
+        key: GroupKey,
+        is_shown: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = self.key_label(which, &key, cx);
         let muted = cx.theme().muted_foreground;
-        let id = SharedString::from(format!("group-{key:?}"));
+        let id = SharedString::from(format!("group-{which:?}-{key:?}"));
         let dragged = DraggedGroup {
             database: self.page,
+            which,
             key: key.clone(),
         };
         let toggled = key.clone();
@@ -1342,14 +1487,16 @@ impl DatabaseView {
                     } else {
                         IconName::EyeOff
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(&toggled, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_group(which, &toggled, cx)),
+                    ),
             )
             .when(is_shown, |row| {
                 row.on_drag(dragged, |_, _, _, cx| DragLabel::new("Group".into(), cx))
                     .drag_over::<DraggedGroup>(|style, _, _, cx| style.bg(cx.theme().drop_target))
                     .on_drop(cx.listener(move |this, dragged: &DraggedGroup, _, cx| {
-                        if dragged.database == this.page {
-                            this.move_group(&dragged.key, &key, cx);
+                        if dragged.database == this.page && dragged.which == which {
+                            this.move_group(which, &dragged.key, &key, cx);
                         }
                     }))
             })
@@ -1396,7 +1543,7 @@ impl DatabaseView {
                     &view.cards.preview,
                     previews,
                     cx,
-                    |this, preview, _, cx| {
+                    |this: &mut Self, preview, _, cx| {
                         this.change_view(cx, |view| view.cards.preview = preview);
                     },
                 )))
@@ -1405,7 +1552,9 @@ impl DatabaseView {
                     &view.cards.size,
                     labels(CardSize::ALL, CardSize::label),
                     cx,
-                    |this, size, _, cx| this.change_view(cx, |view| view.cards.size = size),
+                    |this: &mut Self, size, _, cx| {
+                        this.change_view(cx, |view| view.cards.size = size)
+                    },
                 )))
                 .child(
                     row().child("Fit image").child(
@@ -1418,6 +1567,14 @@ impl DatabaseView {
                             })),
                     ),
                 );
+        }
+        panel = self.date_layout_settings(panel, schema, view, cx);
+        if view.layout == Layout::Chart {
+            // A chart has no pages to open.
+            return self.chart_settings(panel, schema, view, cx);
+        }
+        if view.layout == Layout::Form {
+            return panel;
         }
         if view.layout == Layout::Board {
             panel = panel.child(
@@ -1457,7 +1614,7 @@ impl DatabaseView {
             &view.open_in,
             labels(OpenIn::ALL, OpenIn::label),
             cx,
-            |this, how, _, cx| this.change_view(cx, |view| view.open_in = how),
+            |this: &mut Self, how, _, cx| this.change_view(cx, |view| view.open_in = how),
         )))
     }
 
@@ -1495,7 +1652,10 @@ impl DatabaseView {
                             .label("Restore")
                             .disabled(!can_edit)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change_schema(cx, |schema| schema.restore_property(id));
+                                let page = this.page;
+                                this.library.update(cx, |library, cx| {
+                                    library.restore_property(page, id, cx);
+                                });
                             })),
                     )
             })

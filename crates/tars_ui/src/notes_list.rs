@@ -546,7 +546,11 @@ impl NotesList {
         // Only folders have an order of their own.
         let folder = match source {
             Source::Folder(id) => library.read(cx).folder(*id),
-            Source::AllNotes | Source::Notes | Source::Tags(_) | Source::RecentlyDeleted => None,
+            Source::AllNotes
+            | Source::Notes
+            | Source::Tags(_)
+            | Source::Templates
+            | Source::RecentlyDeleted => None,
         };
         let mut options: Vec<(String, Option<NoteSort>)> = NoteSort::ALL
             .into_iter()
@@ -597,6 +601,7 @@ impl NotesList {
             Source::Tags(filter) => tag_filter_name(filter),
             Source::AllNotes => "All Notes".into(),
             Source::Notes => "Notes".into(),
+            Source::Templates => "Templates".into(),
             Source::RecentlyDeleted => "Recently Deleted".into(),
             Source::Folder(id) => library
                 .folder(*id)

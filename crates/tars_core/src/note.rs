@@ -26,6 +26,8 @@ pub struct NoteSummary {
     /// Its place among the favourites, if it is one.
     pub favorite: Option<i64>,
     pub opened_at: Option<Timestamp>,
+    /// Whether it is only there to make other pages from.
+    pub is_template: bool,
     pub tags: Vec<Tag>,
     pub checklist: Checklist,
     pub icon: Option<PageIcon>,
@@ -109,6 +111,7 @@ impl NoteSummary {
             locked: false,
             favorite: None,
             opened_at: None,
+            is_template: false,
             tags: Vec::new(),
             checklist: Checklist::None,
             icon: None,

@@ -2,7 +2,7 @@
 
 A desktop notes app for Windows, written in Rust with [GPUI](https://gpui.rs). Notes are stored on your computer only.
 
-**Status:** Phases 1 to 5 are built: notes in folders, with a Notion-style block editor, links between pages, tags, smart folders, search and a graph of all notes. Some checks are still open. See the [roadmap](docs/roadmap.md).
+**Status:** Phases 1 to 8 are built: notes in folders, with a Notion-style block editor, media, links between pages, tags, smart folders, search, a graph of all notes, and databases with formulas, relations, calendars, timelines, charts and forms. Some checks are still open. See the [roadmap](docs/roadmap.md).
 
 ## Set up
 

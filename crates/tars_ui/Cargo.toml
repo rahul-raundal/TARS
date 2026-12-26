@@ -21,6 +21,7 @@ tars_editor.workspace = true
 tars_graph.workspace = true
 tars_media.workspace = true
 tars_store.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 
 # Web pages shown inside a note.

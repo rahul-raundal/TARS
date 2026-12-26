@@ -80,6 +80,15 @@ macro_rules! currencies {
                 match self { $(Self::$name => $symbol,)* }
             }
 
+            /// The currency with a code such as "usd", or with a name.
+            pub fn named(name: &str) -> Option<Self> {
+                let name = name.trim().to_lowercase();
+                let is_it = |one: &&Self| {
+                    one.code() == name || one.label().to_lowercase().replace(' ', "_") == name
+                };
+                Self::ALL.iter().find(is_it).copied()
+            }
+
             const fn decimals(self) -> u8 {
                 match self { $(Self::$name => $decimals,)* }
             }
@@ -132,6 +141,56 @@ currencies! {
     Bitcoin "Bitcoin" "₿" 8,
 }
 
+impl Currency {
+    /// The code of ISO 4217, in small letters.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Dollar => "usd",
+            Self::Euro => "eur",
+            Self::Pound => "gbp",
+            Self::Rupee => "inr",
+            Self::Yen => "jpy",
+            Self::Yuan => "cny",
+            Self::Won => "krw",
+            Self::AustralianDollar => "aud",
+            Self::CanadianDollar => "cad",
+            Self::SingaporeDollar => "sgd",
+            Self::HongKongDollar => "hkd",
+            Self::NewZealandDollar => "nzd",
+            Self::NewTaiwanDollar => "twd",
+            Self::Franc => "chf",
+            Self::Krona => "sek",
+            Self::NorwegianKrone => "nok",
+            Self::DanishKrone => "dkk",
+            Self::Zloty => "pln",
+            Self::Koruna => "czk",
+            Self::Forint => "huf",
+            Self::Leu => "ron",
+            Self::Ruble => "rub",
+            Self::Lira => "try",
+            Self::Shekel => "ils",
+            Self::Dirham => "aed",
+            Self::Riyal => "sar",
+            Self::PakistaniRupee => "pkr",
+            Self::Baht => "thb",
+            Self::Rupiah => "idr",
+            Self::Ringgit => "myr",
+            Self::PhilippinePeso => "php",
+            Self::VietnameseDong => "vnd",
+            Self::Real => "brl",
+            Self::MexicanPeso => "mxn",
+            Self::ArgentinePeso => "ars",
+            Self::ChileanPeso => "clp",
+            Self::ColombianPeso => "cop",
+            Self::PeruvianSol => "pen",
+            Self::UruguayanPeso => "uyu",
+            Self::Rand => "zar",
+            Self::NigerianNaira => "ngn",
+            Self::Bitcoin => "btc",
+        }
+    }
+}
+
 impl NumberFormat {
     /// How a number is shown.
     pub fn text(&self, number: f64) -> String {
@@ -176,7 +235,17 @@ impl NumberFormat {
 
 fn digits(number: f64, decimals: Option<u8>, commas: bool) -> String {
     let mut text = match decimals {
-        Some(decimals) => format!("{number:.*}", usize::from(decimals)),
+        Some(decimals) => {
+            // Rust rounds 0.5 to the nearest even number, people don't.
+            let scale = 10_f64.powi(decimals.into());
+            let scaled = number * scale;
+            let number = if scaled.abs() < 1e15 {
+                scaled.round() / scale
+            } else {
+                number
+            };
+            format!("{number:.*}", usize::from(decimals))
+        }
         None => {
             let text = format!("{number:.MOST_DECIMALS$}");
             text.trim_end_matches('0').trim_end_matches('.').to_owned()

@@ -53,6 +53,8 @@ image = { version = "0.25.10", default-features = false, features = [
     "webp",
 ] }
 jiff = { version = "1.0", features = ["serde"] }
+# Patterns in formulas. It never takes longer than the text is long.
+regex = "1.13"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.151"

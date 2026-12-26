@@ -876,6 +876,9 @@ impl Render for Sidebar {
                 this.library
                     .update(cx, |library, cx| library.move_note(note.0, None, cx));
             }));
+        let has_templates = self.library.read(cx).has_templates();
+        let templates = has_templates
+            .then(|| self.fixed_row("Templates", IconName::LayoutTemplate, Source::Templates, cx));
         let deleted = self
             .fixed_row(
                 "Recently Deleted",
@@ -908,6 +911,7 @@ impl Render for Sidebar {
                         ))
                         .child(notes)
                         .children(folders)
+                        .children(templates)
                         .child(deleted)
                         .children(self.tags(cx))
                         .overflow_y_scrollbar(),

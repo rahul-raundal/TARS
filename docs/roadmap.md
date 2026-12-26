@@ -200,6 +200,21 @@ Still to try by hand: dragging rows, cards and column edges with a real mouse, a
 - Every listed formula function has tests.
 - Circular formulas and relations show an error and never hang.
 
+**Status, 2026-12-26:** built, and both exit checks pass as tests. Every function has examples that are run, and circular formulas, circular relations and very deep formulas end with an error.
+
+Tests also cover, in a window: moving cards in the calendar, moving bars and what waits for them, clicking a chart, answering a form, linked databases, relations with rollups and formulas, sub-items, templates, buttons, filling many cells and sub-groups. The new screens have been looked at in the real window: most in light, and the main ones in dark.
+
+Known limits:
+- Patterns in formulas have no look-ahead and no back-references, so that a pattern can never hang.
+- A question in a form can't be duplicated.
+- Weeks start on Monday, and this can't be changed yet.
+- A place is only an address. There is no map.
+- A form is filled in inside Tars. There is no link to send to others.
+- A button block adds its blocks as Markdown, so it can't add what Markdown has no way to write.
+- The limits of Phase 7 still apply.
+
+Still to try by hand: dragging calendar cards, timeline bars and form questions with a real mouse, and saving a chart with the real dialog.
+
 ## Phase 9: Finish and release
 
 **Build**

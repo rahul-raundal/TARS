@@ -11,13 +11,20 @@ use gpui_component::{
 };
 use tars_core::{PageId, PropertyId, ViewId, now};
 use tars_data::{
-    Filter, GroupKey, GroupUnit, Grouping, Layout, OpenIn, Property, PropertyType, Sort, Total,
+    Filter, GroupKey, GroupUnit, Grouping, Layout, OpenIn, Operator, Property, PropertyType, Sort,
+    Total,
 };
 
-use super::{DatabaseView, Place, act, cell::type_icon, panels::Panel, toolbar::layout_icon};
-use crate::note_pane::copy_page_link;
+use super::{
+    DatabaseView, Place, act,
+    cell::type_icon,
+    filters::can_filter,
+    panels::{Panel, Which},
+    toolbar::layout_icon,
+};
+use crate::{library::databases::NewRow, note_pane::copy_page_link};
 
-pub(super) fn icon(name: &str) -> Icon {
+pub(crate) fn icon(name: &str) -> Icon {
     Icon::empty().path(format!("icons/{name}.svg"))
 }
 
@@ -191,6 +198,23 @@ impl DatabaseView {
                         })),
                 )
                 .item(open("Group", "group", || Panel::Group))
+                .item(
+                    PopupMenuItem::new("Colour rows")
+                        .icon(icon("palette"))
+                        .disabled(!access.views)
+                        .on_click(act(&view, move |this, window, cx| {
+                            this.open_colors(place, window, cx);
+                        })),
+                )
+                .item(open("Sub-items", "list-tree", || Panel::SubItems))
+                .item(
+                    PopupMenuItem::new("Dependencies")
+                        .icon(icon("corner-down-right"))
+                        .disabled(!access.properties)
+                        .on_click(act(&view, move |this, window, cx| {
+                            this.open_panel(Panel::Dependencies, place, window, cx);
+                        })),
+                )
                 .separator()
                 .item(
                     PopupMenuItem::new("Lock database")
@@ -222,12 +246,22 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) {
         let view = cx.weak_entity();
-        let properties = self.live_properties(cx);
+        let mut properties = self.live_properties(cx);
+        properties.retain(can_filter);
         let chosen: Chosen<PropertyId> = Rc::new(move |this, id, window, cx| {
             this.add_filter(id, place, window, cx);
         });
         self.open_menu(place, window, cx, |menu, _, _| {
-            property_items(menu.label("Filter by"), &view, &properties, &chosen).scrollable(true)
+            property_items(menu.label("Filter by"), &view, &properties, &chosen)
+                .separator()
+                .item(
+                    PopupMenuItem::new("Advanced filter…")
+                        .icon(icon("list-tree"))
+                        .on_click(act(&view, move |this: &mut Self, window, cx| {
+                            this.open_advanced(place, window, cx);
+                        })),
+                )
+                .scrollable(true)
         });
     }
 
@@ -262,7 +296,10 @@ impl DatabaseView {
             .and_then(|schema| Some(schema.view(self.view)?.sorts.clone()))
             .unwrap_or_default();
         let mut properties = self.live_properties(cx);
-        properties.retain(|one| sorted.iter().all(|sort| sort.property != one.id));
+        properties.retain(|one| {
+            one.kind.kind() != PropertyType::Button
+                && sorted.iter().all(|sort| sort.property != one.id)
+        });
         let chosen: Chosen<PropertyId> = Rc::new(move |this, property, window, cx| {
             this.change_view(cx, |view| {
                 view.sorts.push(Sort {
@@ -287,20 +324,36 @@ impl DatabaseView {
         });
     }
 
-    pub(super) fn group_by(&self, property: Option<PropertyId>, cx: &mut Context<Self>) {
+    pub(super) fn group_by(
+        &self,
+        which: Which,
+        property: Option<PropertyId>,
+        cx: &mut Context<Self>,
+    ) {
         let view = self.view;
         self.change_schema(cx, |schema| {
             let grouping = property
                 .and_then(|property| schema.property(property))
                 .and_then(Grouping::new);
             if let Some(view) = schema.view_mut(view) {
-                view.grouping = grouping;
+                match which {
+                    Which::Outer => {
+                        // The same groups inside each other make no sense.
+                        let inner = view.sub_grouping.as_ref();
+                        if property.is_none() || inner.map(|one| one.property) == property {
+                            view.sub_grouping = None;
+                        }
+                        view.grouping = grouping;
+                    }
+                    Which::Inner => view.sub_grouping = grouping,
+                }
             }
         });
     }
 
     pub(super) fn group_menu(
         &mut self,
+        which: Which,
         key: &GroupKey,
         place: Point<Pixels>,
         window: &mut Window,
@@ -312,7 +365,9 @@ impl DatabaseView {
             menu.item(
                 PopupMenuItem::new("Hide group")
                     .icon(icon("eye-off"))
-                    .on_click(act(&view, move |this, _, cx| this.toggle_group(&key, cx))),
+                    .on_click(act(&view, move |this, _, cx| {
+                        this.toggle_group(which, &key, cx)
+                    })),
             )
             .item(
                 PopupMenuItem::new("Group settings…")
@@ -325,9 +380,9 @@ impl DatabaseView {
     }
 
     /// Hides a group or shows it again.
-    pub(super) fn toggle_group(&self, key: &GroupKey, cx: &mut Context<Self>) {
+    pub(super) fn toggle_group(&self, which: Which, key: &GroupKey, cx: &mut Context<Self>) {
         self.change_view(cx, |view| {
-            if let Some(grouping) = &mut view.grouping {
+            if let Some(grouping) = which.of_view_mut(view) {
                 grouping.toggle_hidden(key);
             }
         });
@@ -355,7 +410,7 @@ impl DatabaseView {
         cx: &Context<Self>,
     ) -> Option<(PropertyType, Option<Total>)> {
         let schema = self.schema(cx)?;
-        let kind = schema.property(property)?.kind.kind();
+        let kind = schema.property(property)?.kind.acts_as();
         let now = schema.view(self.view)?.totals.get(&property).copied();
         Some((kind, now))
     }
@@ -424,7 +479,10 @@ impl DatabaseView {
             .iter()
             .any(|(column, _)| column.property == id && column.wrap);
         let is_table = view.layout == Layout::Table && !matches!(self.place, Place::Row(_));
-        let can_group = !GroupUnit::for_type(kind).is_empty();
+        let acts_as = property.kind.acts_as();
+        let can_group = !GroupUnit::for_type(acts_as).is_empty();
+        // A button has nothing to compare.
+        let has_values = !Operator::for_type(acts_as).is_empty();
         let total = view.totals.get(&id).copied();
         let weak = cx.weak_entity();
         self.open_menu(place, window, cx, move |menu, window, cx| {
@@ -456,25 +514,30 @@ impl DatabaseView {
             if is_table && access.views {
                 menu = menu
                     .separator()
-                    .item(item("Filter", "list-filter").on_click(act(
-                        &weak,
-                        move |this, window, cx| {
-                            this.add_filter(id, place, window, cx);
-                        },
-                    )))
+                    .item(
+                        item("Filter", "list-filter")
+                            .disabled(!has_values)
+                            .on_click(act(&weak, move |this, window, cx| {
+                                this.add_filter(id, place, window, cx);
+                            })),
+                    )
                     .item(
                         item("Sort ascending", "arrow-up")
+                            .disabled(!has_values)
                             .on_click(act(&weak, move |this, _, cx| this.sort_by(id, false, cx))),
                     )
                     .item(
                         item("Sort descending", "arrow-down")
+                            .disabled(!has_values)
                             .on_click(act(&weak, move |this, _, cx| this.sort_by(id, true, cx))),
                     );
                 if can_group {
-                    menu = menu.item(
-                        item("Group by this", "group")
-                            .on_click(act(&weak, move |this, _, cx| this.group_by(Some(id), cx))),
-                    );
+                    menu = menu.item(item("Group by this", "group").on_click(act(
+                        &weak,
+                        move |this, _, cx| {
+                            this.group_by(Which::Outer, Some(id), cx);
+                        },
+                    )));
                 }
                 let view = weak.clone();
                 menu = menu
@@ -484,7 +547,7 @@ impl DatabaseView {
                         window,
                         cx,
                         move |menu, _, _| {
-                            total_items(menu, &view, id, kind, total).scrollable(true)
+                            total_items(menu, &view, id, acts_as, total).scrollable(true)
                         },
                     )
                     .separator()
@@ -630,6 +693,17 @@ impl DatabaseView {
 
     // Rows
 
+    /// The keys of the groups that a row is in, if it is in only one place.
+    fn keys_of(&self, row: PageId) -> Vec<GroupKey> {
+        let mut groups = &self.shown.groups;
+        let mut keys = Vec::new();
+        while let Some(group) = groups.iter().find(|group| group.rows.contains(&row)) {
+            keys.extend(group.key.clone());
+            groups = &group.inner;
+        }
+        keys
+    }
+
     pub(super) fn row_menu(
         &mut self,
         row: PageId,
@@ -646,12 +720,16 @@ impl DatabaseView {
             .schema(cx)
             .and_then(|schema| Some(!schema.view(self.view)?.sorts.is_empty()))
             .unwrap_or_default();
-        let group = self
-            .shown
-            .groups
-            .iter()
-            .find(|group| group.rows.contains(&row))
-            .and_then(|group| group.key.clone());
+        let keys = self.keys_of(row);
+        let has_sub_items = self
+            .schema(cx)
+            .is_some_and(|schema| schema.sub_items().is_some());
+        // More than one row can be selected.
+        let marked = self.marked.as_ref().map(|marked| marked.rows.clone());
+        let rows: Vec<_> = marked
+            .filter(|rows| rows.contains(&row))
+            .map_or_else(|| vec![row], |rows| rows.into_iter().collect());
+        let count = rows.len();
         let view = cx.weak_entity();
         self.open_menu(place, window, cx, |menu, _, _| {
             let open = |label: &'static str, name: &'static str, how: OpenIn| {
@@ -682,18 +760,47 @@ impl DatabaseView {
                 ]
                 .into_iter()
                 .fold(menu, |menu, (label, name, after)| {
-                    let group = group.clone();
+                    let keys = keys.clone();
                     menu.item(PopupMenuItem::new(label).icon(icon(name)).on_click(act(
                         &view,
                         move |this, window, cx| {
-                            this.add_and_edit(group.as_ref(), Some((row, after)), window, cx);
+                            let new = NewRow {
+                                groups: &keys,
+                                beside: Some((row, after)),
+                                ..NewRow::default()
+                            };
+                            this.add_and_edit(new, window, cx);
                         },
                     )))
                 })
             } else {
                 menu
             };
+            let menu = if has_sub_items {
+                menu.item(
+                    PopupMenuItem::new("Add sub-item")
+                        .icon(icon("corner-down-right"))
+                        .on_click(act(&view, move |this, window, cx| {
+                            this.add_child(row, window, cx);
+                        })),
+                )
+            } else {
+                menu
+            };
             menu.item(
+                PopupMenuItem::new("Save as template")
+                    .icon(icon("layout-template"))
+                    .on_click(act(&view, move |this, window, cx| {
+                        let page = this.page;
+                        let new = this
+                            .library
+                            .update(cx, |library, cx| library.add_template(page, Some(row), cx));
+                        if let Some(new) = new {
+                            this.open_row(new, OpenIn::Center, window, cx);
+                        }
+                    })),
+            )
+            .item(
                 PopupMenuItem::new("Duplicate")
                     .icon(icon("copy"))
                     .on_click(act(&view, move |this, _, cx| {
@@ -702,10 +809,14 @@ impl DatabaseView {
                     })),
             )
             .item(
-                PopupMenuItem::new("Delete")
-                    .icon(icon("trash"))
-                    .danger()
-                    .on_click(act(&view, move |this, _, cx| this.trash_row(row, cx))),
+                PopupMenuItem::new(if count > 1 {
+                    format!("Delete {count} rows")
+                } else {
+                    "Delete".into()
+                })
+                .icon(icon("trash"))
+                .danger()
+                .on_click(act(&view, move |this, _, cx| this.trash_rows(&rows, cx))),
             )
         });
     }

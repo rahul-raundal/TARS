@@ -13,7 +13,7 @@ mod thumbnail;
 mod web;
 
 pub use code::{Token, highlight, language_name, languages};
-pub use diagram::diagram;
+pub use diagram::{chart, chart_png, diagram};
 pub use equation::{Equation, EquationStyle, equation};
 pub use pdf::Pdf;
 pub use player::{Player, PlayerState};
@@ -79,8 +79,7 @@ fn to_bgra(pixels: &mut [u8]) {
     }
 }
 
-/// Draws an SVG at `scale` times its size.
-fn draw_svg(tree: &resvg::usvg::Tree, scale: f32) -> Result<Picture> {
+fn draw_map(tree: &resvg::usvg::Tree, scale: f32) -> Result<resvg::tiny_skia::Pixmap> {
     let size = tree.size();
     let (width, height) = (
         (size.width() * scale).ceil(),
@@ -93,6 +92,12 @@ fn draw_svg(tree: &resvg::usvg::Tree, scale: f32) -> Result<Picture> {
         resvg::tiny_skia::Pixmap::new(width as u32, height as u32).ok_or(MediaError::Size)?;
     let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
     resvg::render(tree, transform, &mut map.as_mut());
+    Ok(map)
+}
+
+/// Draws an SVG at `scale` times its size.
+fn draw_svg(tree: &resvg::usvg::Tree, scale: f32) -> Result<Picture> {
+    let map = draw_map(tree, scale)?;
     let (width, height) = (map.width(), map.height());
     let mut pixels = map.take();
     to_bgra(&mut pixels);

@@ -1,25 +1,40 @@
 //! Shows a database: its views, rows and everything that changes them.
 
+mod calendar;
 mod cards;
 mod cell;
 mod cell_editor;
+mod chart;
+mod filters;
+mod form;
+mod formula;
 mod menus;
 mod panels;
 mod properties;
+mod range;
+mod settings;
 mod table;
 #[cfg(test)]
 mod tests;
+mod timeline;
 mod toolbar;
 
-use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, DismissEvent, Entity, FocusHandle,
-    Focusable, ListAlignment, ListState, MouseButton, MouseMoveEvent, Pixels, Point, ScrollHandle,
-    SharedString, Subscription, Task, WeakEntity, Window, anchored, deferred, div, prelude::*, px,
+    AnyElement, App, Bounds, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable,
+    ListAlignment, ListState, MouseButton, MouseMoveEvent, Pixels, Point, ScrollHandle,
+    SharedString, Subscription, Task, WeakEntity, Window, anchored, canvas, deferred, div,
+    prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme as _, WindowExt as _,
+    ActiveTheme as _, Sizable as _, WindowExt as _,
+    button::Button,
     input::{InputEvent, InputState},
     menu::PopupMenu,
     notification::Notification,
@@ -28,23 +43,38 @@ use gpui_component::{
 use jiff::{Timestamp, civil::Date};
 use tars_core::{PageId, PropertyId, ViewId};
 use tars_data::{
-    CellChange, Edit, GroupKey, Layout, OpenIn, PropertyType, Query, Schema, ShownRows, Value,
-    View, position_between,
+    CellChange, Edit, GroupKey, Layout, OpenIn, PropertyKind, PropertyType, Query, Row, Schema,
+    ShownGroup, ShownRows, Value, View, position_between,
 };
 
 use self::{
-    cell_editor::{After, CellClosed, CellEditor},
+    calendar::{Days, Times},
+    cell_editor::After,
+    chart::ChartState,
+    form::FormState,
     panels::Panel,
+    range::Marked,
+    timeline::TimelineState,
+};
+pub(crate) use self::{
+    cell::{Lines, checkbox, render_value, type_icon},
+    cell_editor::{CellEditor, CellEvent},
+    filters::{FilterChanged, FilterForm},
+    formula::{FormulaPlace, open_formula},
+    menus::icon as menu_icon,
+    panels::{labels, select},
 };
 use crate::{
     actions::{
-        self, ClearCell, CopyCell, EditCell, RedoEdit, SelectDown, SelectLeft, SelectNext,
+        self, ClearCell, CopyCell, EditCell, ExtendDown, ExtendLeft, ExtendRight, ExtendUp,
+        FillDown, FillRight, PasteCells, RedoEdit, SelectDown, SelectLeft, SelectNext,
         SelectPrevious, SelectRight, SelectUp, UndoEdit, Unselect,
     },
+    button_run::{self, Pressed},
     dates,
     library::{
         Library,
-        databases::{RowsState, clock},
+        databases::{NewRow, RowsState, Tables, Template, clock},
     },
 };
 
@@ -54,7 +84,7 @@ const FEW_ROWS: usize = 300;
 const INLINE_ITEMS: usize = 25;
 /// Behind a panel or a cell's editor, but above everything else.
 const BACKDROP: usize = 10;
-const POPUP: usize = 11;
+pub(crate) const POPUP: usize = 11;
 
 /// The user opened a row.
 pub(crate) struct OpenRow {
@@ -77,21 +107,51 @@ pub(crate) enum Place {
     Row(PageId),
 }
 
-/// A line of a table, list or gallery.
+/// A group among the shown ones, or one inside it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct At {
+    group: usize,
+    inner: Option<usize>,
+}
+
+impl At {
+    const fn group(group: usize) -> Self {
+        Self { group, inner: None }
+    }
+
+    /// For the IDs of elements.
+    fn name(self) -> String {
+        match self.inner {
+            Some(inner) => format!("{}-{inner}", self.group),
+            None => self.group.to_string(),
+        }
+    }
+}
+
+/// A line of a table, list, gallery or timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item {
-    Heading(usize),
+    Heading(At),
     Row {
-        group: usize,
+        at: At,
         row: PageId,
+        /// How many rows it is under.
+        depth: u8,
     },
     /// Cards beside each other, starting with this one.
     Cards {
-        group: usize,
+        at: At,
         first: usize,
     },
-    New(usize),
-    Totals(usize),
+    /// The parts of all columns of a board that are in one of the inner groups.
+    Lane(usize),
+    New(At),
+    /// A new row under another one.
+    NewChild {
+        parent: PageId,
+        depth: u8,
+    },
+    Totals(At),
 }
 
 enum Popup {
@@ -133,8 +193,10 @@ struct Access {
 struct DraggedRow {
     database: PageId,
     row: PageId,
-    group: Option<GroupKey>,
+    groups: Vec<GroupKey>,
 }
+
+type WorkedOut = Arc<BTreeMap<PropertyId, Value>>;
 
 /// Everything that the shown rows depend on.
 type Seen = (u64, ViewId, String, Date);
@@ -155,6 +217,10 @@ pub(crate) struct DatabaseView {
     shown: ShownRows,
     /// The view that `shown` was made for.
     shown_view: ViewId,
+    /// What formulas, rollups and relations of the rows show.
+    worked_out: HashMap<PageId, WorkedOut>,
+    /// Rows whose sub-items are shown.
+    opened: HashSet<PageId>,
     query: Option<Task<()>>,
     items: Vec<Item>,
     list: ListState,
@@ -162,7 +228,7 @@ pub(crate) struct DatabaseView {
     columns: Vec<ListState>,
     /// How far a table or board is scrolled sideways.
     sideways: ScrollHandle,
-    width: Rc<Cell<Pixels>>,
+    cards_place: Rc<Cell<Bounds<Pixels>>>,
     cards_in_row: usize,
     excerpts: HashMap<PageId, Excerpt>,
     excerpts_load: Option<Task<()>>,
@@ -171,12 +237,26 @@ pub(crate) struct DatabaseView {
     search: Entity<InputState>,
     is_searching: bool,
     selected: Option<(PageId, PropertyId)>,
-    /// The newest row and its group. It stays on the screen even if a filter
+    /// The other corner, if more than one cell is selected.
+    anchor: Option<(PageId, PropertyId)>,
+    /// The cell where the mouse button went down.
+    pressed: Option<(PageId, PropertyId)>,
+    marked: Option<Marked>,
+    /// The newest row and its groups. It stays on the screen even if a filter
     /// would hide it, or its title could not be typed.
-    added: Option<(PageId, Option<GroupKey>)>,
+    added: Option<(PageId, Vec<GroupKey>)>,
+    days: Days,
+    times: Times,
+    /// Goes up when the shown rows change.
+    shown_version: u64,
+    timeline: TimelineState,
+    chart: ChartState,
+    form: Option<FormState>,
     resizing: Option<Resizing>,
     popup: Option<Popup>,
     shows_hidden: bool,
+    /// Parts of a board that show all of their cards.
+    long_lanes: HashSet<At>,
     focus: FocusHandle,
     _subscriptions: [Subscription; 3],
 }
@@ -187,16 +267,60 @@ impl Focusable for DatabaseView {
     }
 }
 
+/// Keeps where something is on the screen, and draws the view again when its
+/// width changes. The first drawing can't know the width yet.
+fn measure<V: 'static>(
+    place: Rc<Cell<Bounds<Pixels>>>,
+    cx: &Context<V>,
+) -> impl IntoElement + use<V> {
+    let view = cx.entity_id();
+    canvas(
+        move |bounds, window, cx| {
+            if place.replace(bounds).size.width != bounds.size.width {
+                // A view that is being drawn can't ask to be drawn again.
+                window.defer(cx, move |_, cx| cx.notify(view));
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 /// Runs a change on the view from a menu or a dialog.
-fn act(
-    view: &WeakEntity<DatabaseView>,
-    run: impl Fn(&mut DatabaseView, &mut Window, &mut Context<DatabaseView>) + 'static,
-) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+pub(crate) fn act<V, F>(
+    view: &WeakEntity<V>,
+    run: F,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<V, F>
+where
+    V: 'static,
+    F: Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+{
     let view = view.clone();
     move |_, window, cx| {
         // An error here means the view was closed.
         view.update(cx, |view, cx| run(view, window, cx)).ok();
     }
+}
+
+/// The rows of a database with everything that is worked out, and what a view
+/// shows of them. Slow if there are many.
+fn work_out(
+    tables: Tables,
+    query: Option<&Query>,
+    only: Option<PageId>,
+) -> (HashMap<PageId, WorkedOut>, ShownRows) {
+    let rows = match only {
+        Some(row) => tables.world().row(row).into_iter().collect(),
+        None => tables.rows(),
+    };
+    let shown = query.map(|query| query.run(&rows)).unwrap_or_default();
+    let worked_out = rows
+        .into_iter()
+        .filter(|row| !row.worked_out.is_empty())
+        .map(|row| (row.page, row.worked_out))
+        .collect();
+    (worked_out, shown)
 }
 
 impl DatabaseView {
@@ -249,12 +373,14 @@ impl DatabaseView {
             seen: None,
             shown: ShownRows::default(),
             shown_view: view,
+            worked_out: HashMap::new(),
+            opened: HashSet::new(),
             query: None,
             items: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             columns: Vec::new(),
             sideways: ScrollHandle::new(),
-            width: Rc::default(),
+            cards_place: Rc::default(),
             cards_in_row: 1,
             excerpts: HashMap::new(),
             excerpts_load: None,
@@ -262,10 +388,20 @@ impl DatabaseView {
             search,
             is_searching: false,
             selected: None,
+            anchor: None,
+            pressed: None,
+            marked: None,
             added: None,
+            days: Days::default(),
+            times: Times::default(),
+            shown_version: 0,
+            timeline: TimelineState::default(),
+            chart: ChartState::default(),
+            form: None,
             resizing: None,
             popup: None,
             shows_hidden: false,
+            long_lanes: HashSet::new(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -281,6 +417,15 @@ impl DatabaseView {
         self.library.read(cx).schema(self.page).cloned()
     }
 
+    /// A row with everything that it shows.
+    fn row(&self, page: PageId, cx: &App) -> Option<Row> {
+        let mut row = self.library.read(cx).row(page)?;
+        if let Some(worked_out) = self.worked_out.get(&page) {
+            row.worked_out = worked_out.clone();
+        }
+        Some(row)
+    }
+
     fn access(&self, cx: &App) -> Access {
         let library = self.library.read(cx);
         let is_deleted = |page| {
@@ -288,7 +433,9 @@ impl DatabaseView {
                 .note(page)
                 .is_none_or(|note| note.deleted_at.is_some())
         };
+        // The rows of a linked database are gone with the original.
         let rows = !is_deleted(self.page)
+            && !is_deleted(library.source_of(self.page))
             && match self.place {
                 Place::Row(row) => {
                     !is_deleted(row) && library.note(row).is_some_and(|note| !note.locked)
@@ -337,9 +484,13 @@ impl DatabaseView {
         {
             self.view = first.id;
         }
-        if matches!(self.place, Place::Row(_)) || self.query.is_some() {
+        if self.query.is_some() {
             return;
         }
+        let only = match self.place {
+            Place::Row(row) => Some(row),
+            Place::Page | Place::Inline => None,
+        };
         let library = self.library.read(cx);
         let search = if self.is_searching {
             self.search.read(cx).value().trim().to_owned()
@@ -353,24 +504,32 @@ impl DatabaseView {
             return;
         }
         self.seen = Some(seen);
-        let rows = library.rows(self.page);
+        let mut tables = library.tables(self.page);
+        if let Some(template) = only
+            .and_then(|row| library.row(row))
+            .filter(|row| row.values.is_template)
+        {
+            tables.include(template);
+        }
         let view = self.view;
-        let query = Query {
+        let query = only.is_none().then_some(Query {
             schema,
             view,
             search,
             clock,
-        };
-        if rows.len() <= FEW_ROWS {
-            let shown = query.run(&rows);
+        });
+        if tables.count() <= FEW_ROWS {
+            let (worked_out, shown) = work_out(tables, query.as_ref(), only);
+            self.worked_out = worked_out;
             return self.show(shown, view, cx);
         }
-        let shown = cx.background_spawn(async move { query.run(&rows) });
+        let done = cx.background_spawn(async move { work_out(tables, query.as_ref(), only) });
         self.query = Some(cx.spawn(async move |this, cx| {
-            let shown = shown.await;
+            let (worked_out, shown) = done.await;
             // An error here means the view was closed.
             this.update(cx, |this, cx| {
                 this.query = None;
+                this.worked_out = worked_out;
                 this.show(shown, view, cx);
                 // More may have changed since.
                 this.refresh(cx);
@@ -383,6 +542,7 @@ impl DatabaseView {
         let is_other_view = self.shown_view != view || self.items.is_empty();
         self.shown = shown;
         self.shown_view = view;
+        self.shown_version += 1;
         self.keep_added(cx);
         if is_other_view {
             self.items.clear();
@@ -394,20 +554,78 @@ impl DatabaseView {
     }
 
     fn keep_added(&mut self, cx: &App) {
-        let Some((row, key)) = &self.added else {
+        let Some((row, keys)) = self.added.clone() else {
             return;
         };
-        let row = *row;
         let note = self.library.read(cx).note(row);
         let is_gone = note.is_none_or(|note| note.deleted_at.is_some());
-        if is_gone || self.shown_rows().any(|shown| shown == row) {
+        if is_gone || self.shown_rows().contains(&row) {
             return;
         }
-        let groups = &mut self.shown.groups;
-        let index = groups.iter().position(|group| group.key == *key);
-        if let Some(group) = groups.get_mut(index.unwrap_or(0)) {
-            group.rows.push(row);
-            self.shown.count += 1;
+        fn add(groups: &mut [ShownGroup], keys: &[GroupKey], row: PageId) {
+            let index = groups
+                .iter()
+                .position(|one| one.key.as_ref() == keys.first());
+            if let Some(group) = groups.get_mut(index.unwrap_or(0)) {
+                group.rows.push(row);
+                add(&mut group.inner, keys.get(1..).unwrap_or_default(), row);
+            }
+        }
+        add(&mut self.shown.groups, &keys, row);
+        self.shown.count += 1;
+    }
+
+    fn group_at(&self, at: At) -> Option<&ShownGroup> {
+        let group = self.shown.groups.get(at.group)?;
+        match at.inner {
+            Some(inner) => group.inner.get(inner),
+            None => Some(group),
+        }
+    }
+
+    /// The keys of a group and of the one around it, the outer one first.
+    fn keys_at(&self, at: At) -> Vec<GroupKey> {
+        let outer = self.group_at(At::group(at.group));
+        let inner = at.inner.and_then(|_| self.group_at(at));
+        let groups = outer.into_iter().chain(inner);
+        groups.filter_map(|group| group.key.clone()).collect()
+    }
+
+    /// Rows with the sub-items of those that are open.
+    fn push_rows(&self, items: &mut Vec<Item>, at: At, rows: &[PageId], depth: u8) {
+        for row in rows {
+            let row = *row;
+            items.push(Item::Row { at, row, depth });
+            if self.opened.contains(&row) {
+                let depth = depth.saturating_add(1);
+                if let Some(children) = self.shown.children.get(&row) {
+                    self.push_rows(items, at, children, depth);
+                }
+                items.push(Item::NewChild { parent: row, depth });
+            }
+        }
+    }
+
+    fn push_group(&self, items: &mut Vec<Item>, at: At, layout: Layout) {
+        let Some(group) = self.group_at(at) else {
+            return;
+        };
+        match layout {
+            Layout::Gallery => {
+                let firsts = (0..group.rows.len()).step_by(self.cards_in_row.max(1));
+                items.extend(firsts.map(|first| Item::Cards { at, first }));
+            }
+            Layout::Table
+            | Layout::List
+            | Layout::Timeline
+            | Layout::Board
+            | Layout::Calendar
+            | Layout::Chart
+            | Layout::Form => self.push_rows(items, at, &group.rows, 0),
+        }
+        items.push(Item::New(at));
+        if layout == Layout::Table && group.key.is_some() && !group.totals.is_empty() {
+            items.push(Item::Totals(at));
         }
     }
 
@@ -418,38 +636,40 @@ impl DatabaseView {
         let Some(view) = schema.view(self.shown_view) else {
             return;
         };
-        if view.layout == Layout::Board {
+        let has_lanes = self.shown.groups.iter().any(|one| !one.inner.is_empty());
+        if view.layout == Layout::Board && !has_lanes {
             return self.build_columns();
         }
-        let closed = view.grouping.as_ref().map(|grouping| &grouping.closed);
+        let is_closed = |grouping: &Option<tars_data::Grouping>, group: &ShownGroup| {
+            let closed = grouping.as_ref().map(|grouping| &grouping.closed);
+            closed.is_some_and(|closed| group.key.as_ref().is_some_and(|key| closed.contains(key)))
+        };
         let mut items = Vec::with_capacity(self.shown.count + 2);
-        for (index, group) in self.shown.groups.iter().enumerate() {
-            if let Some(key) = &group.key {
-                items.push(Item::Heading(index));
-                if closed.is_some_and(|closed| closed.contains(key)) {
-                    continue;
-                }
-            }
-            match view.layout {
-                Layout::Table | Layout::List | Layout::Board => {
-                    let rows = group.rows.iter();
-                    items.extend(rows.map(|row| Item::Row {
-                        group: index,
-                        row: *row,
-                    }));
-                    items.push(Item::New(index));
-                    if group.key.is_some() && !group.totals.is_empty() {
-                        items.push(Item::Totals(index));
+        if view.layout == Layout::Board {
+            self.columns.clear();
+            let lanes = self.shown.groups.first().map_or(0, |one| one.inner.len());
+            items.extend((0..lanes).map(Item::Lane));
+        } else {
+            for (index, group) in self.shown.groups.iter().enumerate() {
+                let at = At::group(index);
+                if group.key.is_some() {
+                    items.push(Item::Heading(at));
+                    if is_closed(&view.grouping, group) {
+                        continue;
                     }
                 }
-                Layout::Gallery => {
-                    let rows = 0..group.rows.len();
-                    let firsts = rows.step_by(self.cards_in_row.max(1));
-                    items.extend(firsts.map(|first| Item::Cards {
-                        group: index,
-                        first,
-                    }));
-                    items.push(Item::New(index));
+                if group.inner.is_empty() {
+                    self.push_group(&mut items, at, view.layout);
+                }
+                for (inner, group) in group.inner.iter().enumerate() {
+                    let at = At {
+                        inner: Some(inner),
+                        ..at
+                    };
+                    items.push(Item::Heading(at));
+                    if !is_closed(&view.sub_grouping, group) {
+                        self.push_group(&mut items, at, view.layout);
+                    }
                 }
             }
         }
@@ -465,9 +685,22 @@ impl DatabaseView {
             .take(left)
             .take_while(same)
             .count();
-        self.list
-            .splice(start..old.len() - end, items.len() - end - start);
+        if self.list.item_count() == old.len() {
+            self.list
+                .splice(start..old.len() - end, items.len() - end - start);
+        } else {
+            self.list.reset(items.len());
+        }
         self.items = items;
+    }
+
+    /// Shows the sub-items of a row, or hides them.
+    fn toggle_row(&mut self, row: PageId, cx: &mut Context<Self>) {
+        if !self.opened.remove(&row) {
+            self.opened.insert(row);
+        }
+        self.build_items(cx);
+        cx.notify();
     }
 
     fn build_columns(&mut self) {
@@ -486,24 +719,31 @@ impl DatabaseView {
             .iter()
             .enumerate()
             .flat_map(|(group, one)| {
-                one.rows
-                    .iter()
-                    .map(move |row| Item::Row { group, row: *row })
+                one.rows.iter().map(move |row| Item::Row {
+                    at: At::group(group),
+                    row: *row,
+                    depth: 0,
+                })
             })
             .collect();
     }
 
-    /// The rows in the order they are shown.
-    fn shown_rows(&self) -> impl Iterator<Item = PageId> + '_ {
-        self.shown
-            .groups
-            .iter()
-            .flat_map(|group| group.rows.iter().copied())
+    /// The rows in the order they are shown, with all sub-items.
+    fn shown_rows(&self) -> Vec<PageId> {
+        let mut rows = Vec::with_capacity(self.shown.count);
+        let groups = self.shown.groups.iter().rev();
+        let mut next: Vec<_> = groups.flat_map(|group| group.rows.iter().rev()).collect();
+        while let Some(row) = next.pop() {
+            rows.push(*row);
+            let children = self.shown.children.get(row);
+            next.extend(children.into_iter().flatten().rev());
+        }
+        rows
     }
 
     /// The row before or after another one.
     pub(crate) fn neighbour(&self, row: PageId, forward: bool) -> Option<PageId> {
-        let rows: Vec<_> = self.shown_rows().collect();
+        let rows = self.shown_rows();
         let index = rows.iter().position(|other| *other == row)?;
         let index = if forward {
             index + 1
@@ -515,10 +755,16 @@ impl DatabaseView {
 
     pub(crate) fn choose_view(&mut self, view: ViewId, cx: &mut Context<Self>) {
         if self.view != view {
+            // The form belongs to the old view.
+            self.save_form(cx);
+            self.form = None;
             self.view = view;
             self.selected = None;
+            self.anchor = None;
             self.added = None;
             self.popup = None;
+            self.chart.leave();
+            self.long_lanes.clear();
             self.sideways.set_offset(Point::default());
             self.refresh(cx);
         }
@@ -572,38 +818,30 @@ impl DatabaseView {
             .unwrap_or_default()
     }
 
-    fn add_row(
-        &mut self,
-        group: Option<&GroupKey>,
-        beside: Option<(PageId, bool)>,
-        cx: &mut Context<Self>,
-    ) -> Option<PageId> {
+    fn add_row(&mut self, new: NewRow<'_>, cx: &mut Context<Self>) -> Option<PageId> {
         let (page, view) = (self.page, self.view);
-        let row = self.library.update(cx, |library, cx| {
-            library.add_row(page, view, group, beside, cx)
-        });
-        self.added = row.map(|row| (row, group.cloned()));
+        let keys = new.groups.to_vec();
+        let row = self
+            .library
+            .update(cx, |library, cx| library.add_row(page, view, new, cx));
+        self.added = row.map(|row| (row, keys));
         row
+    }
+
+    fn layout(&self, cx: &App) -> Option<Layout> {
+        Some(self.schema(cx)?.view(self.view)?.layout)
     }
 
     /// Adds a row, and starts typing its title in a table. Other layouts have
     /// no cells, so there the row opens.
-    fn add_and_edit(
-        &mut self,
-        group: Option<&GroupKey>,
-        beside: Option<(PageId, bool)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(row) = self.add_row(group, beside, cx) else {
+    fn add_and_edit(&mut self, new: NewRow<'_>, window: &mut Window, cx: &mut Context<Self>) {
+        // A template may have more than a title, which is worth seeing.
+        let uses_template = matches!(new.template, Template::Is(_));
+        let Some(row) = self.add_row(new, cx) else {
             return;
         };
-        let schema = self.schema(cx);
-        let is_table = schema
-            .as_ref()
-            .and_then(|schema| schema.view(self.view))
-            .is_some_and(|view| view.layout == Layout::Table);
-        let title = schema.and_then(|schema| Some(schema.title()?.id));
+        let title = self.schema(cx).and_then(|schema| Some(schema.title()?.id));
+        let is_table = self.layout(cx) == Some(Layout::Table) && !uses_template;
         match title.filter(|_| is_table) {
             Some(title) => {
                 // It has to be in the list before it can be scrolled to.
@@ -614,10 +852,26 @@ impl DatabaseView {
         }
     }
 
-    fn trash_row(&self, row: PageId, cx: &mut Context<Self>) {
+    /// Adds a row under another one.
+    fn add_child(&mut self, parent: PageId, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.schema(cx).and_then(|schema| schema.sub_items());
+        let Some(items) = items else {
+            return;
+        };
+        self.opened.insert(parent);
+        let new = NewRow {
+            cells: BTreeMap::from([(items.parent, Value::Pages(vec![parent]))]),
+            ..NewRow::default()
+        };
+        self.add_and_edit(new, window, cx);
+    }
+
+    /// Deletes rows with everything under them.
+    fn trash_rows(&self, rows: &[PageId], cx: &mut Context<Self>) {
+        let trash = self.library.read(cx).rows_with_sub_items(rows);
         self.edit(
             Edit {
-                trash: vec![row],
+                trash,
                 ..Edit::default()
             },
             cx,
@@ -629,32 +883,43 @@ impl DatabaseView {
         &self,
         dragged: &DraggedRow,
         target: Option<PageId>,
-        group: Option<&GroupKey>,
+        groups: &[GroupKey],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if dragged.database != self.page || target == Some(dragged.row) {
             return;
         }
-        let library = self.library.read(cx);
-        let Some(schema) = library.schema(self.page) else {
+        let Some(schema) = self.schema(cx) else {
             return;
         };
         let Some(view) = schema.view(self.view) else {
             return;
         };
         let mut edit = Edit::default();
-        let moves_group = group != dragged.group.as_ref();
-        if moves_group
-            && let Some(key) = group
-            && let Some(grouping) = &view.grouping
-            && let Some(property) = schema.property(grouping.property)
-        {
-            let row = library.row(dragged.row);
-            let zone = clock().zone;
-            let old = row.as_ref().and_then(|row| row.cell(property, &zone));
-            let new = grouping.value_in(key, property, old.as_deref(), dragged.group.as_ref());
-            let Some(value) = new else {
+        let moves_group = groups != dragged.groups;
+        let row = self.row(dragged.row, cx);
+        let zone = clock().zone;
+        let groupings = [&view.grouping, &view.sub_grouping].into_iter().flatten();
+        for (index, (key, grouping)) in groups.iter().zip(groupings).enumerate() {
+            let from = dragged.groups.get(index);
+            let Some(property) = schema
+                .property(grouping.property)
+                .filter(|_| from != Some(key))
+            else {
+                continue;
+            };
+            let stored = |row: &Row| row.values.cells.get(&property.id).cloned();
+            let old = row.as_ref().and_then(|row| {
+                // A relation shows the titles of its pages, not what is stored.
+                let is_relation = property.kind.relation().is_some();
+                if is_relation {
+                    stored(row)
+                } else {
+                    Some(row.cell(property, &zone)?.into_owned())
+                }
+            });
+            let Some(value) = grouping.value_in(key, property, old.as_ref(), from) else {
                 window.push_notification(
                     Notification::warning("Rows can't be moved into this group."),
                     cx,
@@ -681,7 +946,7 @@ impl DatabaseView {
                 );
             }
         } else if let Some(target) = target {
-            let mut order = library.manual_order(self.page);
+            let mut order = self.library.read(cx).manual_order(self.page);
             let place =
                 |order: &[(PageId, f64)], row| order.iter().position(|(one, _)| *one == row);
             let from = place(&order, dragged.row);
@@ -700,16 +965,6 @@ impl DatabaseView {
 
     // The selected cell
 
-    fn set_cell(
-        &self,
-        row: PageId,
-        property: PropertyId,
-        value: Option<Value>,
-        cx: &mut Context<Self>,
-    ) {
-        self.edit(Edit::cell(row, property, value), cx);
-    }
-
     /// Clicking a cell ticks its box or opens its editor.
     fn click_cell(
         &mut self,
@@ -719,8 +974,23 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) {
         self.close_popup(window, cx);
+        if window.modifiers().shift && self.selected.is_some() {
+            self.focus.focus(window, cx);
+            return self.extend_to(row, property, cx);
+        }
         self.selected = Some((row, property));
-        self.edit_cell(row, property, window, cx);
+        self.anchor = None;
+        let schema = self.schema(cx);
+        let is_button = schema
+            .as_ref()
+            .and_then(|schema| schema.property(property))
+            .is_some_and(|property| property.kind.kind() == PropertyType::Button);
+        if is_button {
+            // Only the button itself does what it is for.
+            self.focus.focus(window, cx);
+        } else {
+            self.edit_cell(row, property, window, cx);
+        }
         cx.notify();
     }
 
@@ -741,20 +1011,41 @@ impl DatabaseView {
             return;
         };
         if property.kind.kind() == PropertyType::Checkbox {
-            let values = self.library.read(cx).row(row);
-            let is_checked = values
-                .as_ref()
-                .is_some_and(|row| row.cell(property, &clock().zone).is_some());
+            let is_checked = self
+                .row(row, cx)
+                .is_some_and(|row| row.values.cells.contains_key(&property.id));
             let value = (!is_checked).then_some(Value::Checked);
-            return self.set_cell(row, property.id, value, cx);
+            let edit = self.edit_marked(row, property.id, value, cx);
+            return self.edit(edit, cx);
+        }
+        if let PropertyKind::Button(button) = &property.kind {
+            return self.press(row, button, window, cx);
+        }
+        if property
+            .kind
+            .relation()
+            .is_some_and(|relation| relation.database.is_none())
+        {
+            // It has to lead somewhere first.
+            return self.open_property(property.id, window.mouse_position(), window, cx);
         }
         let editor = CellEditor::open(self.library.clone(), self.page, row, property, window, cx);
         let Some(editor) = editor else {
             return;
         };
-        let closed = cx.subscribe_in(&editor, window, |this, _, CellClosed(after), window, cx| {
+        let id = property.id;
+        let closed = cx.subscribe_in(&editor, window, move |this, _, event, window, cx| {
+            let after = match event {
+                CellEvent::Closed(after) => after,
+                CellEvent::Changed(_) => return,
+                CellEvent::Open(page) => {
+                    this.close_popup(window, cx);
+                    return this.open_row(*page, OpenIn::Side, window, cx);
+                }
+            };
             this.popup = None;
             this.focus.focus(window, cx);
+            this.copy_to_marked(row, id, cx);
             match after {
                 After::Stay => {}
                 After::Down => this.move_selection(0, 1, window, cx),
@@ -770,6 +1061,33 @@ impl DatabaseView {
             _closed: closed,
         });
         cx.notify();
+    }
+
+    /// Does what a button of a row is for.
+    fn press(
+        &self,
+        row: PageId,
+        button: &tars_data::Button,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.access(cx).rows {
+            return;
+        }
+        let opener = self.opener.clone();
+        let from = cx.weak_entity();
+        let open = Rc::new(move |row, window: &mut Window, cx: &mut App| {
+            let from = from.clone();
+            let how = OpenIn::Side;
+            opener(OpenRow { row, how, from }, window, cx);
+        });
+        let pressed = Pressed {
+            library: self.library.clone(),
+            row: Some(row),
+            insert: None,
+            open,
+        };
+        button_run::run(pressed, button.steps.clone(), window, cx);
     }
 
     fn show_selected(&self, window: &Window, cx: &Context<Self>) {
@@ -800,10 +1118,19 @@ impl DatabaseView {
         let Some(view) = schema.view(self.view) else {
             return (Vec::new(), Vec::new());
         };
-        let columns = schema.visible_columns(view);
+        let mut columns = schema.visible_columns(view);
+        if view.layout == Layout::Timeline {
+            // The table beside it only has the titles.
+            columns.retain(|(_, property)| property.is_title());
+        }
         let rows = self.items.iter().filter_map(|item| match item {
             Item::Row { row, .. } => Some(*row),
-            Item::Heading(_) | Item::Cards { .. } | Item::New(_) | Item::Totals(_) => None,
+            Item::Heading(_)
+            | Item::Cards { .. }
+            | Item::Lane(_)
+            | Item::New(_)
+            | Item::NewChild { .. }
+            | Item::Totals(_) => None,
         });
         (
             rows.collect(),
@@ -812,6 +1139,17 @@ impl DatabaseView {
     }
 
     fn move_selection(
+        &mut self,
+        across: isize,
+        down: isize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.anchor = None;
+        self.move_selected(across, down, window, cx);
+    }
+
+    fn move_selected(
         &mut self,
         across: isize,
         down: isize,
@@ -841,47 +1179,11 @@ impl DatabaseView {
         cx.notify();
     }
 
-    fn copy_selected(&self, cx: &mut Context<Self>) {
-        let Some((row, property)) = self.selected else {
-            return;
-        };
-        let library = self.library.read(cx);
-        let Some(property) = library
-            .schema(self.page)
-            .and_then(|schema| schema.property(property))
-        else {
-            return;
-        };
-        let row = library.row(row);
-        let zone = clock().zone;
-        let value = row.as_ref().and_then(|row| row.cell(property, &zone));
-        let text = value.map(|value| property.text(&value, dates::today()));
-        cx.write_to_clipboard(ClipboardItem::new_string(text.unwrap_or_default()));
-    }
-
-    fn clear_selected(&self, cx: &mut Context<Self>) {
-        let Some((row, property)) = self.selected.filter(|_| self.access(cx).rows) else {
-            return;
-        };
-        let schema = self.schema(cx);
-        let Some(property) = schema.as_ref().and_then(|schema| schema.property(property)) else {
-            return;
-        };
-        if property.is_title() {
-            let edit = Edit {
-                titles: vec![(row, "".into())],
-                ..Edit::default()
-            };
-            self.edit(edit, cx);
-        } else if !property.kind.kind().is_automatic() {
-            self.set_cell(row, property.id, None, cx);
-        }
-    }
-
     // Popups
 
     /// Saves what is being typed, before the page goes away.
     pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
+        self.save_form(cx);
         match &self.popup {
             Some(Popup::Cell { editor, .. }) => {
                 editor.clone().update(cx, |editor, cx| editor.save(cx));
@@ -990,15 +1292,43 @@ impl DatabaseView {
                 ..
             }) if *edited == row && *column == property => Some(
                 deferred(
-                    anchored()
-                        .snap_to_window_with_margin(px(8.))
-                        .child(editor.clone()),
+                    anchored().snap_to_window_with_margin(px(8.)).child(
+                        div()
+                            .debug_selector(|| "cell-editor".into())
+                            .child(editor.clone()),
+                    ),
                 )
                 .with_priority(POPUP)
                 .into_any_element(),
             ),
             Some(Popup::Cell { .. } | Popup::Menu { .. } | Popup::Panel { .. }) | None => None,
         }
+    }
+
+    /// Tells why there are no rows, and helps with it.
+    fn no_source(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let library = self.library.read(cx);
+        let source = library.source_of(self.page);
+        let is_deleted = library.note(source)?.deleted_at.is_some();
+        if source == self.page || !is_deleted {
+            return None;
+        }
+        let row = gpui_component::h_flex()
+            .px(gpui::rems(self.margin()))
+            .py_2()
+            .gap_2()
+            .text_color(cx.theme().muted_foreground)
+            .child("The original of this database is in Recently Deleted.")
+            .child(
+                Button::new("restore-source")
+                    .small()
+                    .label("Restore it")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.library
+                            .update(cx, |library, cx| library.restore_note(source, cx));
+                    })),
+            );
+        Some(row.into_any_element())
     }
 
     /// Whether keys are meant for the selected cell and not for a text field.
@@ -1038,10 +1368,17 @@ impl DatabaseView {
             // Its rows are still being worked out.
             return div().flex_1().into_any_element();
         }
+        if let Some(notice) = self.no_source(cx) {
+            return notice;
+        }
         match view.layout {
             Layout::Table => self.table(&schema, view, window, cx),
             Layout::Board => self.board(&schema, view, window, cx),
             Layout::List | Layout::Gallery => self.lines(&schema, view, window, cx),
+            Layout::Calendar => self.calendar(&schema, view, window, cx),
+            Layout::Timeline => self.timeline(&schema, view, window, cx),
+            Layout::Chart => self.chart(view, window, cx),
+            Layout::Form => self.form(&schema, view, window, cx),
         }
     }
 }
@@ -1049,6 +1386,7 @@ impl DatabaseView {
 impl Render for DatabaseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_row = matches!(self.place, Place::Row(_));
+        self.marked = self.marked_cells(cx);
         let toolbar = (!is_row).then(|| self.toolbar(window, cx));
         let body = self.body(window, cx);
         let popup = self.popup_layer(window, cx);
@@ -1089,6 +1427,41 @@ impl Render for DatabaseView {
                     this.move_selection(-1, 0, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &ExtendUp, window, cx| {
+                if this.has_keys(window, cx) {
+                    this.extend_selection(0, -1, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ExtendDown, window, cx| {
+                if this.has_keys(window, cx) {
+                    this.extend_selection(0, 1, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ExtendLeft, window, cx| {
+                if this.has_keys(window, cx) {
+                    this.extend_selection(-1, 0, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ExtendRight, window, cx| {
+                if this.has_keys(window, cx) {
+                    this.extend_selection(1, 0, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PasteCells, window, cx| {
+                if this.has_keys(window, cx) {
+                    this.paste(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FillDown, window, cx| {
+                if this.has_keys(window, cx) {
+                    this.fill(true, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FillRight, window, cx| {
+                if this.has_keys(window, cx) {
+                    this.fill(false, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &EditCell, window, cx| {
                 if this.has_keys(window, cx)
                     && let Some((row, property)) = this.selected
@@ -1109,8 +1482,11 @@ impl Render for DatabaseView {
             .on_action(cx.listener(|this, _: &Unselect, window, cx| {
                 // Escape goes on to what is around this once nothing is
                 // selected.
-                if this.has_keys(window, cx) && this.selected.take().is_none() {
-                    cx.propagate();
+                if this.has_keys(window, cx) {
+                    this.anchor = None;
+                    if this.selected.take().is_none() {
+                        cx.propagate();
+                    }
                 }
                 cx.notify();
             }))

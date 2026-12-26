@@ -1,14 +1,15 @@
 use anyhow::Result;
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable as _, MouseButton,
-    NavigationDirection, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowHandle,
-    WindowOptions, div, prelude::*, px, rems, size,
+    NavigationDirection, SharedString, Subscription, Task, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, div, prelude::*, px, rems, size,
 };
 use gpui_base::Root;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
     notification::Notification,
     resizable::{ResizableState, h_resizable, resizable_panel},
     v_flex,
@@ -23,6 +24,7 @@ use crate::{
         ToggleTheme, ZoomIn, ZoomOut,
     },
     attachments::{Attachments, AttachmentsEvent},
+    database::act,
     gallery::{CardOpened, Gallery},
     graph_panel::{GraphPanel, GraphPanelEvent, Scope},
     history::History,
@@ -92,6 +94,7 @@ impl MainWindow {
             cx.subscribe_in(&note, window, |this, _, event, window, cx| match event {
                 NotePaneEvent::OpenPage(link) => this.open_page(*link, window, cx),
                 NotePaneEvent::OpenTag(tag) => this.open_tag(tag, cx),
+                NotePaneEvent::UseTemplate(page) => this.use_template(*page, window, cx),
             }),
             cx.subscribe_in(&gallery, window, |this, _, CardOpened(page), window, cx| {
                 this.open_page(PageLink::page(*page), window, cx);
@@ -250,6 +253,23 @@ impl MainWindow {
         let source = if is_there { source } else { Source::AllNotes };
         self.go_to_place(&source, cx);
         self.open_page(PageLink::page(page), window, cx);
+    }
+
+    fn use_template(&mut self, template: PageId, window: &mut Window, cx: &mut Context<Self>) {
+        // It may be open and not saved yet.
+        self.note.update(cx, |note, cx| note.save(cx));
+        let source = match self.sidebar.read(cx).place() {
+            Place::Notes(Source::RecentlyDeleted | Source::Templates | Source::Tags(_))
+            | Place::Graph => Source::AllNotes,
+            Place::Notes(source) => source.clone(),
+        };
+        let page = self.library.update(cx, |library, cx| {
+            library.create_from_template(template, &source, cx)
+        });
+        if let Some(page) = page {
+            self.go_to_place(&source, cx);
+            self.open_page(PageLink::page(page), window, cx);
+        }
     }
 
     /// Opens a page, wherever it is, without leaving the current list.
@@ -474,9 +494,45 @@ impl MainWindow {
                             button("new-note", IconName::SquarePen, "New note (Ctrl+N)").on_click(
                                 cx.listener(|this, _, window, cx| this.new_note(window, cx)),
                             ),
-                        ),
+                        )
+                        .children(self.templates_button(cx)),
                 ),
         )
+    }
+
+    /// Makes notes from templates, if there are any.
+    fn templates_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let library = self.library.read(cx);
+        let templates: Vec<_> = library
+            .note_templates()
+            .into_iter()
+            .map(|note| (note.id, SharedString::from(note.display_title().to_owned())))
+            .collect();
+        if templates.is_empty() {
+            return None;
+        }
+        let this = cx.weak_entity();
+        let menu = Button::new("new-from-template")
+            .ghost()
+            .small()
+            .icon(IconName::ChevronDown)
+            .tooltip("New note from a template")
+            .debug_selector(|| "new-from-template".into())
+            .dropdown_menu(move |menu, _, _| {
+                let menu = menu.label("New note from");
+                let templates = templates.iter().cloned();
+                templates
+                    .fold(menu, |menu, (page, name)| {
+                        menu.item(
+                            PopupMenuItem::new(name)
+                                .on_click(act(&this, move |this, window, cx| {
+                                    this.use_template(page, window, cx)
+                                })),
+                        )
+                    })
+                    .scrollable(true)
+            });
+        Some(menu)
     }
 
     fn notes_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1000,8 +1056,9 @@ pub(crate) mod tests {
         window.write_note("Plan", "two words");
         // The first item is the default font, so the second is Serif.
         window.keys("ctrl-shift-o down down enter");
-        // Below full width are outline, lock, favourite, copy link and new window.
-        window.keys("ctrl-shift-o up up up up up up enter");
+        // Below full width are outline, lock, favourite, copy link, new window
+        // and template.
+        window.keys("ctrl-shift-o up up up up up up up enter");
         let look = window.saved_note("Plan").look;
         assert_eq!(look.font, PageFont::Serif);
         assert!(look.full_width && !look.small_text);

@@ -173,6 +173,7 @@ impl Editor {
             | BlockKind::Breadcrumb
             | BlockKind::Bookmark(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => match self.marker_width(row) {
                 Pixels::ZERO => self.indent_width(),
                 width => width,
@@ -517,6 +518,7 @@ impl Editor {
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => None,
         }
     }

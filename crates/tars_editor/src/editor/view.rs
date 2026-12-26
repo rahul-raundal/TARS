@@ -312,6 +312,7 @@ impl Editor {
             BlockKind::Bookmark(bookmark) => Some(self.render_bookmark(row, bookmark, window, cx)),
             BlockKind::Embed(embed) => Some(self.render_embed(row, embed, window, cx)),
             BlockKind::Equation(source) => Some(self.render_equation(row, source, window, cx)),
+            BlockKind::Button(steps) => Some(self.render_button(row, steps, cx)),
             // Their table or columns draw these.
             BlockKind::Column { .. } | BlockKind::Row => None,
             BlockKind::Unknown { .. } => Some(
@@ -334,7 +335,8 @@ impl Editor {
                 | BlockKind::Table(_)
                 | BlockKind::Bookmark(_)
                 | BlockKind::Embed(_)
-                | BlockKind::Equation(_) => sizes.text.line_height,
+                | BlockKind::Equation(_)
+                | BlockKind::Button(_) => sizes.text.line_height,
                 BlockKind::Divider
                 | BlockKind::Columns
                 | BlockKind::Column { .. }
@@ -409,6 +411,7 @@ impl Editor {
                         | BlockKind::Bookmark(_)
                         | BlockKind::Embed(_)
                         | BlockKind::Equation(_)
+                        | BlockKind::Button(_)
                 )
             })
     }

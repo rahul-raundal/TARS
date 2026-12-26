@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_links_tags_and_search.sql"),
     include_str!("../migrations/0004_files_and_synced_blocks.sql"),
     include_str!("../migrations/0005_databases.sql"),
+    include_str!("../migrations/0006_templates_and_linked_databases.sql"),
 ];
 
 const BACKUPS_TO_KEEP: usize = 3;
@@ -342,6 +343,54 @@ mod tests {
             "a.png|10"
         );
         assert_eq!(row("SELECT CAST(count(*) AS TEXT) FROM databases"), "0");
+    }
+
+    /// Real rows from version 5: a database with a row, and a deleted property.
+    #[test]
+    fn databases_from_the_fifth_version_are_all_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_list(&mut connection, Path::new("unused"), &MIGRATIONS[..5]).unwrap();
+        connection
+            .execute_batch(
+                r#"INSERT INTO pages (id, title, preview, created_at, edited_at, pinned, parent_id)
+                    VALUES ('d', 'नोट 🙂', '', 1, 2, 0, NULL), ('r', '', '', 3, 4, 0, 'd');
+                INSERT INTO databases VALUES ('d', 7, 1, 0);
+                INSERT INTO properties VALUES
+                    ('a', 'd', 0, 'Name', 'title', '{"v":1,"title":null}', 'always', NULL),
+                    ('b', 'd', 1, '', 'text', '{"v":1}', 'never', 9);
+                INSERT INTO views VALUES ('v', 'd', 0, 'Table', 'table', '{"v":1}');
+                INSERT INTO database_rows VALUES ('r', 'd', 6, 0.5);
+                INSERT INTO property_values VALUES ('r', 'b', '{"v":1,"text":"नोट"}');"#,
+            )
+            .unwrap();
+        run(&mut connection, folder.path()).unwrap();
+        let row =
+            |sql: &str| -> String { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            row(
+                "SELECT concat_ws('|', page_id, next_number, locked, views_locked, settings,
+                     ifnull(source_id, '-')) FROM databases"
+            ),
+            r#"d|7|1|0|{"v":1}|-"#
+        );
+        assert_eq!(
+            row(
+                "SELECT group_concat(concat_ws('|', id, title, ifnull(parent_id, '-'),
+                     is_template), ';')
+                 FROM (SELECT * FROM pages ORDER BY id)"
+            ),
+            "d|नोट 🙂|-|0;r||d|0"
+        );
+        assert_eq!(
+            row(
+                "SELECT concat_ws('|', properties.name, deleted_at, number, value)
+                 FROM property_values JOIN database_rows USING (page_id)
+                 JOIN properties ON properties.id = property_id"
+            ),
+            r#"|9|6|{"v":1,"text":"नोट"}"#
+        );
+        assert_eq!(count(folder.path()), 1);
     }
 
     #[test]

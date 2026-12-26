@@ -71,7 +71,10 @@ fn write(mut blocks: &[Block], level: usize, lines: &mut Vec<String>) {
                 write(inside, level, lines);
                 continue;
             }
-            BlockKind::Contents | BlockKind::Breadcrumb | BlockKind::Unknown { .. } => continue,
+            BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Button(_)
+            | BlockKind::Unknown { .. } => continue,
         };
         lines.push(format!("{indent}{line}"));
         write(inside, level + usize::from(!block.has_caption()), lines);

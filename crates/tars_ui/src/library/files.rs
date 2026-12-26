@@ -288,13 +288,17 @@ pub(crate) fn open_file(library: &Entity<Library>, file: &StoredFile, cx: &mut A
     );
 }
 
+/// Where files are usually saved.
+fn downloads() -> std::path::PathBuf {
+    let home = std::env::home_dir().unwrap_or_default();
+    let downloads = home.join("Downloads");
+    if downloads.is_dir() { downloads } else { home }
+}
+
 /// Asks where to save a copy of a file.
 pub(crate) fn save_file(library: &Entity<Library>, file: &StoredFile, cx: &mut App) {
     let stored = library.read(cx).file_path(&file.hash);
-    let home = std::env::home_dir().unwrap_or_default();
-    let downloads = home.join("Downloads");
-    let folder = if downloads.is_dir() { downloads } else { home };
-    let place = cx.prompt_for_new_path(&folder, Some(&safe_file_name(&file.name)));
+    let place = cx.prompt_for_new_path(&downloads(), Some(&safe_file_name(&file.name)));
     let copy = cx.background_spawn(async move {
         // An error means that the dialog went away without an answer.
         if let Ok(Ok(Some(to))) = place.await {
@@ -305,6 +309,30 @@ pub(crate) fn save_file(library: &Entity<Library>, file: &StoredFile, cx: &mut A
     finish(
         library,
         copy,
+        "This file could not be saved there.",
+        cx,
+        |(), _| {},
+    );
+}
+
+/// Asks where to save a file that Tars makes itself. Making it can take a while.
+pub(crate) fn save_new(
+    library: &Entity<Library>,
+    name: &str,
+    make: impl FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static,
+    cx: &mut App,
+) {
+    let place = cx.prompt_for_new_path(&downloads(), Some(&safe_file_name(name)));
+    let write = cx.background_spawn(async move {
+        // An error means that the dialog went away without an answer.
+        if let Ok(Ok(Some(to))) = place.await {
+            fs::write(to, make()?)?;
+        }
+        Ok(())
+    });
+    finish(
+        library,
+        write,
         "This file could not be saved there.",
         cx,
         |(), _| {},

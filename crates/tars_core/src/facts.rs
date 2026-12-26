@@ -172,6 +172,7 @@ impl PageFacts {
             | BlockKind::Contents
             | BlockKind::Breadcrumb
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => {}
         }
     }
@@ -208,6 +209,7 @@ impl PageFacts {
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => return,
         };
         let mut last_link = None;
@@ -288,6 +290,7 @@ pub fn relabel(
             | BlockKind::Bookmark(_)
             | BlockKind::Embed(_)
             | BlockKind::Equation(_)
+            | BlockKind::Button(_)
             | BlockKind::Unknown { .. } => false,
         };
         if is_changed {

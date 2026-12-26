@@ -4,6 +4,8 @@ use gpui::{Modifiers, TestAppContext};
 use tars_core::{BlockKind, NoteSummary, PageRole};
 use tars_data::{Filter, FilterValue, RowValues, Total};
 
+mod views;
+
 use super::*;
 use crate::main_window::tests::Harness;
 
@@ -37,7 +39,8 @@ impl Harness {
         for view in &mut schema.views {
             view.grouping = None;
         }
-        if layout == Layout::Board {
+        if matches!(layout, Layout::Board | Layout::Form) {
+            schema.views[0].form.questions.clear();
             let view = schema.views[0].id;
             schema.set_layout(view, layout);
         }
@@ -45,7 +48,7 @@ impl Harness {
             library.turn_into_database(page, schema.clone(), cx);
             for row in rows {
                 let new = library
-                    .add_row(page, schema.views[0].id, None, None, cx)
+                    .add_row(page, schema.views[0].id, NewRow::default(), cx)
                     .unwrap();
                 let mut edit = Edit::default();
                 if let Some(Value::Text(title)) = &row[0] {
@@ -278,7 +281,7 @@ async fn filters_sorts_and_groups_change_what_is_shown(cx: &mut TestAppContext) 
         .read_with(&window.cx, |view, _| view.shown.totals[0].1.clone());
     assert_eq!(total, "60");
 
-    window.change(|view, _, cx| view.group_by(Some(done), cx));
+    window.change(|view, _, cx| view.group_by(panels::Which::Outer, Some(done), cx));
     assert_eq!(window.rows(), [vec!["Shed", "Path"], vec!["Pond"]]);
     window.change(|view, _, cx| {
         let schema = view.schema(cx).unwrap();
@@ -451,6 +454,7 @@ async fn ten_thousand_rows_open_and_only_some_are_drawn(cx: &mut TestAppContext)
                 ..NoteSummary::new(None)
             };
             let values = RowValues {
+                is_template: false,
                 number: u64::from(number) + 1,
                 position: f64::from(number),
                 cells: [(price, Value::Number(f64::from(number % 100)))].into(),

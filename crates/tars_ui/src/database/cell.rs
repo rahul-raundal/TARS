@@ -1,22 +1,25 @@
 //! Draws the values of properties.
 
 use gpui::{
-    AnyElement, App, Div, Entity, Hsla, ObjectFit, SharedString, Window, div, img, prelude::*, px,
+    AnyElement, App, Div, Entity, FontStyle, FontWeight, HighlightStyle, Hsla, ObjectFit,
+    SharedString, StrikethroughStyle, StyledText, UnderlineStyle, Window, div, img, prelude::*, px,
     relative, rems,
 };
 use gpui_component::{ActiveTheme as _, h_flex, progress::ProgressCircle, v_flex};
 use tars_core::{Color, PageId, PropertyId};
-use tars_data::{CellFile, Choice, NumberShow, Property, PropertyKind, PropertyType, Value};
+use tars_data::{
+    CellFile, Choice, NumberShow, PageLink, Piece, Property, PropertyKind, PropertyType, Value,
+};
 
 use crate::{
     dates,
-    icons::{SmallPicture, symbol, thumbnail},
+    icons::{SmallPicture, page_icon, symbol, thumbnail},
     library::Library,
     theme,
 };
 
 /// The icon in front of a property's name.
-pub(super) const fn type_icon(kind: PropertyType) -> &'static str {
+pub(crate) const fn type_icon(kind: PropertyType) -> &'static str {
     match kind {
         PropertyType::Title => "type",
         PropertyType::Text => "text-align-start",
@@ -32,6 +35,11 @@ pub(super) const fn type_icon(kind: PropertyType) -> &'static str {
         PropertyType::Files => "paperclip",
         PropertyType::CreatedTime | PropertyType::EditedTime => "clock",
         PropertyType::UniqueId => "id-card",
+        PropertyType::Relation => "arrow-up-right",
+        PropertyType::Rollup => "search",
+        PropertyType::Formula => "sigma",
+        PropertyType::Button => "square-mouse-pointer",
+        PropertyType::Place => "map-pin",
     }
 }
 
@@ -45,7 +53,7 @@ pub(super) fn tag_color(color: Color, cx: &App) -> Hsla {
     theme::tint(color, cx).opacity(amount)
 }
 
-pub(super) const fn color_label(color: Color) -> &'static str {
+pub(crate) const fn color_label(color: Color) -> &'static str {
     match color {
         Color::Grey => "Grey",
         Color::Brown => "Brown",
@@ -95,7 +103,7 @@ pub(super) fn choice_tag(choice: &Choice, is_status: bool, cx: &App) -> Div {
         .child(div().min_w_0().truncate().child(name))
 }
 
-pub(super) fn checkbox(is_checked: bool, cx: &App) -> Div {
+pub(crate) fn checkbox(is_checked: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let accent = theme::link(cx);
     div()
@@ -177,13 +185,13 @@ fn file_chip(
 
 /// Whether a value may take several lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Lines {
+pub(crate) enum Lines {
     One,
     Wrap,
 }
 
 /// What a cell shows. Empty cells show nothing, except for a checkbox.
-pub(super) fn render_value(
+pub(crate) fn render_value(
     row: PageId,
     property: &Property,
     value: Option<&Value>,
@@ -225,7 +233,7 @@ pub(super) fn render_value(
         }
         Value::Number(number) => {
             let text = property.text(value, dates::today());
-            let PropertyKind::Number(format) = &property.kind else {
+            let Some(format) = property.kind.number_format() else {
                 return Some(line(text).into_any_element());
             };
             let filled = format.filled(*number);
@@ -279,7 +287,35 @@ pub(super) fn render_value(
                 .into_any_element()
         }
         Value::Date(_) => line(property.text(value, dates::today())).into_any_element(),
-        Value::Checked => return None,
+        // A checkbox of its own is drawn above.
+        Value::Checked => checkbox(true, cx).into_any_element(),
+        // Only what they lead to can be shown.
+        Value::Pages(_) => return None,
+        Value::Links(links) => {
+            let chips: Vec<_> = links
+                .iter()
+                .map(|link| page_chip(link, library, cx))
+                .collect();
+            if chips.is_empty() {
+                return None;
+            }
+            several(h_flex().min_w_0().gap_x_2().gap_y_0p5())
+                .children(chips)
+                .into_any_element()
+        }
+        Value::Rich(pieces) => rich(pieces, lines, window, cx),
+        Value::Problem(problem) => h_flex()
+            .min_w_0()
+            .items_start()
+            .gap_1()
+            .text_color(cx.theme().danger)
+            .child(
+                div()
+                    .pt_0p5()
+                    .child(symbol("triangle-alert", 0.85, cx.theme().danger)),
+            )
+            .child(line(problem.to_string()))
+            .into_any_element(),
         Value::Files(files) => {
             let chips: Vec<_> = files
                 .iter()
@@ -293,12 +329,79 @@ pub(super) fn render_value(
     Some(shown)
 }
 
+/// A page that a relation leads to.
+fn page_chip(link: &PageLink, library: &Entity<Library>, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let library = library.read(cx);
+    let note = library.note(link.page);
+    let icon = note.and_then(|note| note.icon.as_ref());
+    h_flex()
+        .flex_none()
+        .max_w_full()
+        .gap_1()
+        .child(page_icon(icon, 0.9, muted, library, cx))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .underline()
+                .text_decoration_color(muted.opacity(0.5))
+                .child(SharedString::from(link.label().to_owned())),
+        )
+}
+
+/// Text with the looks that a formula gave it.
+fn rich(pieces: &[Piece], lines: Lines, window: &Window, cx: &App) -> AnyElement {
+    let mut text = String::new();
+    let mut looks = Vec::new();
+    for piece in pieces {
+        let start = text.len();
+        match lines {
+            Lines::One => text.push_str(&piece.text.replace('\n', " ")),
+            Lines::Wrap => text.push_str(&piece.text),
+        }
+        let look = &piece.look;
+        if look.is_plain() {
+            continue;
+        }
+        let thin = |color| UnderlineStyle {
+            thickness: px(1.),
+            color,
+            wavy: false,
+        };
+        let style = HighlightStyle {
+            color: look.color.map(|color| theme::tint(color, cx)),
+            font_weight: look.bold.then_some(FontWeight::BOLD),
+            font_style: look.italic.then_some(FontStyle::Italic),
+            background_color: look
+                .background
+                .map(|color| tag_color(color, cx))
+                .or_else(|| look.code.then(|| cx.theme().muted)),
+            underline: (look.underline || look.link.is_some()).then(|| thin(None)),
+            strikethrough: look.strike.then(|| StrikethroughStyle {
+                thickness: px(1.),
+                color: None,
+            }),
+            ..HighlightStyle::default()
+        };
+        looks.push((start..text.len(), style));
+    }
+    div()
+        .min_w_0()
+        .map(|area| match lines {
+            Lines::One => area.truncate(),
+            Lines::Wrap => area.w_full(),
+        })
+        .child(StyledText::new(text).with_default_highlights(&window.text_style(), looks))
+        .into_any_element()
+}
+
 fn ring_id(row: PageId, property: PropertyId) -> SharedString {
     format!("ring-{row}-{property}").into()
 }
 
 /// A box over the rest of the window, for menus and editors.
-pub(super) fn popup_box(cx: &App) -> Div {
+pub(crate) fn popup_box(cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
         .occlude()

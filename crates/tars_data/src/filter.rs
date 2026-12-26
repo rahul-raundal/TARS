@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use jiff::{ToSpan as _, civil::Date};
 use serde::{Deserialize, Serialize};
-use tars_core::{OptionId, PropertyId};
+use tars_core::{OptionId, PageId, PropertyId};
 
-use crate::{Property, PropertyType, Value};
+use crate::{Property, PropertyType, Value, rich::plain};
 
 /// A rule about one property. It does nothing until it has a value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +50,8 @@ pub enum FilterValue {
     Checked(bool),
     Day(Day),
     Period(Period),
+    /// Any of these.
+    Pages(Vec<PageId>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,7 +170,8 @@ impl Operator {
             | PropertyType::Text
             | PropertyType::Url
             | PropertyType::Email
-            | PropertyType::Phone => &[
+            | PropertyType::Phone
+            | PropertyType::Place => &[
                 Self::Contains,
                 Self::DoesNotContain,
                 Self::Is,
@@ -191,7 +194,7 @@ impl Operator {
             PropertyType::Select | PropertyType::Status => {
                 &[Self::Is, Self::IsNot, Self::IsEmpty, Self::IsNotEmpty]
             }
-            PropertyType::MultiSelect => &[
+            PropertyType::MultiSelect | PropertyType::Relation => &[
                 Self::Contains,
                 Self::DoesNotContain,
                 Self::IsEmpty,
@@ -208,7 +211,11 @@ impl Operator {
                 Self::IsNotEmpty,
             ],
             PropertyType::Checkbox => &[Self::Is],
-            PropertyType::Files => &[Self::IsEmpty, Self::IsNotEmpty],
+            PropertyType::Files | PropertyType::Rollup | PropertyType::Formula => {
+                &[Self::IsEmpty, Self::IsNotEmpty]
+            }
+            // Nothing to compare.
+            PropertyType::Button => &[],
         }
     }
 
@@ -243,28 +250,37 @@ impl Operator {
 
 impl Filter {
     pub fn new(property: &Property) -> Self {
-        let kind = property.kind.kind();
+        let kind = property.kind.acts_as();
+        let first = Operator::for_type(kind).first();
         Self {
             property: property.id,
-            operator: Operator::for_type(kind)[0],
-            value: match kind {
-                PropertyType::Checkbox => FilterValue::Checked(true),
-                PropertyType::Title
-                | PropertyType::Text
-                | PropertyType::Number
-                | PropertyType::Select
-                | PropertyType::MultiSelect
-                | PropertyType::Status
-                | PropertyType::Date
-                | PropertyType::Url
-                | PropertyType::Email
-                | PropertyType::Phone
-                | PropertyType::Files
-                | PropertyType::CreatedTime
-                | PropertyType::EditedTime
-                | PropertyType::UniqueId => FilterValue::None,
+            operator: first.copied().unwrap_or(Operator::IsNotEmpty),
+            value: if kind == PropertyType::Checkbox {
+                FilterValue::Checked(true)
+            } else {
+                FilterValue::None
             },
         }
+    }
+
+    /// Whether it makes sense for properties of a type.
+    pub(crate) fn suits(&self, kind: PropertyType) -> bool {
+        let has_value = match &self.value {
+            FilterValue::None => true,
+            FilterValue::Text(_) => kind.is_text(),
+            FilterValue::Number(_) => {
+                matches!(kind, PropertyType::Number | PropertyType::UniqueId)
+            }
+            FilterValue::Choices(_) => matches!(
+                kind,
+                PropertyType::Select | PropertyType::MultiSelect | PropertyType::Status
+            ),
+            FilterValue::Checked(_) => kind == PropertyType::Checkbox,
+            FilterValue::Day(_) | FilterValue::Period(_) => kind.is_date(),
+            FilterValue::Pages(_) => kind == PropertyType::Relation,
+        };
+        Operator::for_type(kind).contains(&self.operator)
+            && (has_value || !self.operator.needs_value())
     }
 
     /// Changes the operator, and drops a value that no longer fits it.
@@ -297,6 +313,9 @@ impl Filter {
             FilterValue::Checked(checked) => if *checked { "Checked" } else { "Unchecked" }.into(),
             FilterValue::Day(day) => day.label(),
             FilterValue::Period(period) => period.label().into(),
+            // Their titles are not known here.
+            FilterValue::Pages(pages) if pages.len() == 1 => "1 page".into(),
+            FilterValue::Pages(pages) => format!("{} pages", pages.len()),
         }
     }
 
@@ -309,6 +328,7 @@ impl Filter {
             FilterValue::None => false,
             FilterValue::Text(text) => !text.trim().is_empty(),
             FilterValue::Choices(ids) => !ids.is_empty(),
+            FilterValue::Pages(pages) => !pages.is_empty(),
             FilterValue::Number(_)
             | FilterValue::Checked(_)
             | FilterValue::Day(_)
@@ -340,6 +360,7 @@ impl Filter {
             FilterValue::Text(wanted) => {
                 let text = match value {
                     Some(Value::Text(text)) => text.to_lowercase(),
+                    Some(Value::Rich(pieces)) => plain(pieces).to_lowercase(),
                     _ => String::new(),
                 };
                 self.fits_text(&text, &wanted.trim().to_lowercase())
@@ -376,6 +397,16 @@ impl Filter {
                 let is_wanted =
                     !matches!(self.operator, Operator::IsNot | Operator::DoesNotContain);
                 has_one == is_wanted
+            }
+            FilterValue::Pages(wanted) => {
+                let has_one = match value {
+                    Some(Value::Pages(pages)) => pages.iter().any(|page| wanted.contains(page)),
+                    Some(Value::Links(links)) => {
+                        links.iter().any(|link| wanted.contains(&link.page))
+                    }
+                    _ => false,
+                };
+                has_one == (self.operator != Operator::DoesNotContain)
             }
             FilterValue::Checked(wanted) => value.is_some() == *wanted,
             FilterValue::Day(wanted) => {
@@ -436,24 +467,13 @@ impl Filter {
             FilterValue::Number(number) => Some(Value::Number(*number)),
             FilterValue::Choices(ids) => {
                 let id = *ids.first()?;
-                Some(match property.kind.kind() {
-                    PropertyType::MultiSelect => Value::Choices(vec![id]),
-                    PropertyType::Title
-                    | PropertyType::Text
-                    | PropertyType::Number
-                    | PropertyType::Select
-                    | PropertyType::Status
-                    | PropertyType::Date
-                    | PropertyType::Checkbox
-                    | PropertyType::Url
-                    | PropertyType::Email
-                    | PropertyType::Phone
-                    | PropertyType::Files
-                    | PropertyType::CreatedTime
-                    | PropertyType::EditedTime
-                    | PropertyType::UniqueId => Value::Choice(id),
+                Some(if property.kind.kind() == PropertyType::MultiSelect {
+                    Value::Choices(vec![id])
+                } else {
+                    Value::Choice(id)
                 })
             }
+            FilterValue::Pages(pages) => Some(Value::Pages(vec![*pages.first()?])),
             FilterValue::Checked(true) => Some(Value::Checked),
             FilterValue::Day(day) => {
                 let day = day.date(today)?;
