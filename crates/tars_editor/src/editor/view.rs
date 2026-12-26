@@ -2,14 +2,18 @@
 
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Div, Element, ElementId,
-    ElementInputHandler, Entity, FontWeight, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, SharedString, Stateful, Style, Window, canvas, div, fill, list, point, prelude::*, px,
-    relative, rems, size, svg,
+    ElementInputHandler, Entity, ExternalPaths, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, SharedString, Stateful, Style, Window, canvas, div, fill, list,
+    point, prelude::*, px, relative, rems, size, svg,
 };
-use tars_core::{BlockKind, Level, Mark, PageRole, TextKind, Tint, number_label};
+use tars_core::{BlockKind, Level, Mark, PageId, PageRole, TextKind, Tint, number_label};
 
-use super::{Editor, menu::MenuPlace};
+use super::{
+    Editor,
+    menu::MenuPlace,
+    places::{CALLOUT_PADDING, CODE_HEADER, CODE_PADDING, COLUMN_GAP},
+};
 use crate::{
     actions::*,
     element::BlockText,
@@ -19,12 +23,6 @@ use crate::{
 
 /// Space above and below the text of each block, in rems.
 const BLOCK_GAP: f32 = 0.125;
-/// How far inside a block goes, compared with the text size.
-const STEP: f32 = 1.6;
-/// Room for the line beside a quote, compared with the text size.
-const QUOTE_STEP: f32 = 1.;
-/// Space between a callout's edge and its content, compared with the text size.
-const CALLOUT_PADDING: f32 = 0.7;
 /// Space around a callout, compared with the text size.
 const CALLOUT_GAP: f32 = 0.25;
 /// How far a block's background sticks out beside it.
@@ -34,6 +32,8 @@ const BACKGROUND_EDGE: Pixels = px(4.);
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Sizes {
     pub(super) text: Metrics,
+    pub(super) code: Metrics,
+    caption: Metrics,
     headings: [Metrics; 3],
 }
 
@@ -45,26 +45,18 @@ impl Sizes {
                 Level::Two => &self.headings[1],
                 Level::Three => &self.headings[2],
             },
+            TextKind::Code { .. } => &self.code,
+            TextKind::Caption => &self.caption,
             TextKind::Paragraph
             | TextKind::Bullet
             | TextKind::Number
             | TextKind::ToDo { .. }
             | TextKind::Toggle { .. }
             | TextKind::Quote
-            | TextKind::Callout { .. } => &self.text,
+            | TextKind::Callout { .. }
+            | TextKind::Cell(_) => &self.text,
         }
     }
-}
-
-/// Where a block is in the column of text.
-#[derive(Debug, Clone, Copy)]
-struct Insets {
-    /// From the column's left edge to the block.
-    left: Pixels,
-    /// Room for a bullet, checkbox or the like.
-    marker: Pixels,
-    /// From the text to the column's right edge, without the margin.
-    right: Pixels,
 }
 
 /// Space above and below a block's text.
@@ -102,119 +94,29 @@ const fn placeholder(kind: &TextKind) -> &'static str {
         TextKind::Toggle { .. } => "Toggle",
         TextKind::Quote => "Quote",
         TextKind::Callout { .. } => "Type something",
+        TextKind::Code { .. } => "Type or paste code",
+        TextKind::Caption => "Write a caption",
+        TextKind::Cell(_) => "",
     }
 }
 
 impl Editor {
     // Sizes
 
-    fn em(&self) -> Pixels {
-        self.sizes
-            .as_ref()
-            .map_or(px(16.), |sizes| sizes.text.font_size)
-    }
-
-    pub(super) fn indent_width(&self) -> Pixels {
-        self.em() * STEP
-    }
-
-    pub(super) fn margin(&self, window: &Window) -> Pixels {
-        self.style.margin.to_pixels(window.rem_size())
-    }
-
-    fn kind_of(&self, row: usize) -> Option<&TextKind> {
-        self.document.blocks()[self.rows[row].block].text_kind()
-    }
-
-    fn marker_width(&self, row: usize) -> Pixels {
-        match self.kind_of(row) {
-            None | Some(TextKind::Paragraph | TextKind::Heading(_)) => px(0.),
-            Some(
-                TextKind::Bullet
-                | TextKind::Number
-                | TextKind::ToDo { .. }
-                | TextKind::Toggle { .. }
-                | TextKind::ToggleHeading { .. },
-            ) => self.indent_width(),
-            Some(TextKind::Quote) => self.em() * QUOTE_STEP,
-            Some(TextKind::Callout { .. }) => self.indent_width() + self.em() * CALLOUT_PADDING,
-        }
-    }
-
-    /// How much further right the blocks inside this one start.
-    fn child_step(&self, row: usize) -> Pixels {
-        match self.marker_width(row) {
-            Pixels::ZERO => self.indent_width(),
-            width => width,
-        }
-    }
-
-    /// The row and every row that it is inside, outermost first.
-    fn chain(&self, row: usize) -> Vec<usize> {
-        let mut chain: Vec<_> =
-            std::iter::successors(Some(row), |row| self.rows[*row].parent).collect();
-        chain.reverse();
-        chain
-    }
-
-    fn insets(&self, row: usize) -> Insets {
-        let mut left = px(0.);
-        let mut right = px(0.);
-        for around in self.chain(row) {
-            if around != row {
-                left += self.child_step(around);
-            }
-            if matches!(self.kind_of(around), Some(TextKind::Callout { .. })) {
-                right += self.em() * CALLOUT_PADDING;
-            }
-        }
-        Insets {
-            left,
-            marker: self.marker_width(row),
-            right,
-        }
-    }
-
-    /// Where each depth starts, without the margin, for a block under `above`.
-    pub(super) fn lefts_below(&self, above: Option<usize>) -> Vec<Pixels> {
-        let mut lefts = vec![px(0.)];
-        for around in above.map(|row| self.chain(row)).unwrap_or_default() {
-            let left = lefts.last().copied().unwrap_or_default();
-            lefts.push(left + self.child_step(around));
-        }
-        lefts
-    }
-
-    /// The width of a row's text.
-    pub(super) fn content_width(&self, row: usize, window: &Window) -> Pixels {
-        let page = self.viewport.size.width;
-        let column = self
-            .style
-            .column_width()
-            .map_or(page, |width| width.to_pixels(window.rem_size()).min(page));
-        let insets = self.insets(row);
-        let used = self.margin(window) * 2. + insets.left + insets.marker + insets.right;
-        (column - used).max(px(1.))
-    }
-
-    /// Whether a point is left or right of a row's block.
-    pub(super) fn is_beside(&self, row: usize, x: Pixels, window: &Window) -> bool {
-        let margin = self.margin(window);
-        self.painted_rows.get(&row).is_some_and(|bounds| {
-            x < bounds.left() + margin + self.insets(row).left || x > bounds.right() - margin
-        })
-    }
-
     fn is_inside_last(&self, row: usize, around: usize) -> bool {
         self.rows
-            .get(row + 1)
+            .get(self.row_after(row))
             .is_none_or(|next| next.depth <= self.rows[around].depth)
     }
 
     fn spacing(&self, row: usize, window: &Window) -> (Spacing, Vec<Behind>) {
         let em = self.em();
         let gap = rems(BLOCK_GAP).to_pixels(window.rem_size());
-        let is_callout = |row| matches!(self.kind_of(row), Some(TextKind::Callout { .. }));
+        let is_callout = |row| self.is_callout(row);
+        let is_first = row == 0
+            || self
+                .frame_of(row)
+                .is_some_and(|frame| self.rows_in(Some(frame)).next() == Some(row));
 
         let mut bottom = px(0.);
         let mut behind = Vec::new();
@@ -234,21 +136,24 @@ impl Editor {
             }
         }
         let above = match self.kind_of(row) {
-            // The title is above the first row, with its own space.
-            _ if row == 0 => px(0.),
+            // The title, or the top of a column, has its own space.
+            _ if is_first => px(0.),
             Some(TextKind::Heading(level) | TextKind::ToggleHeading { level, .. }) => match level {
                 Level::One => em * 1.4,
                 Level::Two => em * 1.1,
                 Level::Three => em * 0.8,
             },
-            Some(TextKind::Callout { .. }) => em * CALLOUT_GAP,
+            Some(TextKind::Callout { .. } | TextKind::Code { .. }) => em * CALLOUT_GAP,
             _ => px(0.),
         };
-        let top = if is_callout(row) {
-            gap + em * CALLOUT_PADDING
-        } else {
-            gap
-        };
+        let mut top = gap;
+        if is_callout(row) {
+            top += em * CALLOUT_PADDING;
+        }
+        if matches!(self.kind_of(row), Some(TextKind::Code { .. })) {
+            top += em * (CODE_PADDING + CODE_HEADER);
+            bottom += em * CODE_PADDING;
+        }
         let spacing = Spacing {
             above,
             top,
@@ -274,7 +179,23 @@ impl Editor {
             font_size: text_size * scale,
             line_height: window.pixel_snap(text_size * scale * 1.3),
         });
-        let sizes = Sizes { text, headings };
+        let code_size = text_size * 0.875;
+        let code = Metrics {
+            font: gpui::font(self.style.code_font.clone()),
+            font_size: code_size,
+            line_height: window.pixel_snap(code_size * 1.5),
+        };
+        let caption = Metrics {
+            font: text.font.clone(),
+            font_size: code_size,
+            line_height: window.pixel_snap(code_size * 1.4),
+        };
+        let sizes = Sizes {
+            text,
+            code,
+            caption,
+            headings,
+        };
         if self.sizes.as_ref() != Some(&sizes) {
             self.sizes = Some(sizes);
             // Every block may have a new height.
@@ -289,6 +210,9 @@ impl Editor {
     fn placeholder(&self, block: usize) -> Option<Source> {
         let kind = self.document.blocks()[block].text_kind()?;
         if self.document.len_of(block) > 0 {
+            return None;
+        }
+        if kind.is_part() && *kind != TextKind::Caption {
             return None;
         }
         let text: SharedString = if self.document.is_blank() {
@@ -310,20 +234,61 @@ impl Editor {
         Some(Source::placeholder(text, &self.style, metrics))
     }
 
-    fn render_row(&self, row: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let Some(shown) = self.rows.get(row) else {
+    /// Draws one item of the page's list.
+    fn render_item(
+        &mut self,
+        item: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(first) = self.items.get(item).copied() else {
             return div().into_any_element();
         };
+        for row in first..self.row_after(first) {
+            self.prepare_drawing(row, window, cx);
+            self.prepare_player(row, cx);
+        }
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(
+                self.render_row(first, window, cx)
+                    .when_some(self.style.column_width(), |column, width| {
+                        column.max_w(width)
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Draws a block with its marker and buttons, as wide as its frame. On the
+    /// page itself, that includes the margins.
+    pub(super) fn render_row(
+        &self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let shown = &self.rows[row];
         let block = &self.document.blocks()[shown.block];
-        let margin = self.margin(window);
+        let in_column = self.frame_of(row).is_some();
+        let margin = if in_column {
+            px(0.)
+        } else {
+            self.margin(window)
+        };
+        // Buttons beside the block are drawn in this space.
+        let gutter = if in_column { COLUMN_GAP } else { margin };
         let insets = self.insets(row);
         let (spacing, behind) = self.spacing(row, window);
         let left = margin + insets.left;
+        let is_code = matches!(self.kind_of(row), Some(TextKind::Code { .. }));
         let content = match &block.kind {
-            BlockKind::Text { .. } => self
-                .placeholder(shown.block)
-                .or_else(|| self.source(shown.block))
-                .map(|source| BlockText::new(cx.entity(), shown.block, source).into_any_element()),
+            BlockKind::Text { kind, .. } => match kind {
+                TextKind::Code { .. } => Some(self.render_code(row, window, cx)),
+                TextKind::Caption => Some(self.render_caption(row, window, cx)),
+                _ => self.render_text(shown.block, window, cx),
+            },
             BlockKind::Divider => Some(
                 div()
                     .h(self.em())
@@ -332,7 +297,20 @@ impl Editor {
                     .child(div().w_full().h(px(1.)).bg(self.style.border))
                     .into_any_element(),
             ),
-            BlockKind::Page { title, role, .. } => Some(self.render_page(title, *role)),
+            BlockKind::Page { page, title, role } => {
+                Some(self.render_page(*page, title, *role, cx))
+            }
+            BlockKind::Columns => Some(self.render_columns(row, window, cx)),
+            BlockKind::Table(table) => Some(self.render_table(row, table, window, cx)),
+            BlockKind::Synced { sync, role } => Some(self.render_synced(row, *sync, *role, cx)),
+            BlockKind::Contents => Some(self.render_contents(row, cx)),
+            BlockKind::Breadcrumb => Some(self.render_breadcrumb(row, cx)),
+            BlockKind::Media(media) => Some(self.render_media(row, media, window, cx)),
+            BlockKind::Bookmark(bookmark) => Some(self.render_bookmark(row, bookmark, window, cx)),
+            BlockKind::Embed(embed) => Some(self.render_embed(row, embed, window, cx)),
+            BlockKind::Equation(source) => Some(self.render_equation(row, source, window, cx)),
+            // Their table or columns draw these.
+            BlockKind::Column { .. } | BlockKind::Row => None,
             BlockKind::Unknown { .. } => Some(
                 div()
                     .text_size(self.style.text_size * 0.85)
@@ -346,27 +324,46 @@ impl Editor {
             .as_ref()
             .map_or(px(0.), |sizes| match &block.kind {
                 BlockKind::Text { kind, .. } => sizes.of(kind).line_height,
-                BlockKind::Page { .. } => sizes.text.line_height,
-                BlockKind::Divider | BlockKind::Unknown { .. } => self.em(),
+                BlockKind::Page { .. }
+                | BlockKind::Contents
+                | BlockKind::Breadcrumb
+                | BlockKind::Media(_)
+                | BlockKind::Table(_)
+                | BlockKind::Bookmark(_)
+                | BlockKind::Embed(_)
+                | BlockKind::Equation(_) => sizes.text.line_height,
+                BlockKind::Divider
+                | BlockKind::Columns
+                | BlockKind::Column { .. }
+                | BlockKind::Row
+                | BlockKind::Synced { .. }
+                | BlockKind::Unknown { .. } => self.em(),
             });
         let beside = |x: Pixels, width: Pixels| {
             div()
                 .absolute()
                 .left(x)
-                .top(spacing.above + spacing.top)
+                .top(spacing.above + if is_code { px(4.) } else { spacing.top })
                 .w(width)
                 .h(line_height)
                 .flex()
                 .items_center()
         };
         let editor = cx.entity();
-        let column = div()
+        let marker = self.render_marker(row, beside(left, insets.marker), cx);
+        let hovered = self
+            .hovered
+            .filter(|row| *row < self.rows.len())
+            .map(|row| self.unit_row(row));
+        let has_buttons = hovered == Some(row)
+            && self.can_edit()
+            && !self.is_dragging()
+            && !matches!(block.kind, BlockKind::Columns | BlockKind::Synced { .. })
+            && !matches!(self.kind_of(row), Some(TextKind::Caption));
+        div()
             .relative()
             .w_full()
             .min_w_0()
-            .when_some(self.style.column_width(), |column, width| {
-                column.max_w(width)
-            })
             .pt(spacing.above + spacing.top)
             .pb(spacing.bottom)
             .pl(left + insets.marker)
@@ -377,8 +374,8 @@ impl Editor {
                     .iter()
                     .filter_map(|behind| self.render_behind(behind, &spacing, margin)),
             )
-            .child(remember_place(editor, row))
-            .children(self.render_marker(row, beside(left, insets.marker), cx))
+            .child(remember_place(editor, row, gutter - margin))
+            .children(marker)
             .children(content)
             .when(self.is_chosen(row), |column| {
                 column.child(
@@ -391,21 +388,49 @@ impl Editor {
                         .bg(self.style.selection),
                 )
             })
-            .when(self.hovered == Some(row) && !self.is_dragging(), |column| {
-                let width = margin.min(px(44.));
+            .when(has_buttons, |column| {
+                let width = gutter.min(px(44.));
                 let buttons = beside(left - width - BACKGROUND_EDGE, width);
                 column.child(self.render_buttons(row, buttons, cx))
-            });
-        div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(column)
-            .into_any_element()
+            })
+    }
+
+    /// Whether the pointer is on a block that is not text.
+    fn is_over_card(&self) -> bool {
+        self.hovered
+            .filter(|row| *row < self.rows.len())
+            .is_some_and(|row| {
+                matches!(
+                    self.block_of(row).kind,
+                    BlockKind::Media(_)
+                        | BlockKind::Bookmark(_)
+                        | BlockKind::Embed(_)
+                        | BlockKind::Equation(_)
+                )
+            })
+    }
+
+    /// The text of a block, or what to type there while it is empty.
+    pub(super) fn render_text(
+        &self,
+        block: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let source = self
+            .placeholder(block)
+            .or_else(|| self.source(block, window))?;
+        Some(BlockText::new(cx.entity(), block, source).into_any_element())
     }
 
     /// Another page, as a line that opens it.
-    fn render_page(&self, title: &std::sync::Arc<str>, role: PageRole) -> AnyElement {
+    fn render_page(
+        &self,
+        page: PageId,
+        title: &std::sync::Arc<str>,
+        role: PageRole,
+        cx: &App,
+    ) -> AnyElement {
         let em = self.em();
         let arrow = (role == PageRole::Link).then(|| {
             div().absolute().right(-em * 0.15).bottom(-em * 0.1).child(
@@ -427,12 +452,7 @@ impl Editor {
                 div()
                     .relative()
                     .flex_none()
-                    .child(
-                        svg()
-                            .path("icons/file-text.svg")
-                            .size(em * 1.15)
-                            .text_color(self.style.muted),
-                    )
+                    .child(self.render_page_icon(page, em * 1.15, cx))
                     .children(arrow),
             )
             .child(
@@ -452,18 +472,31 @@ impl Editor {
         let insets = self.insets(behind.row);
         let left = margin + insets.left;
         let is_quote = block.text_kind() == Some(&TextKind::Quote);
-        let is_callout = matches!(block.text_kind(), Some(TextKind::Callout { .. }));
+        let is_code = matches!(block.text_kind(), Some(TextKind::Code { .. }));
+        let is_callout = is_code || matches!(block.text_kind(), Some(TextKind::Callout { .. }));
+        // A caption is below the box around its code.
+        if is_code && !behind.is_first {
+            return None;
+        }
+        let is_synced =
+            matches!(block.kind, BlockKind::Synced { .. }) && self.shows_sync(behind.row);
         let color = match block.tint {
             Some(Tint::Background(color)) => Some(self.style.background_tint(color)),
             Some(Tint::Text(_)) | None => is_callout.then_some(self.style.code_background),
         };
-        if color.is_none() && !is_quote {
+        if color.is_none() && !is_quote && !is_synced {
             return None;
         }
         let edge = if is_callout { px(0.) } else { BACKGROUND_EDGE };
         // A callout's own padding is inside its box.
         let right = if is_callout {
-            insets.right - self.em() * CALLOUT_PADDING
+            insets.right
+                - self.em()
+                    * if is_code {
+                        CODE_PADDING
+                    } else {
+                        CALLOUT_PADDING
+                    }
         } else {
             insets.right
         };
@@ -477,10 +510,17 @@ impl Editor {
             } else {
                 px(0.)
             })
-            .bottom(behind.bottom)
+            .bottom(if is_code { px(0.) } else { behind.bottom })
             .when_some(color, Div::bg)
+            .when(is_synced, |area| {
+                area.border_color(self.style.synced)
+                    .border_l_1()
+                    .border_r_1()
+                    .when(behind.is_first, Div::border_t_1)
+                    .when(behind.is_last, Div::border_b_1)
+            })
             .when(behind.is_first, |area| area.rounded_t(round))
-            .when(behind.is_last, |area| area.rounded_b(round))
+            .when(behind.is_last || is_code, |area| area.rounded_b(round))
             .when(is_quote, |area| {
                 area.child(
                     div()
@@ -510,7 +550,12 @@ impl Editor {
         let id = |name: &'static str| ElementId::NamedInteger(name.into(), row as u64);
         let place = place.text_size(em).text_color(color);
         let marker = match self.kind_of(row)? {
-            TextKind::Paragraph | TextKind::Heading(_) | TextKind::Quote => return None,
+            TextKind::Paragraph
+            | TextKind::Heading(_)
+            | TextKind::Quote
+            | TextKind::Code { .. }
+            | TextKind::Cell(_)
+            | TextKind::Caption => return None,
             TextKind::Bullet => {
                 let shape = div().size(em * 0.36);
                 let shape = match shown.list_level % 3 {
@@ -640,6 +685,7 @@ impl Editor {
             )
             .child(
                 button("handle", "icons/grip-vertical.svg")
+                    .debug_selector(|| "handle".into())
                     .cursor(CursorStyle::OpenHand)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -715,7 +761,7 @@ impl Editor {
     }
 
     /// Where a menu goes, in the window. `None` if that part is not drawn.
-    fn place_of_menu(&self, place: MenuPlace) -> Option<Bounds<Pixels>> {
+    pub(super) fn place_of_menu(&self, place: MenuPlace) -> Option<Bounds<Pixels>> {
         match place {
             MenuPlace::Text(position) => {
                 let painted = self.painted.get(&position.block)?;
@@ -736,10 +782,25 @@ impl Editor {
                     .next()?;
                 Some(self.bounds_of(&range))
             }
+            MenuPlace::Block(id) => {
+                let row = self.rows.iter().position(|row| row.id == id)?;
+                let bounds = *self.painted_rows.get(&row)?;
+                let shown = bounds.intersect(&self.viewport);
+                // The menu of a tall block opens near its top.
+                Some(Bounds::new(
+                    shown.origin + point(px(48.), px(0.)),
+                    size(px(1.), shown.size.height.min(px(40.))),
+                ))
+            }
             MenuPlace::Row(id) => {
                 let row = self.rows.iter().position(|row| row.id == id)?;
                 let bounds = self.painted_rows.get(&row)?;
-                let left = px(48.) + self.insets(row).left;
+                let gutter = if self.frame_of(row).is_some() {
+                    COLUMN_GAP
+                } else {
+                    px(48.)
+                };
+                let left = gutter + self.insets(row).left;
                 Some(Bounds::new(
                     bounds.origin + point(left, px(0.)),
                     size(px(1.), bounds.size.height.min(px(40.))),
@@ -749,8 +810,12 @@ impl Editor {
     }
 }
 
-/// Tells the editor where a row was drawn.
-fn remember_place(editor: Entity<Editor>, row: usize) -> impl IntoElement {
+/// Tells the editor where a row was drawn, with `gutter` on its left.
+pub(super) fn remember_place(
+    editor: Entity<Editor>,
+    row: usize,
+    gutter: Pixels,
+) -> impl IntoElement {
     let painted = editor.clone();
     canvas(
         move |bounds, _, cx| {
@@ -761,7 +826,10 @@ fn remember_place(editor: Entity<Editor>, row: usize) -> impl IntoElement {
         },
     )
     .absolute()
-    .inset_0()
+    .top_0()
+    .bottom_0()
+    .right_0()
+    .left(-gutter)
 }
 
 /// Something drawn over the page, beside the text it belongs to.
@@ -872,9 +940,11 @@ impl Element for Popup {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_sizes(window);
+        self.drawings.drop_unused(window);
+        self.update_web_pages(cx);
         let cursor = if self.guide_line().is_some() {
             CursorStyle::ClosedHand
-        } else if self.pointer_on_link {
+        } else if self.pointer_on_link || self.is_over_card() {
             CursorStyle::PointingHand
         } else {
             CursorStyle::IBeam
@@ -887,13 +957,18 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .cursor(cursor)
             .line_height(relative(self.style.line_height))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down));
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
+            .drag_over::<ExternalPaths>(|page, _, _, _| page.opacity(0.85))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.drop_files(paths, window, cx);
+            }));
         add_actions(page, cx)
             .child(self.input_area(cx))
             .child(
                 list(
                     self.list.clone(),
-                    cx.processor(|this, row, window, cx| this.render_row(row, window, cx)),
+                    cx.processor(|this, item, window, cx| this.render_item(item, window, cx)),
                 )
                 .size_full(),
             )
@@ -1008,6 +1083,10 @@ fn add_actions(page: Stateful<Div>, cx: &Context<Editor>) -> Stateful<Div> {
         TurnIntoToggle => TextKind::Toggle { open: true };
     );
     page.on_action(cx.listener(Editor::escape))
+        .on_action(cx.listener(|this, _: &AddEquation, _, cx| this.ask_equation(cx)))
+        .on_action(cx.listener(|this, _: &ShowPicture, window, cx| {
+            this.show_chosen_picture(window, cx);
+        }))
         .on_action(cx.listener(Editor::turn_into_page))
         .on_action(cx.listener(Editor::indent))
         .on_action(cx.listener(Editor::outdent))

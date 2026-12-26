@@ -2,7 +2,7 @@ use std::{cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 
 use gpui::{
     Context, Div, Entity, EventEmitter, Pixels, SharedString, Subscription, Task,
-    UniformListScrollHandle, Window, canvas, div, prelude::*, rems, uniform_list,
+    UniformListScrollHandle, Window, canvas, div, img, prelude::*, rems, uniform_list,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _, h_flex, scroll::ScrollableElement as _, v_flex,
@@ -13,6 +13,7 @@ use tars_core::{NoteSummary, PageId};
 
 use crate::{
     dates,
+    icons::{SmallPicture, page_icon, thumbnail},
     library::{Library, Source},
     settings::NotesView,
 };
@@ -135,8 +136,18 @@ impl Gallery {
         (columns as usize).max(1)
     }
 
-    fn card(&self, note: &NoteSummary, cx: &Context<Self>) -> Div {
+    fn card(&self, note: &NoteSummary, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let id = note.id;
+        let picture = note.thumbnail.as_ref();
+        let picture = picture.map(|file| thumbnail(file, &self.library, window, cx));
+        let picture = match picture {
+            Some(SmallPicture::Ready(image)) => Some(image),
+            Some(SmallPicture::Loading | SmallPicture::Failed) | None => None,
+        };
+        let icon = note.icon.as_ref().map(|icon| {
+            let color = cx.theme().muted_foreground;
+            page_icon(Some(icon), 1., color, self.library.read(cx), cx)
+        });
         let theme = cx.theme();
         let excerpt = self.excerpts.get(&id).map(|excerpt| excerpt.text.clone());
         let title = SharedString::from(note.display_title().to_owned());
@@ -165,7 +176,16 @@ impl Gallery {
                                 .pb_1()
                                 .child(title.clone()),
                         )
-                        .children(excerpt),
+                        .map(|card| match picture {
+                            Some(image) => card.child(
+                                img(image)
+                                    .w_full()
+                                    .h(rems(CARD_HEIGHT - 2.8))
+                                    .rounded(gpui::px(4.))
+                                    .object_fit(gpui::ObjectFit::Cover),
+                            ),
+                            None => card.children(excerpt),
+                        }),
                 )
                 .child(
                     h_flex()
@@ -176,6 +196,7 @@ impl Gallery {
                         .when(note.pinned, |row| {
                             row.child(Icon::new(IconName::Pin).xsmall())
                         })
+                        .children(icon)
                         .child(div().min_w_0().truncate().child(title)),
                 )
                 .child(
@@ -189,7 +210,12 @@ impl Gallery {
         )
     }
 
-    fn rows(&mut self, rows: Range<usize>, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+    fn rows(
+        &mut self,
+        rows: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
         let columns = self.columns(window);
         let start = (rows.start * columns).min(self.pages.len());
         let end = (rows.end * columns).min(self.pages.len());
@@ -198,9 +224,12 @@ impl Gallery {
         rows.map(|row| {
             let pages = self.pages.iter().skip(row * columns).take(columns);
             let library = self.library.read(cx);
-            let cards: Vec<_> = pages
-                .filter_map(|page| library.note(*page))
-                .map(|note| self.card(note, cx))
+            let notes: Vec<_> = pages
+                .filter_map(|page| library.note(*page).cloned())
+                .collect();
+            let cards: Vec<_> = notes
+                .iter()
+                .map(|note| self.card(note, window, cx))
                 .collect();
             // Empty places keep the last row's cards as wide as the others.
             let empty = columns.saturating_sub(cards.len());

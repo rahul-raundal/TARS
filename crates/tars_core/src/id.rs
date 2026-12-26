@@ -78,6 +78,11 @@ define_id!(
     BlockId,
     "block"
 );
+define_id!(
+    /// Permanent ID of blocks that are shown in more than one place.
+    SyncId,
+    "sync"
+);
 
 #[cfg(test)]
 mod tests {

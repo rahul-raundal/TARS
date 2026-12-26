@@ -2,7 +2,10 @@ use std::{ops::Range, sync::Arc};
 
 use jiff::civil::Date;
 
-use crate::{Block, BlockKind, Mark, PageId, RichText, Style, TextKind, relabel};
+use crate::{
+    Block, BlockKind, Mark, PageId, RichText, Style, TextKind, relabel,
+    structure::{is_special, tidy},
+};
 
 /// A place between two characters. Offsets are UTF-8 bytes inside the block.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -110,6 +113,13 @@ pub(crate) struct Progress {
     blocks_changed: bool,
 }
 
+impl Progress {
+    /// What was done so far, as one change.
+    pub(crate) const fn change(&self) -> Option<Change> {
+        self.change
+    }
+}
+
 /// One undo step.
 #[derive(Debug, Clone)]
 struct Step {
@@ -189,6 +199,12 @@ impl Document {
             }
         }
         changed
+    }
+
+    pub(crate) fn forget_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.end_step();
     }
 
     pub const fn has_history(&self) -> bool {
@@ -321,11 +337,26 @@ impl Document {
         }
         let mut progress = Progress::default();
         let at = self.remove(&mut progress, &range);
-        let after = if let Some(first) = lines.first() {
+        let after = if lines.is_empty() {
+            let after = Position::new(at.block, at.offset + last.len());
+            self.insert_text(&mut progress, at, last);
+            after
+        } else if self.keeps_lines(at.block) {
+            let mut text = RichText::default();
+            for line in lines {
+                text.append(&line);
+                text.append(&"\n".into());
+            }
+            text.append(&last);
+            let after = Position::new(at.block, at.offset + text.len());
+            self.insert_text(&mut progress, at, text);
+            after
+        } else {
+            let first = lines.remove(0);
             let tail = self.cut_tail(&mut progress, at);
-            self.insert_text(&mut progress, at, first.clone());
+            self.insert_text(&mut progress, at, first);
             let (index, depth) = self.place_after(at.block);
-            let mut insert: Vec<_> = lines.into_iter().skip(1).map(Block::paragraph).collect();
+            let mut insert: Vec<_> = lines.into_iter().map(Block::paragraph).collect();
             let after = Position::new(index + insert.len(), last.len());
             let mut text = last;
             text.append(&tail);
@@ -335,12 +366,69 @@ impl Document {
             }
             self.insert_blocks(&mut progress, index, insert);
             after
-        } else {
-            let after = Position::new(at.block, at.offset + last.len());
-            self.insert_text(&mut progress, at, last);
-            after
         };
         self.finish(progress, selection, Selection::cursor(after), kind)
+    }
+
+    /// Whether Enter adds a line to a block instead of a new block.
+    pub fn keeps_lines(&self, block: usize) -> bool {
+        self.blocks
+            .get(block)
+            .and_then(Block::text_kind)
+            .is_some_and(TextKind::keeps_lines)
+    }
+
+    /// The nearest block whose text stays apart from the text around it, such
+    /// as a cell or a column. It can be the block itself.
+    pub fn frame(&self, block: usize) -> Option<usize> {
+        std::iter::once(block)
+            .chain(self.ancestors(block))
+            .find(|around| self.blocks[*around].is_frame())
+    }
+
+    fn remove_text(&mut self, progress: &mut Progress, block: usize, range: Range<usize>) {
+        if !range.is_empty() {
+            self.apply(
+                progress,
+                Operation::Text {
+                    block,
+                    range,
+                    with: RichText::default(),
+                },
+            );
+        }
+    }
+
+    /// Removes a range that starts and ends in different cells or columns. The
+    /// text at the ends is not joined, and tables keep their cells.
+    fn remove_apart(&mut self, progress: &mut Progress, range: &Range<Position>) {
+        let Range { start, end } = range.clone();
+        let mut gone: Vec<Range<usize>> = Vec::new();
+        let mut index = start.block + 1;
+        while index < end.block {
+            let whole = self.subtree(index);
+            if whole.end <= end.block && !self.blocks[index].is_part() {
+                index = whole.end;
+                gone.push(whole);
+            } else {
+                // A part stays, but its text goes.
+                gone.push(index..index);
+                index += 1;
+            }
+        }
+        self.remove_text(progress, end.block, 0..end.offset);
+        for blocks in gone.into_iter().rev() {
+            if blocks.is_empty() {
+                self.remove_text(progress, blocks.start, 0..self.len_of(blocks.start));
+            } else {
+                self.remove_blocks(progress, blocks);
+            }
+        }
+        self.remove_text(
+            progress,
+            start.block,
+            start.offset..self.len_of(start.block),
+        );
     }
 
     /// Removes a range and joins what is left. Returns where it was.
@@ -358,6 +446,10 @@ impl Document {
                     with: RichText::default(),
                 },
             );
+            return start;
+        }
+        if self.frame(start.block) != self.frame(end.block) {
+            self.remove_apart(progress, range);
             return start;
         }
         if start.offset == 0 && end.offset == 0 {
@@ -544,10 +636,18 @@ impl Document {
         after: Selection,
         kind: EditKind,
     ) -> Option<Edit> {
+        // Repairs and copies can move the block that the cursor is in.
+        let ids = self.selection_ids(after);
         if progress.blocks_changed {
             self.repair(&mut progress);
         }
+        self.repeat_in_copies(&mut progress);
         let change = progress.change?;
+        let after = if progress.blocks_changed {
+            self.selection_from_ids(ids, after)
+        } else {
+            after
+        };
         self.show_selection(after);
         let after = Selection {
             anchor: self.nearest_text(after.anchor),
@@ -584,22 +684,59 @@ impl Document {
 
     /// Puts the page in order after blocks were added, removed or changed.
     fn repair(&mut self, progress: &mut Progress) {
+        self.add_text(progress);
+        self.repair_structure(progress);
+        self.add_text(progress);
+    }
+
+    /// Adds a paragraph if there is nowhere to type.
+    fn add_text(&mut self, progress: &mut Progress) {
         if self.blocks.iter().all(|block| block.text().is_none()) {
             let end = self.blocks.len();
             self.insert_blocks(progress, end, vec![Block::paragraph("")]);
         }
+    }
+
+    fn repair_structure(&mut self, progress: &mut Progress) {
         let changed = progress.change.map_or(0..self.blocks.len(), |change| {
             change.start..change.start + change.inserted
         });
         // Blocks at depth 0 don't depend on anything above them.
         let is_top = |index: &usize| self.blocks[*index].depth == 0;
-        let start = (0..=changed.start.min(self.blocks.len() - 1))
+        // The block above can have lost what was inside it.
+        let start = (0..=changed.start.saturating_sub(1).min(self.blocks.len() - 1))
             .rev()
             .find(is_top)
             .unwrap_or(0);
         let end = (changed.end..self.blocks.len())
             .find(is_top)
             .unwrap_or(self.blocks.len());
+
+        if self.blocks[start..end].iter().any(is_special) {
+            let old = &self.blocks[start..end];
+            let mut tidied = tidy(old);
+            let front = old.iter().zip(&tidied).take_while(|(a, b)| a == b).count();
+            let back = old[front..]
+                .iter()
+                .rev()
+                .zip(tidied[front..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let remove = old.len() - front - back;
+            tidied.truncate(tidied.len() - back);
+            let insert = tidied.split_off(front);
+            if remove + insert.len() > 0 {
+                self.apply(
+                    progress,
+                    Operation::Blocks {
+                        start: start + front,
+                        remove,
+                        insert,
+                    },
+                );
+            }
+            return;
+        }
 
         // Each block that the next one could be inside: its old depth, its new
         // depth, and whether it accepts children.
@@ -700,7 +837,8 @@ fn all_have_mark(texts: &[RichText], mark: Mark) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        BlockId, Color, Fragment, Level, Mention, NewBlock, PageRole, Shortcut, Tint, plain_text,
+        BlockId, Cells, Color, Fragment, Level, Line, Media, MediaKind, Mention, NewBlock,
+        PageRole, Place, Shortcut, SyncId, Tint, plain_text,
     };
 
     fn document(lines: &[&str]) -> Document {
@@ -934,6 +1072,7 @@ mod tests {
                 TextKind::Toggle { open },
                 TextKind::Quote,
                 TextKind::callout(),
+                TextKind::code(),
             ];
             kinds[self.below(kinds.len())].clone()
         }
@@ -958,7 +1097,7 @@ mod tests {
             let flag = self.below(2) == 0;
             let tint = flag.then_some(Tint::Background(Color::Blue));
             let range = selection.range();
-            match self.below(19) {
+            match self.below(26) {
                 0 => document.split(selection),
                 1 => document.delete_at_start(block),
                 2 => document.delete_at_end(block),
@@ -970,7 +1109,7 @@ mod tests {
                 8 => document.delete_blocks(&blocks, selection),
                 9 if count < 40 => document.duplicate(&blocks, selection).map(|done| done.0),
                 10 => {
-                    let depths = document.depths_at(gap, &document.whole_blocks(&blocks));
+                    let depths = document.depths_at(gap, None, &document.whole_blocks(&blocks));
                     document.move_blocks(&blocks, gap, *depths.end(), selection)
                 }
                 11 => document.move_by_one(&blocks, flag, selection),
@@ -996,6 +1135,46 @@ mod tests {
                     let kind = document.blocks()[block].text_kind()?.clone();
                     let found = Shortcut::find(&text, text.len(), &kind)?;
                     document.apply_shortcut(block, found)
+                }
+                17 => document.move_beside(&blocks, gap.min(count - 1), flag, selection),
+                18 if count < 60 => {
+                    let new = if flag {
+                        NewBlock::columns(2)
+                    } else {
+                        NewBlock::table()
+                    };
+                    document.insert_new(&range, new, selection)
+                }
+                19 | 20 => {
+                    let table = document
+                        .blocks()
+                        .iter()
+                        .position(|block| matches!(block.kind, BlockKind::Table(_)))?;
+                    let size = document.table_at(table)?;
+                    let line = if flag { Line::Row } else { Line::Column };
+                    let lines = if flag { size.rows } else { size.columns };
+                    let (from, to) = (self.below(lines), self.below(lines));
+                    let mut place = || Place {
+                        row: self.below(size.rows),
+                        column: self.below(size.columns),
+                    };
+                    let cells = Cells::between(place(), place());
+                    match self.below(7) {
+                        0 if count < 60 => document.insert_line(table, line, from, selection),
+                        1 => document.remove_line(table, line, from, selection),
+                        2 => document.move_line(table, line, from, to, selection),
+                        3 if count < 60 => document.duplicate_line(table, line, from, selection),
+                        4 => document.clear_cells(table, &cells, selection),
+                        5 => document.unmerge_cell(block, selection),
+                        _ => document.merge_cells(table, cells, selection),
+                    }
+                }
+                21 => document.make_synced(&blocks, SyncId::new(), selection),
+                22 => document.unsync(block, selection),
+                23 => {
+                    let media = Media::empty(MediaKind::Image);
+                    let new = NewBlock::of(BlockKind::Media(Box::new(media)));
+                    document.insert_new(&range, new, selection)
                 }
                 16 => document.turn_into_pages(&blocks, selection, |_, _| Some(PageId::new())),
                 _ => {
@@ -1026,8 +1205,21 @@ mod tests {
             assert_eq!(parent.is_some(), block.depth > 0, "seed {seed}");
             if let Some(parent) = parent {
                 assert_eq!(blocks[parent].depth + 1, block.depth, "seed {seed}");
-                assert!(blocks[parent].accepts_children(), "seed {seed}");
+                assert!(
+                    blocks[parent].accepts_children() || block.is_part(),
+                    "seed {seed}: {:?} in {:?}",
+                    block.kind,
+                    blocks[parent].kind
+                );
             }
+        }
+        assert_eq!(crate::structure::tidy(blocks), blocks, "seed {seed}");
+        let places: Vec<_> = document.synced().collect();
+        for (at, sync, _) in places {
+            let inside = &blocks[at + 1..document.subtree(at).end];
+            let first = document.synced_content(sync).unwrap();
+            assert_eq!(plain_text(inside), plain_text(&first), "seed {seed}");
+            assert_eq!(inside.len(), first.len(), "seed {seed}");
         }
         let mut ids = ids(document);
         ids.sort_unstable();

@@ -5,7 +5,7 @@ use std::{borrow::Cow, fmt, str::FromStr, sync::Arc};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{BlockId, PageId, ParseIdError};
+use crate::{BlockId, FileHash, PageId, ParseIdError};
 
 /// Each mention is this one character in the text, and its style says what it
 /// is. Renaming a page then changes no text offsets, so undo keeps working.
@@ -163,6 +163,17 @@ pub enum Mention {
         label: Arc<str>,
     },
     Tag(Tag),
+    /// A formula written in LaTeX.
+    Equation {
+        source: Arc<str>,
+    },
+    /// A web page shown by its name.
+    Web {
+        url: Arc<str>,
+        title: Arc<str>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<FileHash>,
+    },
 }
 
 impl Mention {
@@ -172,6 +183,8 @@ impl Mention {
             Self::Page { title, .. } | Self::NoPage { title } => Cow::Borrowed(title),
             Self::Date { label, .. } => Cow::Owned(format!("@{label}")),
             Self::Tag(tag) => Cow::Owned(tag.to_string()),
+            Self::Equation { source } => Cow::Borrowed(source),
+            Self::Web { title, .. } => Cow::Borrowed(title),
         }
     }
 }

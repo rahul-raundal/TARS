@@ -35,6 +35,7 @@ pub struct GraphStyle {
     pub page: Hsla,
     pub tag: Hsla,
     pub missing: Hsla,
+    pub file: Hsla,
     pub text: Hsla,
     /// In the order of [`Color::ALL`].
     pub tints: [Hsla; 9],
@@ -216,6 +217,7 @@ impl GraphView {
             (NodeKey::Page(_), None) => style.page,
             (NodeKey::Tag(_), None) => style.tag,
             (NodeKey::Missing(_), None) => style.missing,
+            (NodeKey::File(_), None) => style.file,
         }
     }
 

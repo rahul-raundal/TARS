@@ -3,6 +3,8 @@ use gpui::{App, KeyBinding, actions};
 pub(crate) const EDITOR: &str = "Editor";
 /// Added while a menu is open.
 pub(crate) const MENU: &str = "EditorMenu";
+/// Added while a picture is selected.
+pub(crate) const PICTURE: &str = "EditorPicture";
 /// Added while that menu is a grid.
 pub(crate) const GRID: &str = "EditorGrid";
 
@@ -52,6 +54,8 @@ actions!(
         ToggleStrikethrough,
         ToggleCode,
         EditLink,
+        AddEquation,
+        ShowPicture,
         Escape,
         Indent,
         Outdent,
@@ -133,6 +137,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-s", ToggleStrikethrough, editor),
         KeyBinding::new("ctrl-e", ToggleCode, editor),
         KeyBinding::new("ctrl-k", EditLink, editor),
+        KeyBinding::new("ctrl-shift-e", AddEquation, editor),
+        KeyBinding::new("space", ShowPicture, Some(PICTURE)),
         KeyBinding::new("escape", Escape, editor),
         KeyBinding::new("tab", Indent, editor),
         KeyBinding::new("shift-tab", Outdent, editor),

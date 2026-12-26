@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    ListAlignment, ListState, Pixels, SharedString, Subscription, Window, canvas, div, list,
+    ListAlignment, ListState, Pixels, SharedString, Subscription, Window, canvas, div, img, list,
     prelude::*, px, rems,
 };
 use gpui_component::{
@@ -20,6 +20,7 @@ use crate::{
     actions::{self, DeleteNote, NextNote, PreviousNote},
     dates,
     drag::{DragLabel, DraggedNote},
+    icons::{SmallPicture, page_icon, thumbnail},
     library::{Library, Source},
     note_pane::copy_page_link,
     note_window, theme,
@@ -384,7 +385,12 @@ impl NotesList {
         .item(item("Delete Note", IconName::Trash, Self::delete).danger())
     }
 
-    fn render_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match self.rows.get(index) {
             Some(Row::Header(label)) => div()
                 .px_4()
@@ -396,14 +402,19 @@ impl NotesList {
                 .child(label.clone())
                 .into_any_element(),
             Some(Row::Note(id)) => match self.library.read(cx).note(*id).cloned() {
-                Some(note) => self.render_note(&note, cx),
+                Some(note) => self.render_note(&note, window, cx),
                 None => div().into_any_element(),
             },
             None => div().into_any_element(),
         }
     }
 
-    fn render_note(&self, note: &NoteSummary, cx: &mut Context<Self>) -> AnyElement {
+    fn render_note(
+        &self,
+        note: &NoteSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = note.id;
         let pinned = note.pinned;
         let deleted = note.deleted_at.is_some();
@@ -426,6 +437,12 @@ impl NotesList {
         } else {
             SharedString::from(note.preview.clone())
         };
+        let small = note.thumbnail.as_ref();
+        let small = small.map(|file| thumbnail(file, &self.library, window, cx));
+        let icon = note.icon.as_ref().map(|icon| {
+            let color = cx.theme().muted_foreground;
+            page_icon(Some(icon), 1., color, self.library.read(cx), cx)
+        });
         let note = note.clone();
         let locked = note.locked;
         let theme = cx.theme();
@@ -439,11 +456,11 @@ impl NotesList {
         div()
             .px_2()
             .child(
-                v_flex()
+                h_flex()
                     .id(SharedString::from(id.to_string()))
                     .px_3()
                     .py_2()
-                    .gap_0p5()
+                    .gap_2()
                     .rounded(theme.radius)
                     .map(|row| {
                         if selected {
@@ -453,32 +470,57 @@ impl NotesList {
                         }
                     })
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(div().flex_1().min_w_0().truncate().child(title))
-                            .when(locked, |row| {
-                                row.child(Icon::new(IconName::Lock).xsmall().text_color(muted))
-                            })
-                            .when(pinned && !deleted, |row| {
-                                row.child(Icon::new(IconName::Pin).xsmall().text_color(muted))
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text_xs()
-                            .child(div().flex_none().child(date))
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(muted)
-                                    .child(preview),
+                                h_flex()
+                                    .gap_1()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .children(icon)
+                                    .child(div().flex_1().min_w_0().truncate().child(title))
+                                    .when(locked, |row| {
+                                        row.child(
+                                            Icon::new(IconName::Lock).xsmall().text_color(muted),
+                                        )
+                                    })
+                                    .when(pinned && !deleted, |row| {
+                                        row.child(
+                                            Icon::new(IconName::Pin).xsmall().text_color(muted),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .text_xs()
+                                    .child(div().flex_none().child(date))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(muted)
+                                            .child(preview),
+                                    ),
                             ),
                     )
+                    .children(small.and_then(|small| {
+                        let place = div()
+                            .flex_none()
+                            .size(rems(2.25))
+                            .rounded(px(4.))
+                            .overflow_hidden();
+                        match small {
+                            SmallPicture::Ready(image) => {
+                                Some(place.child(img(image).size_full().rounded(px(4.))))
+                            }
+                            SmallPicture::Loading => Some(place),
+                            SmallPicture::Failed => None,
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.focus.focus(window, cx);
                         this.select(Some(id), cx);
@@ -636,7 +678,9 @@ impl Render for NotesList {
                             .child(
                                 list(
                                     self.state.clone(),
-                                    cx.processor(|this, index, _, cx| this.render_row(index, cx)),
+                                    cx.processor(|this, index, window, cx| {
+                                        this.render_row(index, window, cx)
+                                    }),
                                 )
                                 .size_full(),
                             )

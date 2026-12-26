@@ -1,12 +1,15 @@
 use std::{
-    path::PathBuf,
-    sync::mpsc::{self, Sender},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        mpsc::{self, Sender},
+    },
     thread,
 };
 
 use futures_channel::oneshot;
 
-use crate::{Database, Result, StoreError};
+use crate::{Database, Files, Result, StoreError};
 
 type Job = Box<dyn FnOnce(&mut Database) + Send>;
 
@@ -17,12 +20,14 @@ type Job = Box<dyn FnOnce(&mut Database) + Send>;
 #[derive(Clone)]
 pub struct Store {
     jobs: Sender<Job>,
+    folder: Arc<Path>,
 }
 
 impl Store {
     /// Opens the database in `folder` and waits until it is ready.
     pub fn open(folder: PathBuf) -> Result<Self> {
         let (jobs, queue) = mpsc::channel::<Job>();
+        let data_folder = Arc::from(folder.as_path());
         let (ready, opened) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("tars-store".into())
@@ -49,7 +54,20 @@ impl Store {
             })
             .map_err(StoreError::Thread)?;
         opened.recv().map_err(|_| StoreError::Stopped)??;
-        Ok(Self { jobs })
+        Ok(Self {
+            jobs,
+            folder: data_folder,
+        })
+    }
+
+    /// The folder with the database and everything that belongs to it.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// The pictures and other files of the notes.
+    pub fn files(&self) -> Files {
+        Files::new(&self.folder)
     }
 
     /// Queues `job`. It runs even if the returned future is dropped.

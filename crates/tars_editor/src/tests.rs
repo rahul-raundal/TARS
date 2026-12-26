@@ -12,7 +12,7 @@ use tars_core::{
 };
 
 use crate::{
-    Editor, EditorEvent, EditorStyle,
+    CodeColors, Editor, EditorEvent, EditorStyle,
     layout::{BlockLayout, Spot},
 };
 
@@ -49,6 +49,20 @@ fn style() -> EditorStyle {
         code_font: "Consolas".into(),
         text_tints: [color; 9],
         background_tints: [color; 9],
+        code_colors: CodeColors {
+            comment: color,
+            text: color,
+            number: color,
+            keyword: color,
+            function: color,
+            kind: color,
+            name: color,
+            added: color,
+            removed: color,
+        },
+        danger: color,
+        synced: color,
+        is_dark: false,
     }
 }
 

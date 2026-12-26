@@ -28,6 +28,8 @@ pub(crate) struct Settings {
     /// Size of the whole window, in percent.
     pub zoom: u16,
     pub notes_view: NotesView,
+    /// The headings of a note at its right edge.
+    pub show_outline: bool,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub list_width: f32,
@@ -52,6 +54,7 @@ impl Default for Settings {
             text_size: 15,
             zoom: DEFAULT_ZOOM,
             notes_view: NotesView::default(),
+            show_outline: true,
             sidebar_open: true,
             sidebar_width: 220.,
             list_width: 280.,

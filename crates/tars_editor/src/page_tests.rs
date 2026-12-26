@@ -2,15 +2,15 @@
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use gpui::{App, ClipboardItem, Modifiers, MouseButton, TestAppContext, point, px};
+use gpui::{App, ClipboardItem, Modifiers, MouseButton, Task, TestAppContext, point, px};
 use jiff::civil::{Date, date};
 use tars_core::{
-    Block, BlockId, BlockKind, Mention, PageId, PageLink, PageRole, Position, RichText, Selection,
-    Style, Tag, TextKind, plain_text,
+    Block, BlockId, BlockKind, Bookmark, Mention, PageId, PageLink, PageRole, Position, RichText,
+    Selection, StoredFile, Style, SyncId, Tag, TextKind, plain_text,
 };
 
 use crate::{
-    EditorEvent, FoundPage, PageHost,
+    EditorEvent, Failure, FoundPage, NewFile, PageHost,
     tests::{Harness, at},
 };
 
@@ -18,9 +18,13 @@ use crate::{
 type Made = (PageId, String, String);
 
 #[derive(Default)]
-struct Pages {
+pub(crate) struct Pages {
     known: RefCell<Vec<(PageId, Arc<str>)>>,
     made: RefCell<Vec<Made>>,
+    /// Files that were opened, by name.
+    pub(crate) opened: RefCell<Vec<Arc<str>>>,
+    /// How many other pages show every synced block.
+    pub(crate) synced: std::cell::Cell<usize>,
 }
 
 impl PageHost for Pages {
@@ -86,14 +90,47 @@ impl PageHost for Pages {
             block: Some(block),
         })
     }
+
+    fn synced_elsewhere(&self, _: SyncId, _: &App) -> usize {
+        self.synced.get()
+    }
+
+    fn add_file(&self, file: NewFile, _: &mut App) -> Task<Result<StoredFile, Failure>> {
+        let name: Arc<str> = match file {
+            NewFile::Path(path) => path.file_name().unwrap().to_string_lossy().into(),
+            NewFile::Bytes { name, .. } => name.as_ref().into(),
+            NewFile::Web(url) => url.rsplit('/').next().unwrap().into(),
+        };
+        Task::ready(if name.starts_with("bad") {
+            Err("No such file".into())
+        } else {
+            Ok(StoredFile {
+                hash: "ab".repeat(32).parse().unwrap(),
+                name,
+                size: 2048,
+            })
+        })
+    }
+
+    fn open_file(&self, file: &StoredFile, _: &mut App) {
+        self.opened.borrow_mut().push(file.name.clone());
+    }
+
+    fn read_web_page(&self, url: &str, _: &mut App) -> Task<Result<Bookmark, Failure>> {
+        Task::ready(Ok(Bookmark {
+            url: url.into(),
+            title: Some("A site".into()),
+            ..Bookmark::default()
+        }))
+    }
 }
 
-fn open(lines: &[&str], cx: &mut TestAppContext) -> (Harness, Rc<Pages>) {
+pub(crate) fn open(lines: &[&str], cx: &mut TestAppContext) -> (Harness, Rc<Pages>) {
     let blocks = lines.iter().map(|line| Block::paragraph(*line)).collect();
     open_blocks(blocks, cx)
 }
 
-fn open_blocks(blocks: Vec<Block>, cx: &mut TestAppContext) -> (Harness, Rc<Pages>) {
+pub(crate) fn open_blocks(blocks: Vec<Block>, cx: &mut TestAppContext) -> (Harness, Rc<Pages>) {
     let mut page = Harness::with_blocks(blocks, cx);
     let pages = Rc::new(Pages::default());
     for title in ["Plan", "Shopping"] {
@@ -107,11 +144,11 @@ fn open_blocks(blocks: Vec<Block>, cx: &mut TestAppContext) -> (Harness, Rc<Page
 }
 
 impl Harness {
-    fn select(&mut self, selection: Selection) {
+    pub(crate) fn select(&mut self, selection: Selection) {
         self.input(|editor, window, cx| editor.choose_text(selection, window, cx));
     }
 
-    fn mentions(&self, block: usize) -> Vec<Mention> {
+    pub(crate) fn mentions(&self, block: usize) -> Vec<Mention> {
         self.block(block).mentions().cloned().collect()
     }
 

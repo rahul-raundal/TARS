@@ -5,11 +5,15 @@
 
 mod database;
 mod error;
+mod files;
 mod migrations;
 mod search;
 mod store;
+mod synced;
 
 pub use database::{Database, LibraryData};
 pub use error::{Result, StoreError};
+pub use files::Files;
 pub use search::{SearchHit, SearchOrder, SearchQuery};
 pub use store::Store;
+pub use synced::{ChangedPage, Copies, Saved};

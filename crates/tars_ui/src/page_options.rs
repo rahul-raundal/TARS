@@ -56,6 +56,17 @@ pub(crate) fn page_menu(
         .item(option("Full width", look.full_width, |look| {
             look.full_width = !look.full_width;
         }))
+        .item({
+            let library = library.clone();
+            let shown = library.read(cx).settings().show_outline;
+            PopupMenuItem::new("Page outline")
+                .checked(shown)
+                .on_click(move |_, _, cx| {
+                    library.update(cx, |library, cx| {
+                        library.update_settings(cx, |settings| settings.show_outline = !shown);
+                    });
+                })
+        })
         .item(action("Lock page", locked, |library, page, cx| {
             library.update(cx, |library, cx| library.toggle_lock(page, cx));
         }))

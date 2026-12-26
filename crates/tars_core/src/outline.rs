@@ -65,14 +65,41 @@ impl Document {
         (next < self.blocks().len() && self.depth(next) == self.depth(block)).then_some(next)
     }
 
-    /// The given blocks with everything inside them, without repeats.
+    /// The block that `block` is a part of, such as the table around a cell.
+    /// Most blocks are only part of themselves.
+    pub fn unit(&self, block: usize) -> usize {
+        std::iter::once(block)
+            .chain(self.ancestors(block))
+            .find(|around| !self.blocks()[*around].is_part())
+            .unwrap_or(block)
+    }
+
+    /// The nearest block around this one that can move by itself.
+    pub(crate) fn unit_around(&self, block: usize) -> Option<usize> {
+        self.parent(block).map(|parent| self.unit(parent))
+    }
+
+    /// Whether a block may leave the one it is in.
+    pub(crate) fn can_outdent(&self, block: usize) -> bool {
+        self.parent(block).is_some_and(|parent| {
+            let parent = &self.blocks()[parent];
+            !parent.is_frame() && parent.accepts_children()
+        })
+    }
+
+    /// The given blocks with everything inside them, without repeats. A part of
+    /// a block, such as a cell, counts as the whole block.
     pub fn whole_blocks(&self, blocks: &[usize]) -> Vec<Range<usize>> {
-        let mut blocks = blocks.to_vec();
+        let mut blocks: Vec<_> = blocks
+            .iter()
+            .filter(|block| **block < self.blocks().len())
+            .map(|block| self.unit(*block))
+            .collect();
         blocks.sort_unstable();
         let mut whole: Vec<Range<usize>> = Vec::new();
         for block in blocks {
             let covered = whole.last().is_some_and(|last| block < last.end);
-            if !covered && block < self.blocks().len() {
+            if !covered {
                 whole.push(self.subtree(block));
             }
         }
@@ -204,18 +231,31 @@ impl Document {
     // Dropping
 
     /// How deep blocks may be when they are moved to just before `gap`, so that
-    /// no other block changes its parent.
-    pub fn depths_at(&self, gap: usize, moving: &[Range<usize>]) -> RangeInclusive<usize> {
+    /// no other block changes its parent. They stay inside `frame`, the column
+    /// or synced block that they are dropped in.
+    pub fn depths_at(
+        &self,
+        gap: usize,
+        frame: Option<usize>,
+        moving: &[Range<usize>],
+    ) -> RangeInclusive<usize> {
         let moves = |block: &usize| moving.iter().any(|range| range.contains(block));
+        let least = frame.map_or(0, |frame| self.depth(frame) + 1);
         let above = (0..gap)
             .rev()
             .find(|block| !moves(block))
-            .map(|block| self.shown_block(block));
-        let deepest = above.map_or(0, |above| {
+            .map(|block| self.shown_block(block))
+            // The end of a column is also right after its columns.
+            .and_then(|above| {
+                std::iter::once(above)
+                    .chain(self.ancestors(above))
+                    .find(|above| Some(*above) == frame || self.frame(*above) == frame)
+            });
+        let deepest = above.map_or(least, |above| {
             self.depth(above) + usize::from(self.blocks()[above].accepts_children())
         });
         let below = (gap..self.blocks().len()).find(|block| !moves(block));
-        let shallowest = below.map_or(0, |below| self.depth(below));
+        let shallowest = below.map_or(0, |below| self.depth(below)).max(least);
         shallowest.min(deepest)..=deepest
     }
 }

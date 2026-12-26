@@ -9,18 +9,27 @@ mod actions;
 mod clipboard;
 mod editor;
 mod element;
+mod emoji;
 mod host;
+mod icon;
 mod input;
 mod layout;
 mod movement;
 #[cfg(test)]
 mod page_tests;
+#[cfg(test)]
+mod rich_tests;
 mod style;
 #[cfg(test)]
 mod tests;
 
 pub use actions::init;
 pub use clipboard::set_html_reader;
-pub use editor::{Editor, EditorEvent, LinkRequest};
-pub use host::{FoundPage, PageHost};
-pub use style::EditorStyle;
+pub use editor::{
+    Ask, DrawnPicture, Editor, EditorEvent, Heading, LinkRequest, Question, equation_preview,
+    size_label, to_image,
+};
+pub use emoji::search_emojis;
+pub use host::{Failure, FoundPage, NewFile, PageHost, Show, WebPage};
+pub use icon::{SYMBOLS, render_page_icon};
+pub use style::{CodeColors, EditorStyle};

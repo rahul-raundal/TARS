@@ -20,6 +20,7 @@ use tars_core::{Folder, FolderId, Matching, PageId, Tag, TagFilter};
 use crate::{
     actions::{self, CancelRename},
     drag::{DragLabel, DraggedFolder, DraggedNote},
+    icons::page_icon,
     library::{Counts, Library, LibraryEvent, Source},
     settings::{NewNoteStyle, TEXT_SIZES, ThemeChoice},
     smart_folder_form::SmartFolderForm,
@@ -71,6 +72,8 @@ impl Sidebar {
                 LibraryEvent::TagReplaced { to: None, .. }
                 | LibraryEvent::MissingPageMade { .. }
                 | LibraryEvent::SaveFailed
+                | LibraryEvent::SyncedChanged { .. }
+                | LibraryEvent::Notice(_)
                 | LibraryEvent::ContentChanged { .. } => {}
             }),
         ];
@@ -683,19 +686,28 @@ impl Sidebar {
     }
 
     fn favorites(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let pages: Vec<(PageId, SharedString)> = self
-            .library
-            .read(cx)
+        let library = self.library.read(cx);
+        let pages: Vec<(PageId, SharedString, AnyElement)> = library
             .favorites()
             .into_iter()
-            .map(|note| (note.id, note.display_title().to_owned().into()))
+            .map(|note| {
+                let accent = theme::accent(cx);
+                let icon = match note.icon.as_ref() {
+                    Some(icon) => page_icon(Some(icon), 1., accent, library, cx),
+                    None => Icon::new(IconName::Star)
+                        .small()
+                        .text_color(accent)
+                        .into_any_element(),
+                };
+                (note.id, note.display_title().to_owned().into(), icon)
+            })
             .collect();
         if pages.is_empty() {
             return Vec::new();
         }
         let theme = cx.theme();
         let (hover, radius) = (theme.sidebar_accent.opacity(0.6), theme.radius);
-        let rows = pages.into_iter().map(|(page, title)| {
+        let rows = pages.into_iter().map(|(page, title, icon)| {
             let library = self.library.clone();
             h_flex()
                 .id(SharedString::from(format!("favorite-{page}")))
@@ -706,11 +718,7 @@ impl Sidebar {
                 .text_sm()
                 .rounded(radius)
                 .hover(|row| row.bg(hover))
-                .child(
-                    Icon::new(IconName::Star)
-                        .small()
-                        .text_color(theme::accent(cx)),
-                )
+                .child(icon)
                 .child(div().flex_1().truncate().child(title))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(FavoriteOpened(page))))
                 .context_menu(move |menu, _, _| {

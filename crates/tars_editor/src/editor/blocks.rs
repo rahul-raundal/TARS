@@ -2,17 +2,32 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use gpui::{ClipboardItem, Context, Window};
+use gpui::{ClipboardEntry, ClipboardItem, Context, ImageFormat, Window};
 use tars_core::{
-    Block, BlockId, Document, Edit, EditKind, Fragment, PageLink, Position, Selection, TextKind,
-    Tint, is_safe_link,
+    Block, BlockId, Document, Edit, EditKind, Fragment, PageLink, Place, Position, Selection,
+    SyncRole, TextKind, Tint, is_safe_link,
 };
 
-use super::{Editor, EditorEvent};
+use super::{Editor, EditorEvent, mouse::DropPlace};
 use crate::{
     actions::*,
     clipboard::{self, Pasted},
+    host::NewFile,
 };
+
+const fn extension(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpg",
+        ImageFormat::Webp => "webp",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Svg => "svg",
+        ImageFormat::Bmp => "bmp",
+        ImageFormat::Tiff => "tiff",
+        ImageFormat::Ico => "ico",
+        ImageFormat::Pnm => "pnm",
+    }
+}
 
 /// Whole blocks that are selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +71,7 @@ impl Editor {
     /// Scrolls to the selected block, after it moved.
     fn reveal_chosen(&self) {
         if let Some(row) = self.chosen_head().and_then(|id| self.row_of_id(id)) {
-            self.list.scroll_to_reveal_item(row);
+            self.list.scroll_to_reveal_item(self.item_of(row));
         }
     }
 
@@ -74,13 +89,15 @@ impl Editor {
             let start = Position::new(self.rows[row].block, usize::MAX);
             self.selection = Selection::cursor(self.document.nearest_text(start));
             if !self.is_dragging() {
-                self.list.scroll_to_reveal_item(row);
+                self.list.scroll_to_reveal_item(self.item_of(row));
             }
         }
         cx.notify();
     }
 
     pub(super) fn choose_range(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        // A cell is not a block by itself, so its table is selected.
+        let (from, to) = (self.unit_row(from), self.unit_row(to));
         let blocks = self.rows[from.min(to)..=from.max(to)]
             .iter()
             .map(|row| row.id)
@@ -94,7 +111,7 @@ impl Editor {
         self.choose(chosen, cx);
     }
 
-    pub(super) fn choose_blocks(&mut self, blocks: &[usize], cx: &mut Context<Self>) {
+    pub(crate) fn choose_blocks(&mut self, blocks: &[usize], cx: &mut Context<Self>) {
         let ids: Vec<_> = blocks
             .iter()
             .filter_map(|block| Some(self.document.blocks().get(*block)?.id))
@@ -144,7 +161,16 @@ impl Editor {
         if rows == 0 {
             return;
         }
-        let to = head.saturating_add_signed(rows).min(self.rows.len() - 1);
+        let is_unit = |row: &usize| !self.block_of(*row).is_part();
+        let steps = rows.unsigned_abs() - 1;
+        let to = if rows < 0 {
+            let mut before = (0..head).rev().filter(is_unit);
+            before.clone().nth(steps).or_else(|| before.by_ref().last())
+        } else {
+            let mut after = (head + 1..self.rows.len()).filter(is_unit);
+            after.clone().nth(steps).or_else(|| after.by_ref().last())
+        };
+        let to = to.unwrap_or(head);
         self.choose_range(if extend { anchor } else { to }, to, cx);
     }
 
@@ -164,6 +190,17 @@ impl Editor {
     /// The blocks that a command changes: the selected ones, or every one with
     /// selected text or the cursor.
     pub(super) fn targets(&self) -> Vec<usize> {
+        if let Some((size, cells)) = self.selected_cells() {
+            return cells
+                .rows
+                .clone()
+                .flat_map(|row| {
+                    let columns = cells.columns.clone();
+                    columns.map(move |column| size.cell(Place { row, column }))
+                })
+                .filter(|cell| !self.document.is_covered(*cell))
+                .collect();
+        }
         let range = self.selection.range();
         self.rows
             .iter()
@@ -175,15 +212,19 @@ impl Editor {
             .collect()
     }
 
-    pub(super) fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.marked.is_some() {
+    pub(super) fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_some() || self.cancel_cropping(window, cx) {
             return;
         }
         if self.chosen.take().is_some() {
             self.restart_blink(cx);
             return;
         }
-        let blocks = self.targets();
+        let blocks: Vec<_> = self
+            .targets()
+            .into_iter()
+            .map(|block| self.document.unit(block))
+            .collect();
         self.choose_blocks(&blocks, cx);
     }
 
@@ -224,7 +265,10 @@ impl Editor {
         let block = self.rows[row].block;
         if let Some(link) = self.page_of(block) {
             cx.emit(EditorEvent::OpenPage(link));
-        } else if self.document.text(block).is_some() {
+        } else if let Some(size) = self.document.table_at(block) {
+            let first = Position::new(size.cell(Place { row: 0, column: 0 }), 0);
+            self.move_to((first, false), false, window, cx);
+        } else if self.is_text_shown(row) {
             let end = Position::new(block, self.document.len_of(block));
             self.move_to((end, false), false, window, cx);
         } else {
@@ -279,7 +323,8 @@ impl Editor {
         if tint.is_some() {
             self.last_tint = tint;
         }
-        if self.chosen.is_none() && !self.selection.is_cursor() {
+        let has_text = self.chosen.is_none() && !self.selection.is_cursor();
+        if has_text && self.selected_cells().is_none() {
             let range = self.selection.range();
             self.edit(window, cx, |document, selection| {
                 document.restyle(&range, selection, |style| style.tint = tint)
@@ -312,6 +357,27 @@ impl Editor {
 
     pub(super) fn delete_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let blocks = self.targets();
+        // Other pages would lose these blocks too, so the user decides first.
+        let shared = self
+            .document
+            .whole_blocks(&blocks)
+            .into_iter()
+            .flatten()
+            .filter_map(|block| {
+                let block_id = self.document.blocks()[block].id;
+                let (sync, role) = self.document.blocks()[block].synced()?;
+                let is_original = role == SyncRole::Original;
+                (is_original && self.is_synced_elsewhere(block, cx)).then_some((block_id, sync))
+            })
+            .next();
+        if let Some((block, sync)) = shared.filter(|_| self.can_edit()) {
+            cx.emit(EditorEvent::EndSync {
+                block,
+                sync,
+                deletes: true,
+            });
+            return;
+        }
         self.edit(window, cx, |document, selection| {
             document.delete_blocks(&blocks, selection)
         });
@@ -333,33 +399,123 @@ impl Editor {
     pub(super) fn drop_blocks(
         &mut self,
         blocks: &[usize],
-        gap: usize,
-        depth: usize,
+        place: DropPlace,
         copy: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if copy {
-            self.edit_with_new_blocks(window, cx, |document, selection| {
-                document.copy_to(blocks, gap, depth, selection)
-            });
-        } else {
-            self.edit(window, cx, |document, selection| {
-                document.move_blocks(blocks, gap, depth, selection)
-            });
+        match place {
+            DropPlace::Between { gap, depth } if copy => {
+                self.edit_with_new_blocks(window, cx, |document, selection| {
+                    document.copy_to(blocks, gap, depth, selection)
+                });
+            }
+            DropPlace::Between { gap, depth } => {
+                self.edit(window, cx, |document, selection| {
+                    document.move_blocks(blocks, gap, depth, selection)
+                });
+            }
+            DropPlace::Beside { block, right } => {
+                self.edit(window, cx, |document, selection| {
+                    document.move_beside(blocks, block, right, selection)
+                });
+            }
         }
         // The page is where the user let go, so it should not move.
         self.reveal = false;
     }
 
     pub(super) fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_cell(false, window, cx) || self.indent_code(true, window, cx) {
+            return;
+        }
         let blocks = self.targets();
         self.edit(window, cx, |document, selection| {
             document.indent(&blocks, selection)
         });
     }
 
+    /// Tab in code adds spaces at the cursor, or moves every selected line.
+    /// Returns whether the cursor was in code.
+    fn indent_code(&mut self, deeper: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        const TAB: &str = "    ";
+        let range = self.selection.range();
+        let block = range.start.block;
+        let is_code = matches!(
+            self.document.blocks()[block].text_kind(),
+            Some(TextKind::Code { .. })
+        );
+        if self.chosen.is_some() || !is_code || range.end.block != block {
+            return false;
+        }
+        let Some(text) = self
+            .document
+            .text(block)
+            .map(|text| text.as_str().to_owned())
+        else {
+            return false;
+        };
+        let (start, end) = (range.start.offset, range.end.offset);
+        if deeper && !text[start..end].contains('\n') {
+            self.replace(range, vec![TAB.into()], EditKind::Other, window, cx);
+            return true;
+        }
+        let from = text[..start].rfind('\n').map_or(0, |line| line + 1);
+        let to = text[end..].find('\n').map_or(text.len(), |line| end + line);
+        let (mut before_start, mut before_end) = (0_isize, 0_isize);
+        let mut at = from;
+        let mut lines = Vec::new();
+        for line in text[from..to].split('\n') {
+            let new = if deeper {
+                format!("{TAB}{line}")
+            } else {
+                let spaces = line.len() - line.trim_start_matches(' ').len();
+                let cut = if line.starts_with('\t') {
+                    1
+                } else {
+                    spaces.min(TAB.len())
+                };
+                line[cut..].to_owned()
+            };
+            let change = new.len().cast_signed() - line.len().cast_signed();
+            // The selection keeps the same characters.
+            if at <= start {
+                before_start = change.max(at.cast_signed() - start.cast_signed());
+            }
+            if at <= end {
+                before_end += change;
+            }
+            at += line.len() + 1;
+            lines.push(new);
+        }
+        let whole = Position::new(block, from)..Position::new(block, to);
+        let new = lines.join("\n");
+        if new == text[from..to] {
+            return true;
+        }
+        self.edit(window, cx, |document, selection| {
+            let mut edit = document.replace(
+                &whole,
+                vec![new.as_str().into()],
+                selection,
+                EditKind::Other,
+            )?;
+            let moved = |offset: usize, by| {
+                document.clamp(Position::new(block, offset.saturating_add_signed(by)))
+            };
+            edit.selection = Selection {
+                anchor: moved(start, before_start),
+                head: moved(end, before_end),
+            };
+            Some(edit)
+        });
+        true
+    }
+
     pub(super) fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_cell(true, window, cx) || self.indent_code(false, window, cx) {
+            return;
+        }
         let blocks = self.targets();
         self.edit(window, cx, |document, selection| {
             document.outdent(&blocks, selection)
@@ -557,6 +713,13 @@ impl Editor {
         {
             return;
         }
+        if self.paste_files(item, window, cx) || self.paste_address(item, window, cx) {
+            return;
+        }
+        if self.selected_cells().is_some() {
+            self.clear_selected_cells(window, cx);
+        }
+        let range = self.selection.range();
         let Some(pasted) = clipboard::read(item, cx) else {
             return;
         };
@@ -569,6 +732,85 @@ impl Editor {
             }),
             Pasted::Lines(lines) => self.replace(range, lines, EditKind::Other, window, cx),
         }
+    }
+
+    /// Pictures and files on the clipboard. Returns whether there were any.
+    fn paste_files(
+        &mut self,
+        item: &ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // Apps such as Word copy text together with a picture of it.
+        if self.host.is_none() || item.text().is_some_and(|text| !text.trim().is_empty()) {
+            return false;
+        }
+        let files: Vec<_> = item
+            .entries()
+            .iter()
+            .flat_map(|entry| match entry {
+                ClipboardEntry::String(_) => Vec::new(),
+                ClipboardEntry::Image(image) => {
+                    let name = format!("Pasted picture.{}", extension(image.format));
+                    vec![NewFile::Bytes {
+                        name: name.into(),
+                        bytes: image.bytes.clone(),
+                    }]
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    paths.paths().iter().cloned().map(NewFile::Path).collect()
+                }
+            })
+            .collect();
+        if files.is_empty() {
+            return false;
+        }
+        let below = self
+            .chosen
+            .is_some()
+            .then(|| self.targets().last().copied())
+            .flatten();
+        self.insert_files(files, below, window, cx);
+        true
+    }
+
+    /// A web address becomes a link, with a menu of what else it can be.
+    /// Returns whether that is what was on the clipboard.
+    fn paste_address(
+        &mut self,
+        item: &ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(text) = item.text() else {
+            return false;
+        };
+        let address = text.trim();
+        let is_address = (address.starts_with("https://") || address.starts_with("http://"))
+            && !address.contains(char::is_whitespace)
+            && is_safe_link(address);
+        let head = self.selection.head;
+        let accepts = self.document.blocks()[head.block]
+            .text_kind()
+            .is_some_and(TextKind::accepts_marks);
+        if !is_address || !accepts || self.chosen.is_some() || !self.selection.is_cursor() {
+            return false;
+        }
+        let mut style = self.typing_style(&(head..head));
+        if style.marks.has(tars_core::Mark::Code) {
+            return false;
+        }
+        let link: Arc<str> = address.into();
+        style.link = Some(link.clone());
+        let line = tars_core::RichText::styled(address, &style);
+        self.replace(head..head, vec![line], EditKind::Other, window, cx);
+        // Text typed next is not a part of the link.
+        style.link = None;
+        self.typing_style = Some(style);
+        if self.host.is_some() {
+            self.offer_address(head, &link, cx);
+        }
+        true
     }
 
     fn paste_below(&mut self, blocks: Vec<Block>, window: &mut Window, cx: &mut Context<Self>) {

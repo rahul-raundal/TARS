@@ -1,17 +1,35 @@
 //! Shaped text of one block, and where each character is.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
-    App, Font, FontStyle, FontWeight, Hsla, Pixels, Point, SharedString, Size, StrikethroughStyle,
-    TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, point, px, size,
+    App, Bounds, Corners, Font, FontStyle, FontWeight, Hsla, Pixels, Point, SharedString, Size,
+    StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, point, px, size,
 };
 use tars_core::{MENTION, Mark, Mention, RichText, Tint};
 
-use crate::{movement, style::EditorStyle};
+use crate::{
+    editor::{DrawnEquation, EquationResult},
+    movement,
+    style::EditorStyle,
+};
 
 /// How far the selection sticks out after a line, to show it includes the end.
 const LINE_END_WIDTH: Pixels = px(5.);
+
+/// Stands for a part of an equation. A line never breaks at it.
+const SPACE: &str = "\u{a0}";
+
+/// How many of those are as wide as an equation, with a little room around it.
+fn spaces(width: Pixels, metrics: &Metrics, window: &Window) -> usize {
+    let text = window.text_system();
+    let font = text.resolve_font(&metrics.font);
+    let space = text
+        .advance(font, metrics.font_size, '\u{a0}')
+        .map_or(metrics.font_size * 0.25, |advance| advance.width)
+        .max(px(1.));
+    (((width + px(2.)) / space).ceil() as usize).max(1)
+}
 
 /// Sizes that depend on the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,10 +73,20 @@ fn to_shown(written_out: &[WrittenOut], offset: usize) -> usize {
         })
 }
 
+/// An equation inside a line of text.
+#[derive(Clone)]
+struct InLine {
+    /// Where the space for it is, in the text on screen.
+    shown: Range<usize>,
+    equation: Rc<DrawnEquation>,
+}
+
 /// Text that stands for a page.
 fn written(mention: &Mention) -> String {
     let shown = match mention {
         Mention::Page { title, .. } => format!("📄\u{a0}{title}"),
+        Mention::Web { title, .. } => format!("🔗\u{a0}{title}"),
+        Mention::Equation { source } => format!("⚠\u{a0}{source}"),
         Mention::NoPage { .. } | Mention::Date { .. } | Mention::Tag(_) => {
             mention.shown().into_owned()
         }
@@ -71,29 +99,61 @@ fn written(mention: &Mention) -> String {
 pub(crate) struct Source {
     text: SharedString,
     written_out: Vec<WrittenOut>,
+    equations: Vec<InLine>,
     runs: Vec<TextRun>,
     metrics: Metrics,
+    wraps: bool,
 }
 
+/// Colours of parts of the text, instead of formatting.
+pub(crate) type Colors<'a> = &'a [(Range<usize>, Hsla)];
+
 impl Source {
-    /// `marked` is the text an input method is still working on.
+    /// `marked` is the text an input method is still working on. `draw` draws
+    /// the equations in a line.
     pub(crate) fn new(
         text: &RichText,
         marked: Option<Range<usize>>,
         look: Look,
         style: &EditorStyle,
         metrics: &Metrics,
+        window: &Window,
+        draw: impl Fn(&Arc<str>, Hsla) -> EquationResult,
     ) -> Self {
         let marked = marked.unwrap_or(0..0);
         let mut runs = Vec::new();
         let mut shown = String::with_capacity(text.len());
         let mut written_out = Vec::new();
+        let mut equations = Vec::new();
         for (range, run) in text.runs() {
+            let mut has_failed = false;
             if let Some(mention) = &run.mention {
-                let mention = written(mention);
+                let color = match run.tint {
+                    Some(Tint::Text(tint)) => style.text_tint(tint),
+                    Some(Tint::Background(_)) | None => look.color,
+                };
+                let equation = match mention {
+                    Mention::Equation { source } => {
+                        let drawn = draw(source, color);
+                        has_failed = drawn.is_err();
+                        drawn.ok()
+                    }
+                    _ => None,
+                };
+                let mention = match &equation {
+                    // Spaces as wide as the equation, which is drawn over them.
+                    Some(equation) => SPACE.repeat(spaces(equation.size.width, metrics, window)),
+                    None => written(mention),
+                };
                 for offset in range.clone().step_by(MENTION.len_utf8()) {
                     let start = shown.len();
                     shown.push_str(&mention);
+                    if let Some(equation) = &equation {
+                        equations.push(InLine {
+                            shown: start..shown.len(),
+                            equation: equation.clone(),
+                        });
+                    }
                     written_out.push(WrittenOut {
                         offset,
                         shown: start..shown.len(),
@@ -136,7 +196,12 @@ impl Source {
                 }
                 Some(Mention::Date { .. }) if run.tint.is_none() => color = style.muted,
                 Some(Mention::Tag(_)) if run.tint.is_none() => color = style.accent,
-                Some(Mention::Date { .. } | Mention::Tag(_)) | None => {}
+                Some(Mention::Web { .. }) => {
+                    underline = true;
+                    line_color = Some(style.border);
+                }
+                Some(Mention::Equation { .. }) if has_failed => color = style.danger,
+                Some(Mention::Date { .. } | Mention::Tag(_) | Mention::Equation { .. }) | None => {}
             }
             if run.link.is_some() {
                 color = style.link;
@@ -173,8 +238,60 @@ impl Source {
         Self {
             text: shown.into(),
             written_out,
+            equations,
             runs,
             metrics: metrics.clone(),
+            wraps: true,
+        }
+    }
+
+    /// Code, with colours that don't overlap and are in order.
+    pub(crate) fn code(
+        text: &str,
+        marked: Option<Range<usize>>,
+        colors: Colors<'_>,
+        look: Look,
+        metrics: &Metrics,
+        wraps: bool,
+    ) -> Self {
+        let marked = marked.unwrap_or(0..0);
+        let mut runs = Vec::new();
+        let mut add = |range: Range<usize>, color| {
+            let cuts = [
+                range.start,
+                marked.start.clamp(range.start, range.end),
+                marked.end.clamp(range.start, range.end),
+                range.end,
+            ];
+            for part in cuts.windows(2).filter(|part| part[0] < part[1]) {
+                runs.push(TextRun {
+                    len: part[1] - part[0],
+                    font: metrics.font.clone(),
+                    color,
+                    background_color: None,
+                    underline: marked.contains(&part[0]).then_some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(color),
+                        wavy: false,
+                    }),
+                    strikethrough: None,
+                });
+            }
+        };
+        let mut end = 0;
+        for (range, color) in colors {
+            add(end..range.start, look.color);
+            add(range.clone(), *color);
+            end = range.end;
+        }
+        add(end..text.len(), look.color);
+        Self {
+            text: text.to_owned().into(),
+            written_out: Vec::new(),
+            equations: Vec::new(),
+            runs,
+            metrics: metrics.clone(),
+            wraps,
         }
     }
 
@@ -190,8 +307,10 @@ impl Source {
         Self {
             text,
             written_out: Vec::new(),
+            equations: Vec::new(),
             runs: vec![run],
             metrics: metrics.clone(),
+            wraps: true,
         }
     }
 
@@ -203,7 +322,7 @@ impl Source {
                 self.text.clone(),
                 self.metrics.font_size,
                 &self.runs,
-                width,
+                width.filter(|_| self.wraps),
                 None,
             )
             .map(|lines| lines.into_iter().collect())
@@ -213,6 +332,7 @@ impl Source {
             });
         BlockLayout {
             written_out: self.written_out.clone(),
+            equations: self.equations.clone(),
             ..BlockLayout::new(self.text.clone(), lines, self.metrics.line_height)
         }
     }
@@ -235,6 +355,7 @@ struct Row {
 pub(crate) struct BlockLayout {
     text: SharedString,
     written_out: Vec<WrittenOut>,
+    equations: Vec<InLine>,
     lines: Vec<WrappedLine>,
     /// Where each line starts in the block.
     line_starts: Vec<usize>,
@@ -280,6 +401,7 @@ impl BlockLayout {
         Self {
             text,
             written_out: Vec::new(),
+            equations: Vec::new(),
             lines,
             line_starts,
             rows,
@@ -486,6 +608,30 @@ impl BlockLayout {
         self.paint_lines(origin, |line, origin| {
             line.paint(origin, self.line_height, TextAlign::Left, None, window, cx)
         });
+        for InLine { shown, equation } in &self.equations {
+            let row = self
+                .rows
+                .partition_point(|row| row.range.start <= shown.start)
+                .saturating_sub(1);
+            let Some(line) = self.lines.get(self.rows[row].line) else {
+                continue;
+            };
+            let text = &line.unwrapped_layout;
+            let above = (self.line_height - text.ascent - text.descent) / 2. + text.ascent;
+            let left = self.x_in_row(row, shown.start);
+            let room = self.x_in_row(row, shown.end) - left;
+            let at = point(
+                left + (room - equation.size.width) / 2.,
+                self.line_height * row as f32 + above - equation.baseline,
+            );
+            let bounds = Bounds::new(origin + at, equation.size);
+            let image = equation.image.clone();
+            if let Err(error) =
+                window.paint_image(bounds, bounds, Corners::default(), image, 0, false)
+            {
+                tracing::error!("could not draw an equation: {error}");
+            }
+        }
     }
 
     fn paint_lines(

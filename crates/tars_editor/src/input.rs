@@ -127,6 +127,9 @@ impl EntityInputHandler for Editor {
         if text.is_empty() && range.is_none() && !composing {
             return;
         }
+        if range.is_none() && !composing {
+            self.clear_selected_cells(window, cx);
+        }
         let target = self.input_target(range);
         let lines = clipboard::lines(text, &self.typing_style(&target));
         let kind = if composing {
@@ -157,6 +160,7 @@ impl EntityInputHandler for Editor {
             return;
         }
         if !continuing {
+            self.clear_selected_cells(window, cx);
             self.start_composition();
         }
         let target = self.input_target(range);

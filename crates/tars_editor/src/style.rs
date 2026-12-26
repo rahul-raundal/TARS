@@ -1,5 +1,6 @@
 use gpui::{Hsla, Rems, SharedString};
 use tars_core::Color;
+use tars_media::Token;
 
 /// Colours and sizes, chosen by the owner of the editor.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,9 +30,45 @@ pub struct EditorStyle {
     pub code_text: Hsla,
     pub code_background: Hsla,
     pub code_font: SharedString,
+    pub code_colors: CodeColors,
+    /// For something that went wrong.
+    pub danger: Hsla,
+    /// Around blocks that are shown in more than one place.
+    pub synced: Hsla,
+    pub is_dark: bool,
     /// In the order of [`Color::ALL`].
     pub text_tints: [Hsla; 9],
     pub background_tints: [Hsla; 9],
+}
+
+/// Colours of the parts of code.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CodeColors {
+    pub comment: Hsla,
+    pub text: Hsla,
+    pub number: Hsla,
+    pub keyword: Hsla,
+    pub function: Hsla,
+    pub kind: Hsla,
+    pub name: Hsla,
+    pub added: Hsla,
+    pub removed: Hsla,
+}
+
+impl CodeColors {
+    pub(crate) const fn of(&self, token: Token) -> Hsla {
+        match token {
+            Token::Comment => self.comment,
+            Token::Text => self.text,
+            Token::Number => self.number,
+            Token::Keyword => self.keyword,
+            Token::Function => self.function,
+            Token::Type => self.kind,
+            Token::Name => self.name,
+            Token::Added => self.added,
+            Token::Removed => self.removed,
+        }
+    }
 }
 
 impl EditorStyle {

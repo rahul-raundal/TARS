@@ -1,32 +1,59 @@
 //! The state of an open page, its cursor and its selection.
 
 mod blocks;
+mod cards;
+mod code;
+mod columns;
+mod drawings;
+mod media;
 mod menu;
 mod mouse;
 mod pages;
+mod places;
+mod players;
+mod resize;
+mod tables;
 mod view;
 
-use std::{collections::BTreeMap, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, Pixels,
-    Point, SharedString, Subscription, Task, Window, px,
+    Point, ScrollHandle, SharedString, Size, Subscription, Task, Window, px,
 };
 use tars_core::{
-    Block, Change, Document, Edit, EditKind, Mark, Mention, PageLink, Position, RichText, Row,
-    Selection, Shortcut, Style, Tag, TextKind, Tint, is_safe_link, normalize_link,
+    Block, BlockId, Change, Crop, Document, Edit, EditKind, FileHash, Mark, Mention, PageLink,
+    Position, RichText, Row, Selection, Shortcut, StoredFile, Style, SyncId, Tag, TextKind, Tint,
+    is_safe_link, normalize_link,
 };
 
+pub(crate) use self::drawings::{DrawnEquation, EquationResult};
 use self::{
     blocks::Chosen,
+    drawings::Drawings,
+    media::Waiting,
     menu::Menu,
     mouse::Drag,
     pages::{Find, Target},
+    players::{PdfView, Playback},
+    resize::Resized,
     view::Sizes,
+};
+pub use self::{
+    cards::{Ask, Heading, Question},
+    drawings::{DrawnPicture, equation_preview, to_image},
+    media::size_label,
 };
 use crate::{
     actions::*,
-    host::PageHost,
+    host::{Failure, PageHost, WebPage},
     layout::{BlockLayout, Look, Source, Spot},
     movement,
     style::EditorStyle,
@@ -51,6 +78,20 @@ pub enum EditorEvent {
     /// Toggles were opened or closed. This is saved, but it is not an edit.
     Folded,
     EditLink(LinkRequest),
+    Ask(Question),
+    /// The user wants to see a picture on the whole screen.
+    ShowPicture {
+        file: StoredFile,
+        alt: Option<Arc<str>>,
+    },
+    /// The original of blocks that other places show too should go. Ask what
+    /// happens to the others, then call [`Editor::end_sync`].
+    EndSync {
+        block: BlockId,
+        sync: SyncId,
+        /// Whether the original should be deleted, or become ordinary blocks.
+        deletes: bool,
+    },
     /// The user followed a link to a page.
     OpenPage(PageLink),
     /// The user clicked a tag.
@@ -74,8 +115,10 @@ struct PaintedBlock {
 /// An editable page.
 pub struct Editor {
     document: Document,
-    /// The blocks in `list`: every one that no closed toggle hides.
+    /// Every block that no closed toggle hides.
     rows: Vec<Row>,
+    /// The first row of each item in `list`.
+    items: Vec<usize>,
     selection: Selection,
     /// Whole blocks that are selected, instead of text.
     chosen: Option<Chosen>,
@@ -109,6 +152,26 @@ pub struct Editor {
     hovered: Option<usize>,
     menu: Option<Menu>,
     host: Option<Rc<dyn PageHost>>,
+    /// What is being resized, and its size for now.
+    resized: Option<(BlockId, Resized)>,
+    /// The picture that is being cropped, and the part to keep for now.
+    cropping: Option<(BlockId, Crop)>,
+    drawings: Drawings,
+    /// The sizes of pictures that were drawn.
+    natural: RefCell<HashMap<FileHash, Size<Pixels>>>,
+    /// How far sideways wide tables and code are scrolled.
+    scrolls: RefCell<HashMap<BlockId, ScrollHandle>>,
+    /// Blocks that wait for a file or an answer from the web.
+    waiting: HashMap<BlockId, Waiting>,
+    players: HashMap<BlockId, Playback>,
+    pdfs: HashMap<BlockId, PdfView>,
+    /// Pages that the user loaded in this note.
+    web_pages: HashMap<BlockId, Result<WebPage, Failure>>,
+    /// Whether something outside the editor is drawn over it.
+    is_covered: bool,
+    web_shown: bool,
+    /// Whether the user is typing here, and not only looking.
+    cursor_active: bool,
     find: Option<Find>,
     last_tint: Option<Tint>,
     sort_checked: bool,
@@ -134,8 +197,12 @@ impl Editor {
     ) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = [
-            cx.on_focus(&focus, window, |this, _, cx| this.restart_blink(cx)),
+            cx.on_focus(&focus, window, |this, _, cx| {
+                this.cursor_active = true;
+                this.restart_blink(cx);
+            }),
             cx.on_blur(&focus, window, |this, window, cx| {
+                this.cursor_active = false;
                 this.blink = None;
                 this.menu = None;
                 this.finish_composition(cx);
@@ -146,10 +213,12 @@ impl Editor {
         ];
         let document = Document::new(Vec::new());
         let rows = document.rows();
+        let items = places::items(document.blocks(), &rows);
         Self {
-            list: ListState::new(rows.len(), ListAlignment::Top, OVERDRAW),
+            list: ListState::new(items.len(), ListAlignment::Top, OVERDRAW),
             document,
             rows,
+            items,
             selection: Selection::default(),
             chosen: None,
             at_row_end: false,
@@ -171,6 +240,18 @@ impl Editor {
             hovered: None,
             menu: None,
             host: None,
+            resized: None,
+            cropping: None,
+            drawings: Drawings::default(),
+            natural: RefCell::default(),
+            scrolls: RefCell::default(),
+            waiting: HashMap::new(),
+            players: HashMap::new(),
+            pdfs: HashMap::new(),
+            web_pages: HashMap::new(),
+            is_covered: false,
+            web_shown: true,
+            cursor_active: false,
             find: None,
             last_tint: None,
             sort_checked: false,
@@ -184,6 +265,15 @@ impl Editor {
     pub fn open(&mut self, document: Document, cx: &mut Context<Self>) -> Document {
         let mut old = std::mem::replace(&mut self.document, document);
         self.rows = self.document.rows();
+        self.items = places::items(self.document.blocks(), &self.rows);
+        self.resized = None;
+        self.cropping = None;
+        self.drawings.clear();
+        self.stop_playing();
+        self.scrolls.get_mut().clear();
+        self.waiting.clear();
+        self.web_pages.clear();
+        self.web_shown = true;
         self.selection = Selection::cursor(self.page_start());
         self.chosen = None;
         self.at_row_end = false;
@@ -196,7 +286,7 @@ impl Editor {
         self.reveal = false;
         self.find = None;
         self.forget_places();
-        self.list.reset(self.rows.len());
+        self.list.reset(self.items.len());
         self.estimate_heights();
         cx.notify();
         old.end_step();
@@ -293,6 +383,7 @@ impl Editor {
         self.update_list(edit.change);
         self.selection = edit.selection;
         self.forget_missing_blocks();
+        self.forget_unused_views();
         self.at_row_end = false;
         self.typing_style = None;
         self.marked = None;
@@ -349,6 +440,9 @@ impl Editor {
         if self.chosen.is_some() {
             return self.delete_blocks(window, cx);
         }
+        if self.clear_selected_cells(window, cx) {
+            return;
+        }
         let head = self.selection.head;
         let range = if self.selection.is_cursor() {
             let to = target(&self.document, head);
@@ -377,26 +471,77 @@ impl Editor {
         self.update_rows();
         let changed = change.start..change.start + change.inserted;
         let row_at = |block| self.rows.partition_point(|row| row.block < block);
-        self.list
-            .remeasure_items(row_at(changed.start)..row_at(changed.end));
+        let (first, end) = (row_at(changed.start), row_at(changed.end));
+        if first < end {
+            self.list
+                .remeasure_items(self.item_of(first)..self.item_of(end - 1) + 1);
+        }
         self.forget_places();
     }
 
     fn update_rows(&mut self) {
-        let old = std::mem::replace(&mut self.rows, self.document.rows());
-        let is_same = |(old, new): &(&Row, &Row)| old.id == new.id;
-        let start = old.iter().zip(&self.rows).take_while(is_same).count();
+        let rows = std::mem::replace(&mut self.rows, self.document.rows());
+        let items = places::items(self.document.blocks(), &self.rows);
+        let old_items = std::mem::replace(&mut self.items, items);
+        // An item is the same if its first row is. What changed inside it is
+        // measured again.
+        let old: Vec<_> = old_items.iter().map(|row| rows[*row].id).collect();
+        let new: Vec<_> = self.items.iter().map(|row| self.rows[*row].id).collect();
+        let is_same = |(old, new): &(&BlockId, &BlockId)| old == new;
+        let start = old.iter().zip(&new).take_while(is_same).count();
         let end = old[start..]
             .iter()
             .rev()
-            .zip(self.rows[start..].iter().rev())
+            .zip(new[start..].iter().rev())
             .take_while(is_same)
             .count();
-        let (removed, inserted) = (old.len() - end - start, self.rows.len() - end - start);
+        let (removed, inserted) = (old.len() - end - start, new.len() - end - start);
         if removed + inserted > 0 {
             self.list.splice(start..start + removed, inserted);
             self.estimate_heights();
         }
+    }
+
+    /// Measures a block again, after something other than its text changed.
+    fn remeasure_block(&self, id: BlockId) {
+        if let Some(row) = self
+            .document
+            .index_of(id)
+            .and_then(|block| self.row_of(block))
+        {
+            let item = self.item_of(row);
+            self.list.remeasure_items(item..item + 1);
+        }
+    }
+
+    /// Closes files and web pages of blocks that are gone.
+    fn forget_unused_views(&mut self) {
+        let has_views = !self.waiting.is_empty()
+            || !self.players.is_empty()
+            || !self.pdfs.is_empty()
+            || !self.web_pages.is_empty()
+            || self.cropping.is_some()
+            || self.drawings.has_blocks();
+        if !has_views {
+            return;
+        }
+        let ids: HashSet<_> = self
+            .document
+            .blocks()
+            .iter()
+            .map(|block| block.id)
+            .collect();
+        self.waiting.retain(|id, _| ids.contains(id));
+        self.players.retain(|id, _| ids.contains(id));
+        self.pdfs.retain(|id, _| ids.contains(id));
+        self.web_pages.retain(|id, _| ids.contains(id));
+        self.cropping = self.cropping.filter(|(id, _)| ids.contains(id));
+        self.drawings.keep(&ids);
+    }
+
+    /// How far sideways a block is scrolled.
+    fn scroll_of(&self, id: BlockId) -> ScrollHandle {
+        self.scrolls.borrow_mut().entry(id).or_default().clone()
     }
 
     /// Call when what was drawn no longer matches the page.
@@ -420,7 +565,7 @@ impl Editor {
         if !self.can_edit() || self.marked.is_some() {
             return;
         }
-        if self.chosen.is_some() {
+        if self.chosen.is_some() || self.selected_cells().is_some() {
             let blocks = self.targets();
             let on = !self.document.blocks_have_mark(&blocks, mark);
             self.edit(window, cx, |document, selection| {
@@ -429,6 +574,13 @@ impl Editor {
             return;
         }
         let range = self.selection.range();
+        let accepts = |block: usize| {
+            let kind = self.document.blocks()[block].text_kind();
+            kind.is_none_or(TextKind::accepts_marks)
+        };
+        if !(range.start.block..=range.end.block).any(accepts) {
+            return;
+        }
         if self.selection.is_cursor() {
             let mut style = self.typing_style(&range);
             style.marks.set(mark, !style.marks.has(mark));
@@ -473,7 +625,10 @@ impl Editor {
             return;
         };
         let style = typed.style_for_typing(head.offset);
-        if style.marks.has(Mark::Code) {
+        let is_code = self.document.blocks()[head.block]
+            .text_kind()
+            .is_some_and(|kind| !kind.accepts_marks());
+        if is_code || style.marks.has(Mark::Code) {
             return;
         }
         if text.ends_with(']') && self.finish_brackets(window, cx) {
@@ -490,7 +645,7 @@ impl Editor {
             .text_kind()
             .and_then(|kind| Shortcut::find(typed_text(&self.document, head), head.offset, kind));
         if let Some(shortcut) = shortcut {
-            let is_mark = matches!(shortcut, Shortcut::Mark { .. });
+            let is_mark = matches!(shortcut, Shortcut::Mark { .. } | Shortcut::Equation { .. });
             self.edit(window, cx, |document, _| {
                 document.apply_shortcut(head.block, shortcut)
             });
@@ -542,9 +697,9 @@ impl Editor {
         let head = self.selection.head.block;
         if let Some(row) = self.row_of(head)
             && !self.painted.contains_key(&head)
-            && self.list.bounds_for_item(row).is_none()
+            && self.list.bounds_for_item(self.item_of(row)).is_none()
         {
-            self.list.scroll_to_reveal_item(row);
+            self.list.scroll_to_reveal_item(self.item_of(row));
         }
         self.restart_blink(cx);
         cx.notify();
@@ -625,7 +780,14 @@ impl Editor {
             return;
         };
         let spot = self.head_spot();
-        let x = self.goal_x.unwrap_or_else(|| layout.point_of(spot).x);
+        // Compared in the window, as the next block can start somewhere else.
+        let left_of = |block| {
+            let row = self.row_of(block);
+            row.map_or(px(0.), |row| self.text_left(row, window))
+        };
+        let x = self
+            .goal_x
+            .unwrap_or_else(|| left_of(block) + layout.point_of(spot).x);
         let mut row = layout.row_of(spot);
         let mut left = rows.unsigned_abs();
         while left > 0 {
@@ -635,7 +797,7 @@ impl Editor {
                     left -= 1;
                     continue;
                 }
-                self.document.previous_text(block)
+                self.text_beyond(block, false, x, window)
             } else {
                 if row + 1 < layout.row_count() {
                     row += 1;
@@ -644,7 +806,7 @@ impl Editor {
                     }
                     continue;
                 }
-                self.document.next_text(block)
+                self.text_beyond(block, true, x, window)
             };
             let Some((next, shaped)) =
                 next.and_then(|next| Some((next, self.shape(next, window)?)))
@@ -667,7 +829,7 @@ impl Editor {
             row = if rows < 0 { layout.row_count() - 1 } else { 0 };
             left -= 1;
         }
-        let spot = layout.spot_in_row(row, x);
+        let spot = layout.spot_in_row(row, x - left_of(block));
         let head = Position::new(block, spot.offset);
         self.move_to((head, spot.at_row_end), extend, window, cx);
         self.goal_x = Some(x);
@@ -684,7 +846,7 @@ impl Editor {
     // Where things are on screen
 
     /// What to draw for a block's text. `None` if it has none.
-    fn source(&self, block: usize) -> Option<Source> {
+    fn source(&self, block: usize, window: &Window) -> Option<Source> {
         let kind = self.document.blocks().get(block)?.text_kind()?;
         let metrics = self.sizes.as_ref()?.of(kind);
         let marked = self
@@ -692,9 +854,22 @@ impl Editor {
             .as_ref()
             .filter(|marked| marked.block == block)
             .map(|marked| marked.range.clone());
+        if let TextKind::Code { wrap, .. } = kind {
+            let colors = self.code_colors(block);
+            let colors: Vec<_> = colors
+                .iter()
+                .map(|(range, token)| (range.clone(), self.style.code_colors.of(*token)))
+                .collect();
+            let look = Look {
+                color: self.style.text,
+                struck: false,
+            };
+            let text = self.document.text(block)?.as_str();
+            return Some(Source::code(text, marked, &colors, look, metrics, *wrap));
+        }
         let done = *kind == TextKind::ToDo { checked: true };
         let color = match self.document.blocks()[block].tint {
-            _ if done => self.style.muted,
+            _ if done || *kind == TextKind::Caption => self.style.muted,
             Some(Tint::Text(color)) => self.style.text_tint(color),
             Some(Tint::Background(_)) | None => self.style.text,
         };
@@ -703,13 +878,25 @@ impl Editor {
             struck: done,
         };
         let text = self.document.text(block)?;
-        Some(Source::new(text, marked, look, &self.style, metrics))
+        let draw = |source: &Arc<str>, color| {
+            self.drawings
+                .equation(source, false, metrics.font_size, color, window)
+        };
+        Some(Source::new(
+            text,
+            marked,
+            look,
+            &self.style,
+            metrics,
+            window,
+            draw,
+        ))
     }
 
     /// Lays out a block that may not be on screen.
     pub(crate) fn shape(&self, block: usize, window: &Window) -> Option<BlockLayout> {
         let width = self.content_width(self.row_of(block)?, window);
-        Some(self.source(block)?.shape(Some(width), window))
+        Some(self.source(block, window)?.shape(Some(width), window))
     }
 
     /// Remembers where a block's text is.
@@ -776,6 +963,8 @@ impl Editor {
         let range = self.selection.range();
         let inside = self.chosen.is_none()
             && range.start < range.end
+            // Cells are selected whole, not by their text.
+            && self.selected_cells().is_none()
             && (range.start.block..=range.end.block).contains(&block);
         inside.then(|| {
             (
@@ -787,10 +976,12 @@ impl Editor {
 
     /// The place in the text nearest to a point in the window.
     pub(crate) fn position_at(&self, point: Point<Pixels>) -> Option<(Position, bool)> {
+        let over = self.rows[self.row_at(point)?].block;
+        // Something without text leads to the text below it.
         let (block, painted) = self
             .painted
-            .iter()
-            .find(|(_, painted)| point.y < painted.bounds.bottom())
+            .range(over..)
+            .next()
             .or_else(|| self.painted.last_key_value())?;
         let end = self.page_end();
         if point.y >= painted.bounds.bottom() && *block == end.block {
@@ -816,6 +1007,13 @@ impl Editor {
                 return Some(Target::NoPage(Position::new(*block, offset), title.clone()));
             }
             Some(Mention::Tag(tag)) => return Some(Target::Tag(tag.clone())),
+            Some(Mention::Web { url, .. }) => {
+                return is_safe_link(url).then(|| Target::Web(url.clone()));
+            }
+            Some(Mention::Equation { source }) => {
+                let at = Position::new(*block, offset);
+                return Some(Target::Equation(at, source.clone()));
+            }
             Some(Mention::Date { .. }) | None => {}
         }
         let (_, link) = text.link_at(offset)?;
@@ -847,6 +1045,9 @@ impl Editor {
     fn new_block(&mut self, _: &NewBlock, window: &mut Window, cx: &mut Context<Self>) {
         if self.chosen.is_some() {
             return self.edit_chosen_text(window, cx);
+        }
+        if self.go_down_in_table(window, cx) {
+            return;
         }
         if self.selection.is_cursor() {
             self.finish_tag(self.selection.head, window, cx);

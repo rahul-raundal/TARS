@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+futures-channel.workspace = true
 gpui.workspace = true
 gpui-base.workspace = true
 gpui-component.workspace = true
@@ -17,8 +18,14 @@ serde.workspace = true
 tars_core.workspace = true
 tars_editor.workspace = true
 tars_graph.workspace = true
+tars_media.workspace = true
 tars_store.workspace = true
 tracing.workspace = true
+
+# Web pages shown inside a note.
+[target.'cfg(windows)'.dependencies]
+gpui-webview.workspace = true
+wry.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

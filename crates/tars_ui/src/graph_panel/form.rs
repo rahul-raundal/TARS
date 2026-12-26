@@ -214,8 +214,11 @@ impl GraphPanel {
     pub(super) fn render_form(&self, form: &Form, cx: &mut Context<Self>) -> AnyElement {
         let settings = &self.settings;
         let search = Input::new(&form.search).small().cleanable(true);
-        let filters: [Toggle; 4] = [
+        let filters: [Toggle; 5] = [
             ("Tags", settings.tags, |settings, on| settings.tags = on),
+            ("Attachments", settings.attachments, |settings, on| {
+                settings.attachments = on;
+            }),
             (
                 "Existing pages only",
                 settings.existing_only,

@@ -11,6 +11,8 @@ pub struct GraphSettings {
     /// Shows only pages that this finds. Empty shows all.
     pub search: String,
     pub tags: bool,
+    /// Shows pictures and other files.
+    pub attachments: bool,
     /// Hides links to pages that don't exist.
     pub existing_only: bool,
     /// Shows pages without links.
@@ -62,6 +64,7 @@ impl Default for GraphSettings {
         Self {
             search: String::new(),
             tags: false,
+            attachments: false,
             existing_only: false,
             orphans: true,
             sub_pages: true,

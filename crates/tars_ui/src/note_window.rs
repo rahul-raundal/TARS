@@ -3,13 +3,15 @@ use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use gpui_base::Root;
-use gpui_component::{ActiveTheme as _, TitleBar, v_flex};
+use gpui_component::{
+    ActiveTheme as _, TitleBar, WindowExt as _, notification::Notification, v_flex,
+};
 use tars_core::{PageId, PageLink};
 
 use crate::{
     actions::{self, CopyPageLink, FindInPage, GoBack, GoForward, GoUp, OpenPageOptions},
     history::History,
-    library::Library,
+    library::{Library, LibraryEvent},
     note_pane::{FocusOnOpen, NotePane, NotePaneEvent},
 };
 
@@ -19,7 +21,7 @@ struct NoteWindow {
     note: Entity<NotePane>,
     history: History,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl NoteWindow {
@@ -41,6 +43,7 @@ impl NoteWindow {
                 // There is no list of notes here.
                 NotePaneEvent::OpenTag(_) => {}
             }),
+            show_problems(&library, window, cx),
             cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
         ];
         save_when_closed(&note, window, cx);
@@ -96,7 +99,10 @@ impl NoteWindow {
 }
 
 impl Render for NoteWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let covered = window.has_active_dialog(cx);
+        self.note
+            .update(cx, |note, cx| note.set_covered(covered, cx));
         let page = self.note.read(cx).page();
         let title = page.and_then(|page| self.library.read(cx).title(page));
         v_flex()
@@ -149,6 +155,34 @@ pub(crate) fn focus_for(link: PageLink, is_untitled: bool) -> FocusOnOpen {
         None if is_untitled => FocusOnOpen::Title,
         None => FocusOnOpen::Text,
     }
+}
+
+/// Tells the user in this window when something with the notes went wrong.
+pub(crate) fn show_problems<T: 'static>(
+    library: &Entity<Library>,
+    window: &Window,
+    cx: &mut Context<T>,
+) -> Subscription {
+    cx.subscribe_in(library, window, |_, _, event, window, cx| {
+        let notification = match event {
+            LibraryEvent::SaveFailed => Notification::error(
+                "Your last change could not be saved. Check that the disk isn't full.",
+            )
+            .id::<LibraryEvent>(),
+            LibraryEvent::Notice(text) => {
+                // Every window hears of it, but the user is in this one.
+                if !window.is_window_active() {
+                    return;
+                }
+                Notification::warning(text.clone()).id::<Library>()
+            }
+            LibraryEvent::ContentChanged { .. }
+            | LibraryEvent::SyncedChanged { .. }
+            | LibraryEvent::TagReplaced { .. }
+            | LibraryEvent::MissingPageMade { .. } => return,
+        };
+        window.push_notification(notification, cx);
+    })
 }
 
 /// Saves the open note when the user closes its window.

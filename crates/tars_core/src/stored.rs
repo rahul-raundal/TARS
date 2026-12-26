@@ -1,17 +1,29 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Block, BlockId, BlockKind, Level, PageId, PageRole, RichText, TextKind, Tint,
-    block::DEFAULT_ICON,
+    Block, BlockId, BlockKind, Bookmark, CodeView, Embed, Level, Media, PageId, PageRole, RichText,
+    Span, SyncId, SyncRole, Table, TextKind, Tint, block::DEFAULT_ICON,
 };
 
 /// Version 1 had no formatting. Version 2 added `formats`. Version 3 added every
 /// kind of block except paragraphs, and colours. Version 4 added mentions and
-/// blocks that are pages.
-const VERSION: u32 = 4;
+/// blocks that are pages. Version 5 added tables, columns, synced blocks, code,
+/// captions, pictures, files, bookmarks, contents and breadcrumbs.
+const VERSION: u32 = 5;
 const DIVIDER: &str = "divider";
 const SUB_PAGE: &str = "page";
 const PAGE_LINK: &str = "page_link";
+const COLUMNS: &str = "columns";
+const COLUMN: &str = "column";
+const TABLE: &str = "table";
+const ROW: &str = "table_row";
+const SYNCED: &str = "synced";
+const CONTENTS: &str = "contents";
+const BREADCRUMB: &str = "breadcrumb";
+const MEDIA: &str = "media";
+const BOOKMARK: &str = "bookmark";
+const EMBED: &str = "embed";
+const EQUATION: &str = "equation";
 
 /// A block as it is written in the database and on the clipboard. The ID is kept
 /// separately.
@@ -24,7 +36,7 @@ pub struct StoredBlock {
     pub body: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Body {
     v: u32,
     #[serde(flatten)]
@@ -43,6 +55,53 @@ struct Body {
     page: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+    /// How wide a column is compared with the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    share: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    table: Option<StoredTable>,
+    /// How many columns and rows a merged cell covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    span: Option<(usize, usize)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sync: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wrap: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media: Option<Media>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bookmark: Option<Bookmark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    embed: Option<Embed>,
+    /// A formula in LaTeX.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    /// How a diagram is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    view: Option<StoredView>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredView {
+    Code,
+    Preview,
+    Split,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredTable {
+    widths: Vec<u32>,
+    #[serde(default)]
+    header_row: bool,
+    #[serde(default)]
+    header_column: bool,
+    #[serde(default)]
+    fit_width: bool,
 }
 
 impl StoredBlock {
@@ -54,12 +113,7 @@ impl StoredBlock {
             v: VERSION,
             text: block.text().cloned(),
             color: block.tint,
-            level: None,
-            checked: None,
-            open: None,
-            icon: None,
-            page: None,
-            title: None,
+            ..Body::default()
         };
         let kind = match &block.kind {
             BlockKind::Unknown { kind, body } => {
@@ -70,6 +124,44 @@ impl StoredBlock {
                 });
             }
             BlockKind::Divider => DIVIDER,
+            BlockKind::Columns => COLUMNS,
+            BlockKind::Column { share } => {
+                body.share = Some(*share);
+                COLUMN
+            }
+            BlockKind::Table(table) => {
+                body.table = Some(StoredTable {
+                    widths: table.widths.clone(),
+                    header_row: table.header_row,
+                    header_column: table.header_column,
+                    fit_width: table.fit_width,
+                });
+                TABLE
+            }
+            BlockKind::Row => ROW,
+            BlockKind::Synced { sync, role } => {
+                body.sync = Some(sync.to_string());
+                body.original = Some(*role == SyncRole::Original);
+                SYNCED
+            }
+            BlockKind::Contents => CONTENTS,
+            BlockKind::Breadcrumb => BREADCRUMB,
+            BlockKind::Media(media) => {
+                body.media = Some(media.as_ref().clone());
+                MEDIA
+            }
+            BlockKind::Bookmark(bookmark) => {
+                body.bookmark = Some(bookmark.as_ref().clone());
+                BOOKMARK
+            }
+            BlockKind::Embed(embed) => {
+                body.embed = Some(embed.as_ref().clone());
+                EMBED
+            }
+            BlockKind::Equation(source) => {
+                body.source = Some(source.to_string());
+                EQUATION
+            }
             BlockKind::Page { page, title, role } => {
                 body.page = Some(page.to_string());
                 body.title = Some(title.to_string());
@@ -104,6 +196,25 @@ impl StoredBlock {
                     body.icon = Some(icon.to_string());
                     "callout"
                 }
+                TextKind::Code {
+                    language,
+                    wrap,
+                    view,
+                } => {
+                    body.language = Some(language.to_string());
+                    body.wrap = Some(*wrap);
+                    body.view = Some(match view {
+                        CodeView::Code => StoredView::Code,
+                        CodeView::Preview => StoredView::Preview,
+                        CodeView::Split => StoredView::Split,
+                    });
+                    "code"
+                }
+                TextKind::Cell(span) => {
+                    body.span = (*span != Span::ONE).then_some((span.columns, span.rows));
+                    "cell"
+                }
+                TextKind::Caption => "caption",
             },
         };
         Ok(Self {
@@ -137,8 +248,36 @@ impl StoredBlock {
 
 /// `None` if a needed part is missing or not understood.
 fn read(kind: &str, body: Body) -> Option<BlockKind> {
-    if kind == DIVIDER {
-        return Some(BlockKind::Divider);
+    match kind {
+        DIVIDER => return Some(BlockKind::Divider),
+        COLUMNS => return Some(BlockKind::Columns),
+        COLUMN => return Some(BlockKind::Column { share: body.share? }),
+        ROW => return Some(BlockKind::Row),
+        CONTENTS => return Some(BlockKind::Contents),
+        BREADCRUMB => return Some(BlockKind::Breadcrumb),
+        MEDIA => return Some(BlockKind::Media(Box::new(body.media?))),
+        BOOKMARK => return Some(BlockKind::Bookmark(Box::new(body.bookmark?))),
+        EMBED => return Some(BlockKind::Embed(Box::new(body.embed?))),
+        EQUATION => return Some(BlockKind::Equation(body.source?.into())),
+        TABLE => {
+            let table = body.table?;
+            return Some(BlockKind::Table(Table {
+                widths: table.widths,
+                header_row: table.header_row,
+                header_column: table.header_column,
+                fit_width: table.fit_width,
+            }));
+        }
+        SYNCED => {
+            let sync: SyncId = body.sync?.parse().ok()?;
+            let role = if body.original? {
+                SyncRole::Original
+            } else {
+                SyncRole::Copy
+            };
+            return Some(BlockKind::Synced { sync, role });
+        }
+        _ => {}
     }
     let role = match kind {
         SUB_PAGE => Some(PageRole::SubPage),
@@ -177,6 +316,20 @@ fn read(kind: &str, body: Body) -> Option<BlockKind> {
         "callout" => TextKind::Callout {
             icon: body.icon.as_deref().unwrap_or(DEFAULT_ICON).into(),
         },
+        "code" => TextKind::Code {
+            language: body.language?.into(),
+            wrap: body.wrap?,
+            view: body.view.map_or(CodeView::Split, |view| match view {
+                StoredView::Code => CodeView::Code,
+                StoredView::Preview => CodeView::Preview,
+                StoredView::Split => CodeView::Split,
+            }),
+        },
+        "cell" => TextKind::Cell(body.span.map_or(Span::ONE, |(columns, rows)| Span {
+            columns: columns.max(1),
+            rows: rows.max(1),
+        })),
+        "caption" => TextKind::Caption,
         _ => return None,
     };
     Some(BlockKind::Text {
@@ -261,7 +414,7 @@ mod tests {
     fn what_cannot_be_read_is_kept_unchanged() {
         for (kind, body) in [
             ("hologram", r#"{"v":3,"text":"a"}"#),
-            ("paragraph", r#"{"v":5,"text":"a"}"#),
+            ("paragraph", r#"{"v":6,"text":"a"}"#),
             ("page", r#"{"v":4,"page":"x","title":"a"}"#),
             (
                 "paragraph",

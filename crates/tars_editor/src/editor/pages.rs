@@ -19,6 +19,8 @@ pub(super) enum Target {
     /// A title without a page, and where it is.
     NoPage(Position, std::sync::Arc<str>),
     Tag(Tag),
+    /// An equation and where it is.
+    Equation(Position, std::sync::Arc<str>),
 }
 
 /// Text that the user is looking for on this page.
@@ -158,7 +160,8 @@ impl Editor {
         changed.extend(moved);
         for block in &changed {
             if let Some(row) = self.row_of(*block) {
-                self.list.remeasure_items(row..row + 1);
+                let item = self.item_of(row);
+                self.list.remeasure_items(item..item + 1);
             }
         }
         if !changed.is_empty() {
@@ -179,6 +182,7 @@ impl Editor {
             Target::Web(link) => cx.open_url(&link),
             Target::Page(link) => cx.emit(EditorEvent::OpenPage(link)),
             Target::Tag(tag) => cx.emit(EditorEvent::OpenTag(tag)),
+            Target::Equation(at, source) => self.edit_equation_at(at, &source, cx),
             Target::NoPage(at, title) => {
                 let Some(host) = self.host.clone() else {
                     return;
@@ -215,7 +219,7 @@ impl Editor {
     }
 
     /// Opens the toggles that hide a block.
-    fn open_around(&mut self, block: usize, cx: &mut Context<Self>) {
+    pub(super) fn open_around(&mut self, block: usize, cx: &mut Context<Self>) {
         let around: Vec<_> = self.document.ancestors(block).collect();
         for around in around {
             self.set_open(around, true, cx);
@@ -261,7 +265,11 @@ impl Editor {
         let Some(host) = self.host.clone() else {
             return;
         };
-        let blocks = self.targets();
+        let blocks: Vec<_> = self
+            .targets()
+            .into_iter()
+            .map(|block| self.document.unit(block))
+            .collect();
         let mut made = Vec::new();
         self.edit(window, cx, |document, selection| {
             document.turn_into_pages(&blocks, selection, |title, inside| {
@@ -433,6 +441,19 @@ impl Editor {
 fn page_in(block: &Block) -> Option<PageLink> {
     match &block.kind {
         BlockKind::Page { page, .. } => Some(PageLink::page(*page)),
-        BlockKind::Text { .. } | BlockKind::Divider | BlockKind::Unknown { .. } => None,
+        BlockKind::Text { .. }
+        | BlockKind::Divider
+        | BlockKind::Columns
+        | BlockKind::Column { .. }
+        | BlockKind::Table(_)
+        | BlockKind::Row
+        | BlockKind::Synced { .. }
+        | BlockKind::Contents
+        | BlockKind::Breadcrumb
+        | BlockKind::Media(_)
+        | BlockKind::Bookmark(_)
+        | BlockKind::Embed(_)
+        | BlockKind::Equation(_)
+        | BlockKind::Unknown { .. } => None,
     }
 }

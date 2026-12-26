@@ -2,19 +2,26 @@
 
 use std::{ops::Range, sync::Arc};
 
-use emojis::{Emoji, EmojiVersion};
+use emojis::Emoji;
 use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, MouseMoveEvent, ScrollHandle,
     ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
     rems, uniform_list,
 };
 use tars_core::{
-    BlockId, Color, EditKind, Level, MENTION, Mark, Mention, NewBlock, PageId, PageLink, PageRole,
-    Position, Tag, TextKind, Tint, date_label, suggest_dates,
+    Align, Block, BlockId, BlockKind, Bookmark, CodeView, Color, EditKind, Embed, Level, Line,
+    MENTION, Mark, Media, MediaKind, Mention, NewBlock, PageId, PageLink, PageRole, Place,
+    Position, Shape, SyncRole, Table, TableSize, Tag, TextKind, Tint, date_label, suggest_dates,
 };
 
-use super::{Editor, pages::is_in_word, view::Popup};
-use crate::{actions::*, movement};
+use super::{
+    Ask, Editor,
+    media::MediaCommand,
+    pages::is_in_word,
+    tables::{TableCommand, TablePart},
+    view::Popup,
+};
+use crate::{actions::*, emoji::find_emojis, movement};
 
 /// Longer text after `/` or `:` is not a search.
 const LONGEST_QUERY: usize = 30;
@@ -31,11 +38,14 @@ const EMOJI_CELL: f32 = 2.1;
 pub(super) enum MenuPlace {
     Text(Position),
     Selection,
+    /// The first line of a block.
     Row(BlockId),
+    /// A cell, or a block that is not text.
+    Block(BlockId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MenuKind {
+pub(super) enum MenuKind {
     /// Opened by `/` at this place. What follows is the search.
     Commands(Position),
     /// Opened by `:` at this place.
@@ -59,6 +69,18 @@ enum MenuKind {
     MoveTo,
     /// Picks the icon of a callout.
     Icon(BlockId),
+    /// What can be done with a part of a table.
+    Table(BlockId, TablePart),
+    /// What can be done with a picture or file.
+    Media(BlockId),
+    /// What can be done with a bookmark or web page.
+    Web(BlockId),
+    /// What can be done with synced blocks.
+    Synced(BlockId),
+    /// Picks the language of some code.
+    Language(BlockId),
+    /// What a pasted web address, which ends at the cursor, can be.
+    Pasted(Position),
     Actions,
     Colors,
 }
@@ -72,7 +94,17 @@ impl MenuKind {
             Self::Pages { at, trigger } => Some((at, trigger)),
             Self::Mentions(at) => Some((at, "@")),
             Self::Tags(at) => Some((at, "#")),
-            Self::PageBlock | Self::MoveTo | Self::Icon(_) | Self::Actions | Self::Colors => None,
+            Self::PageBlock
+            | Self::MoveTo
+            | Self::Icon(_)
+            | Self::Table(..)
+            | Self::Media(_)
+            | Self::Web(_)
+            | Self::Synced(_)
+            | Self::Language(_)
+            | Self::Pasted(_)
+            | Self::Actions
+            | Self::Colors => None,
         }
     }
 
@@ -91,6 +123,12 @@ impl MenuKind {
             | Self::PageBlock
             | Self::MoveTo
             | Self::Icon(_)
+            | Self::Table(..)
+            | Self::Media(_)
+            | Self::Web(_)
+            | Self::Synced(_)
+            | Self::Language(_)
+            | Self::Pasted(_)
             | Self::Actions
             | Self::Colors => query.len() <= LONGEST_QUERY,
         }
@@ -145,6 +183,34 @@ enum Command {
     CopyBlockLink,
     /// Types something that opens a menu.
     Type(&'static str),
+    /// Adds a block and asks what it should show.
+    InsertAndAsk(BlockKind),
+    InlineEquation,
+    Sync,
+    Table(BlockId, TableCommand),
+    Media(BlockId, MediaCommand),
+    Language(BlockId, SharedString),
+    Caption(BlockId),
+    WebAddress(BlockId),
+    /// Shows a web page live, or as a card.
+    WebAs(BlockId, WebAs),
+    CopySynced(BlockId),
+    Unsync(BlockId),
+    /// Leaves a pasted address as it is.
+    KeepAddress,
+    PastedAs(Position, PastedAs),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WebAs {
+    Bookmark,
+    Embed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PastedAs {
+    Mention,
+    Web(WebAs),
 }
 
 #[derive(Debug, Clone)]
@@ -166,7 +232,7 @@ fn kinds() -> [(
     &'static str,
     &'static str,
     &'static str,
-); 13] {
+); 14] {
     let toggle_heading = |level| TextKind::ToggleHeading { level, open: true };
     let to_do = TextKind::ToDo { checked: false };
     let toggle = TextKind::Toggle { open: true };
@@ -229,6 +295,7 @@ fn kinds() -> [(
         ),
         (TextKind::Quote, "Quote", "citation blockquote", "❝", ""),
         (TextKind::callout(), "Callout", "note box info tip", "ⓘ", ""),
+        (TextKind::code(), "Code", "program source ```", "{}", ""),
         (
             toggle_heading(Level::One),
             "Toggle heading 1",
@@ -348,6 +415,373 @@ fn insert_items() -> impl Iterator<Item = Item> {
         .chain([divider, emoji])
 }
 
+/// Blocks that are more than text, for the `/` menu.
+fn rich_items() -> Vec<Item> {
+    let item = |group, label: String, words, symbol, command| Item {
+        group,
+        label,
+        words,
+        symbol,
+        keys: SharedString::default(),
+        command,
+    };
+    let block = |kind| Command::Insert(NewBlock::of(kind));
+    let media = |label: &str, words, symbol, kind| {
+        let command = Command::InsertAndAsk(BlockKind::Media(Box::new(Media::empty(kind))));
+        item("Media", label.into(), words, symbol, command)
+    };
+    let more = "Advanced";
+    let mermaid = TextKind::Code {
+        language: "mermaid".into(),
+        wrap: false,
+        view: CodeView::Split,
+    };
+    let columns = (2..=5).map(|count| {
+        let command = Command::Insert(NewBlock::columns(count));
+        item(
+            "Layout",
+            format!("{count} columns"),
+            "side by side",
+            "▥",
+            command,
+        )
+    });
+    let mut items = vec![
+        item(
+            "Basic blocks",
+            "Table".into(),
+            "grid rows cells simple",
+            "▦",
+            Command::Insert(NewBlock::table()),
+        ),
+        media("Image", "picture photo upload", "▣", MediaKind::Image),
+        media("Video", "film movie mp4", "▶", MediaKind::Video),
+        media("Audio", "sound music mp3", "♪", MediaKind::Audio),
+        media("File", "attachment upload document", "⎙", MediaKind::File),
+        media("PDF", "document pages", "▤", MediaKind::Pdf),
+        item(
+            "Media",
+            "Web bookmark".into(),
+            "link url card site",
+            "⚑",
+            Command::InsertAndAsk(BlockKind::Bookmark(Box::default())),
+        ),
+        item(
+            "Media",
+            "Embed".into(),
+            "web page url live youtube figma maps",
+            "⌗",
+            Command::InsertAndAsk(BlockKind::Embed(Box::new(Embed::new("".into())))),
+        ),
+        item(
+            more,
+            "Block equation".into(),
+            "math latex formula tex",
+            "∑",
+            Command::InsertAndAsk(BlockKind::Equation("".into())),
+        ),
+        item(
+            more,
+            "Table of contents".into(),
+            "outline toc headings",
+            "≡",
+            block(BlockKind::Contents),
+        ),
+        item(
+            more,
+            "Breadcrumb".into(),
+            "path parents",
+            "»",
+            block(BlockKind::Breadcrumb),
+        ),
+        item(
+            more,
+            "Synced block".into(),
+            "copy mirror same",
+            "⟳",
+            Command::Sync,
+        ),
+        item(
+            more,
+            "Mermaid diagram".into(),
+            "code flowchart chart graph",
+            "◇",
+            Command::Insert(NewBlock::Text(mermaid)),
+        ),
+    ];
+    items.extend(columns);
+    items.push(Item {
+        keys: "Ctrl+Shift+E".into(),
+        ..item(
+            "Inline",
+            "Inline equation".into(),
+            "math latex formula tex $$",
+            "√",
+            Command::InlineEquation,
+        )
+    });
+    items
+}
+
+fn sync_item() -> Item {
+    Item {
+        group: "Turn into",
+        ..action("Synced block", "copy mirror", "⟳", "", Command::Sync)
+    }
+}
+
+/// The colours, for whatever `command` changes.
+fn colors_for(command: impl Fn(Option<Tint>) -> Command) -> impl Iterator<Item = Item> {
+    color_items().map(move |item| {
+        let Command::Tint(tint) = item.command else {
+            return item;
+        };
+        Item {
+            command: command(tint),
+            ..item
+        }
+    })
+}
+
+/// What the menu of a part of a table offers.
+fn table_items(
+    id: BlockId,
+    size: TableSize,
+    table: &Table,
+    part: TablePart,
+    merged: bool,
+) -> Vec<Item> {
+    let run = |label: &str, words, symbol, command| {
+        action(label, words, symbol, "", Command::Table(id, command))
+    };
+    let on = |is_on: bool| if is_on { "✓" } else { "" };
+    let settings = [
+        Item {
+            group: "Table",
+            ..run(
+                "Header row",
+                "title",
+                on(table.header_row),
+                TableCommand::HeaderRow,
+            )
+        },
+        Item {
+            group: "Table",
+            ..run(
+                "Header column",
+                "title",
+                on(table.header_column),
+                TableCommand::HeaderColumn,
+            )
+        },
+        Item {
+            group: "Table",
+            ..run(
+                "Fit to page width",
+                "wide",
+                on(table.fit_width),
+                TableCommand::FitWidth,
+            )
+        },
+    ];
+    let end = Place {
+        row: size.rows - 1,
+        column: size.columns - 1,
+    };
+    let (from, to, mut items) = match part {
+        TablePart::Line(line, at) => {
+            let (from, to, before, after) = match line {
+                Line::Row => (
+                    Place { row: at, column: 0 },
+                    Place { row: at, ..end },
+                    "Insert above",
+                    "Insert below",
+                ),
+                Line::Column => (
+                    Place { row: 0, column: at },
+                    Place { column: at, ..end },
+                    "Insert left",
+                    "Insert right",
+                ),
+            };
+            let items = vec![
+                run(before, "add", "+", TableCommand::Insert(line, at)),
+                run(after, "add", "+", TableCommand::Insert(line, at + 1)),
+                run("Duplicate", "copy", "⧉", TableCommand::Duplicate(line, at)),
+                run(
+                    "Clear contents",
+                    "empty",
+                    "⌫",
+                    TableCommand::Clear(from, to),
+                ),
+                run("Delete", "remove", "✕", TableCommand::Remove(line, at)),
+            ];
+            (from, to, items)
+        }
+        TablePart::Cells(from, to) => {
+            let mut items = Vec::new();
+            if from != to {
+                items.push(run(
+                    "Merge cells",
+                    "join",
+                    "⊞",
+                    TableCommand::Merge(from, to),
+                ));
+            }
+            if merged {
+                items.push(run(
+                    "Unmerge cells",
+                    "split",
+                    "⊟",
+                    TableCommand::Unmerge(from),
+                ));
+            }
+            items.push(run(
+                "Clear contents",
+                "empty",
+                "⌫",
+                TableCommand::Clear(from, to),
+            ));
+            (from, to, items)
+        }
+    };
+    items.extend(settings);
+    items.extend(colors_for(move |tint| {
+        Command::Table(id, TableCommand::Tint(from, to, tint))
+    }));
+    items
+}
+
+/// What the menu of a picture or file offers.
+fn media_items(id: BlockId, media: &Media) -> Vec<Item> {
+    let run = |label: &str, words, symbol, command| {
+        action(label, words, symbol, "", Command::Media(id, command))
+    };
+    let on = |is_on: bool| if is_on { "✓" } else { "" };
+    let mut items = Vec::new();
+    let has_size = matches!(media.kind, MediaKind::Image | MediaKind::Video);
+    if media.file.is_some() {
+        items.push(run("Open", "original app", "↗", MediaCommand::Open));
+        items.push(run("Download", "save copy", "↓", MediaCommand::Download));
+        items.push(run("Caption", "text below", "T", MediaCommand::Caption));
+    }
+    if media.kind == MediaKind::Image && media.file.is_some() {
+        items.extend([
+            run(
+                "Full screen",
+                "large zoom space",
+                "⛶",
+                MediaCommand::FullScreen,
+            ),
+            run("Copy picture", "clipboard", "⎘", MediaCommand::CopyPicture),
+            run("Crop", "cut trim", "▣", MediaCommand::Crop),
+            run(
+                "Alt text",
+                "description accessibility",
+                "A",
+                MediaCommand::Alt,
+            ),
+            run("Link", "address url", "↗", MediaCommand::Link),
+        ]);
+        if media.crop.is_some() {
+            items.push(run(
+                "Show whole picture",
+                "uncrop",
+                "▢",
+                MediaCommand::Uncrop,
+            ));
+        }
+    }
+    items.push(run("Replace", "change file", "⇄", MediaCommand::Pick));
+    items.push(run(
+        "Replace from link",
+        "change url",
+        "⇄",
+        MediaCommand::FromLink,
+    ));
+    if has_size {
+        for align in Align::ALL {
+            let label = match align {
+                Align::Left => "Left",
+                Align::Center => "Centre",
+                Align::Right => "Right",
+            };
+            let symbol = on(media.align == align);
+            items.push(Item {
+                group: "Position",
+                ..run(label, "align", symbol, MediaCommand::Align(align))
+            });
+        }
+        if media.width.is_some() {
+            items.push(Item {
+                group: "Position",
+                ..run("Original size", "reset width", "", MediaCommand::OwnSize)
+            });
+        }
+    }
+    if media.kind == MediaKind::Image {
+        for shape in Shape::ALL {
+            let label = match shape {
+                Shape::Rectangle => "Rectangle",
+                Shape::Rounded => "Rounded",
+                Shape::Circle => "Circle",
+            };
+            let symbol = on(media.shape == shape);
+            items.push(Item {
+                group: "Shape",
+                ..run(label, "mask", symbol, MediaCommand::Shape(shape))
+            });
+        }
+    }
+    items
+}
+
+fn web_items(id: BlockId, embeds: bool) -> Vec<Item> {
+    let mut items = vec![if embeds {
+        let command = Command::WebAs(id, WebAs::Bookmark);
+        action("Turn into bookmark", "card", "⚑", "", command)
+    } else {
+        let command = Command::WebAs(id, WebAs::Embed);
+        action("Turn into embed", "live page", "⌗", "", command)
+    }];
+    if embeds {
+        items.push(action(
+            "Caption",
+            "text below",
+            "T",
+            "",
+            Command::Caption(id),
+        ));
+    }
+    items.push(action(
+        "Change address",
+        "url link",
+        "↗",
+        "",
+        Command::WebAddress(id),
+    ));
+    items
+}
+
+fn pasted_items(at: Position) -> Vec<Item> {
+    let item = |label: &str, words, symbol, command| Item {
+        group: "Paste as",
+        ..action(label, words, symbol, "", command)
+    };
+    let web = |web| Command::PastedAs(at, PastedAs::Web(web));
+    vec![
+        item("Web address", "url link", "↗", Command::KeepAddress),
+        item(
+            "Mention",
+            "title name",
+            "@",
+            Command::PastedAs(at, PastedAs::Mention),
+        ),
+        item("Bookmark", "card", "⚑", web(WebAs::Bookmark)),
+        item("Embed", "live page", "⌗", web(WebAs::Embed)),
+    ]
+}
+
 /// Items about other pages, for the `/` menu.
 fn page_items() -> [Item; 4] {
     let item = |group, label: &str, words, symbol, command| Item {
@@ -445,39 +879,6 @@ fn search(items: Vec<Item>, query: &str) -> Vec<Item> {
     found.into_iter().map(|(_, item)| item).collect()
 }
 
-/// The emoji that the fonts of an up to date Windows 11 can draw.
-fn known_emojis() -> impl Iterator<Item = &'static Emoji> {
-    emojis::iter().filter(|emoji| emoji.emoji_version() < EmojiVersion::new(16, 0))
-}
-
-fn search_emojis(query: &str) -> Vec<&'static Emoji> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return known_emojis().collect();
-    }
-    let rank = |emoji: &Emoji| {
-        let starts = emoji.shortcodes().any(|code| code.starts_with(&query));
-        let word = |text: &str| {
-            text.split([' ', '_', '-'])
-                .any(|word| word.to_lowercase().starts_with(&query))
-        };
-        if emoji.shortcodes().any(|code| code == query) {
-            Some(0)
-        } else if starts {
-            Some(1)
-        } else if word(emoji.name()) || emoji.shortcodes().any(word) {
-            Some(2)
-        } else {
-            None
-        }
-    };
-    let mut found: Vec<_> = known_emojis()
-        .filter_map(|emoji| Some((rank(emoji)?, emoji)))
-        .collect();
-    found.sort_by_key(|(rank, _)| *rank);
-    found.into_iter().map(|(_, emoji)| emoji).collect()
-}
-
 impl Menu {
     fn new(kind: MenuKind, place: MenuPlace) -> Self {
         Self {
@@ -497,12 +898,18 @@ impl Menu {
             MenuKind::PageBlock
             | MenuKind::MoveTo
             | MenuKind::Icon(_)
+            | MenuKind::Table(..)
+            | MenuKind::Media(_)
+            | MenuKind::Web(_)
+            | MenuKind::Synced(_)
+            | MenuKind::Language(_)
             | MenuKind::Actions
             | MenuKind::Colors => true,
             MenuKind::Commands(_)
             | MenuKind::Emoji { .. }
             | MenuKind::Pages { .. }
             | MenuKind::Mentions(_)
+            | MenuKind::Pasted(_)
             | MenuKind::Tags(_) => false,
         }
     }
@@ -543,7 +950,7 @@ fn mention_page(page: PageId, title: Arc<str>) -> Command {
 }
 
 impl Editor {
-    fn open_menu(&mut self, kind: MenuKind, place: MenuPlace, cx: &mut Context<Self>) {
+    pub(super) fn open_menu(&mut self, kind: MenuKind, place: MenuPlace, cx: &mut Context<Self>) {
         self.menu = Some(Menu::new(kind, place));
         self.search_menu(cx);
         cx.notify();
@@ -770,9 +1177,16 @@ impl Editor {
             MenuKind::Commands(_)
             | MenuKind::Emoji { .. }
             | MenuKind::Icon(_)
+            | MenuKind::Table(..)
+            | MenuKind::Media(_)
+            | MenuKind::Web(_)
+            | MenuKind::Synced(_)
+            | MenuKind::Language(_)
+            | MenuKind::Pasted(_)
             | MenuKind::Actions
             | MenuKind::Colors => None,
         };
+        let about_block = self.items_for_block(menu.kind);
         let has_pages = self.host.is_some();
         let has_text = self.chosen.is_none() && !self.selection.is_cursor();
         let callout = self.targets().into_iter().any(|block| {
@@ -791,10 +1205,18 @@ impl Editor {
             | MenuKind::Tags(_)
             | MenuKind::PageBlock
             | MenuKind::MoveTo => Items::Commands(about_pages.unwrap_or_default()),
+            MenuKind::Table(..)
+            | MenuKind::Media(_)
+            | MenuKind::Web(_)
+            | MenuKind::Synced(_)
+            | MenuKind::Language(_)
+            | MenuKind::Pasted(_) => Items::Commands(search(about_block, query)),
             MenuKind::Commands(_) => {
                 let items = insert_items()
+                    .chain(rich_items())
                     .chain(page_items().into_iter().filter(|_| has_pages))
                     .chain(turn_into_items())
+                    .chain([sync_item()])
                     .chain(has_pages.then(turn_into_page))
                     .chain(action_items())
                     .chain(page_actions().into_iter().filter(|_| has_pages))
@@ -805,6 +1227,7 @@ impl Editor {
                 let icon = action("Change icon", "emoji", "☺", "", Command::ChangeIcon);
                 let link = action("Link", "address url", "↗", "Ctrl+K", Command::Link);
                 let items = turn_into_items()
+                    .chain([sync_item()])
                     .chain(has_pages.then(turn_into_page))
                     .chain(callout.then_some(icon))
                     .chain(has_text.then_some(link))
@@ -819,21 +1242,145 @@ impl Editor {
                 let is_search =
                     query.starts_with(|char: char| char.is_alphabetic()) && !query.contains(' ');
                 if asked_for && query.is_empty() || is_search {
-                    Items::Emojis(search_emojis(query))
+                    Items::Emojis(find_emojis(query))
                 } else {
                     Items::Emojis(Vec::new())
                 }
             }
-            MenuKind::Icon(_) => Items::Emojis(search_emojis(query)),
+            MenuKind::Icon(_) => Items::Emojis(find_emojis(query)),
         };
         menu.highlighted = 0;
         menu.scroll_to_highlighted();
+    }
+
+    /// What the menu of one block offers.
+    fn items_for_block(&self, kind: MenuKind) -> Vec<Item> {
+        let block_of = |id| {
+            let index = self.document.index_of(id)?;
+            Some((index, &self.document.blocks()[index]))
+        };
+        let items = match kind {
+            MenuKind::Table(id, part) => block_of(id).and_then(|(index, _)| {
+                let size = self.document.table_at(index)?;
+                let merged = match part {
+                    TablePart::Cells(from, _) => {
+                        let span = self.document.blocks()[size.cell(from)].span();
+                        (span.rows, span.columns) != (1, 1)
+                    }
+                    TablePart::Line(..) => false,
+                };
+                Some(table_items(
+                    id,
+                    size,
+                    self.document.table(index)?,
+                    part,
+                    merged,
+                ))
+            }),
+            MenuKind::Media(id) => block_of(id).and_then(|(_, block)| match &block.kind {
+                BlockKind::Media(media) => Some(media_items(id, media)),
+                _ => None,
+            }),
+            MenuKind::Web(id) => block_of(id)
+                .map(|(_, block)| web_items(id, matches!(block.kind, BlockKind::Embed(_)))),
+            MenuKind::Synced(id) => block_of(id).and_then(|(_, block)| {
+                let (_, role) = block.synced()?;
+                let label = match role {
+                    SyncRole::Original => "Unsync all",
+                    SyncRole::Copy => "Unsync",
+                };
+                Some(vec![
+                    action("Copy and sync", "again", "⎘", "", Command::CopySynced(id)),
+                    action(label, "ordinary", "⊘", "", Command::Unsync(id)),
+                ])
+            }),
+            MenuKind::Language(id) => {
+                let names = tars_media::languages();
+                let item = |name: &'static str| Item {
+                    group: "Language",
+                    ..action(name, "", "", "", Command::Language(id, name.into()))
+                };
+                Some(
+                    ["Plain text", "Mermaid"]
+                        .into_iter()
+                        .chain(names)
+                        .map(item)
+                        .collect(),
+                )
+            }
+            MenuKind::Pasted(at) => Some(pasted_items(at)),
+            MenuKind::Commands(_)
+            | MenuKind::Emoji { .. }
+            | MenuKind::Pages { .. }
+            | MenuKind::Mentions(_)
+            | MenuKind::Tags(_)
+            | MenuKind::PageBlock
+            | MenuKind::MoveTo
+            | MenuKind::Icon(_)
+            | MenuKind::Actions
+            | MenuKind::Colors => None,
+        };
+        items.unwrap_or_default()
+    }
+
+    /// Asks what a web address that was just pasted at `from` should be.
+    pub(super) fn offer_address(
+        &mut self,
+        from: Position,
+        _address: &Arc<str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(MenuKind::Pasted(from), MenuPlace::Text(from), cx);
+    }
+
+    /// The menu for what is under the pointer.
+    pub(super) fn right_click(
+        &mut self,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.menu = None;
+        if !self.can_edit() || self.marked.is_some() {
+            return;
+        }
+        let Some(row) = self.row_at(event.position) else {
+            return;
+        };
+        let block = self.rows[row].block;
+        let id = self.rows[row].id;
+        if self.cell_at(row).is_some() {
+            let is_selected = self.targets().contains(&block);
+            if !is_selected && let Some(at) = self.position_at(event.position) {
+                self.move_to(at, false, window, cx);
+            }
+            self.reveal = false;
+            return self.open_cell_menu(block, cx);
+        }
+        let kind = match &self.block_of(row).kind {
+            BlockKind::Media(media) if media.file.is_some() => Some(MenuKind::Media(id)),
+            BlockKind::Bookmark(bookmark) if !bookmark.url.is_empty() => Some(MenuKind::Web(id)),
+            BlockKind::Embed(embed) if !embed.url.is_empty() => Some(MenuKind::Web(id)),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return self.open_menu(kind, MenuPlace::Block(id), cx);
+        }
+        let is_selected = self.chosen.is_some() && self.is_chosen(row)
+            || !self.selection.is_cursor() && self.targets().contains(&block);
+        if !is_selected {
+            self.choose_blocks(&[block], cx);
+        }
+        self.reveal = false;
+        self.open_actions(cx);
     }
 
     pub(super) fn key_context(&self) -> &'static str {
         match self.menu.as_ref().filter(|menu| menu.is_visible()) {
             Some(menu) if menu.is_grid() => "Editor EditorMenu EditorGrid",
             Some(_) => "Editor EditorMenu",
+            None if self.chosen_picture().is_some() => "Editor EditorPicture",
             None => EDITOR,
         }
     }
@@ -968,6 +1515,7 @@ impl Editor {
                 return self.insert_mention(typed, Mention::Page { link, title }, window, cx);
             }
             Command::NewPage => return self.add_page(&typed, window, cx),
+            Command::InsertAndAsk(kind) => return self.insert_and_ask(&typed, kind, window, cx),
             _ => {}
         }
         if typed.start < typed.end {
@@ -977,7 +1525,25 @@ impl Editor {
             Command::Insert(_)
             | Command::Mention(_)
             | Command::MentionNewPage(_)
+            | Command::InsertAndAsk(_)
+            | Command::KeepAddress
             | Command::NewPage => {}
+            Command::InlineEquation => self.ask_equation(cx),
+            Command::Sync => self.sync_blocks(window, cx),
+            Command::Table(id, command) => self.run_on_table(id, command, window, cx),
+            Command::Media(id, command) => self.run_on_media(id, command, window, cx),
+            Command::Language(id, name) => self.set_language(id, &name, window, cx),
+            Command::Caption(id) => self.add_caption(id, window, cx),
+            Command::WebAddress(id) => {
+                let url = self.address_of(id);
+                self.ask(Ask::WebAddress(id), &url, id, cx);
+            }
+            Command::WebAs(id, new) => {
+                self.turn_web_into(id, new == WebAs::Embed, window, cx);
+            }
+            Command::CopySynced(id) => self.copy_synced(id, window, cx),
+            Command::Unsync(id) => self.unsync(id, window, cx),
+            Command::PastedAs(from, new) => self.turn_pasted_into(from, new, window, cx),
             Command::TurnIntoPage => self.turn_into_page(&TurnIntoPage, window, cx),
             Command::PickPage => {
                 let at = MenuPlace::Text(self.selection.head);
@@ -1021,6 +1587,80 @@ impl Editor {
                     asked_for: true,
                 };
                 self.open_menu(kind, MenuPlace::Text(at), cx);
+            }
+        }
+    }
+
+    fn address_of(&self, id: BlockId) -> Arc<str> {
+        let block = self.document.index_of(id);
+        block
+            .and_then(|block| match &self.document.blocks()[block].kind {
+                BlockKind::Bookmark(bookmark) => Some(bookmark.url.clone()),
+                BlockKind::Embed(embed) => Some(embed.url.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Adds a block that shows nothing yet, and asks what it should show.
+    fn insert_and_ask(
+        &mut self,
+        typed: &Range<Position>,
+        kind: BlockKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ask: Option<fn(BlockId) -> Ask> = match &kind {
+            BlockKind::Equation(_) => Some(Ask::Equation),
+            BlockKind::Bookmark(_) | BlockKind::Embed(_) => Some(Ask::WebAddress),
+            _ => None,
+        };
+        let block = Block::new(kind);
+        let id = block.id;
+        self.edit(window, cx, |document, selection| {
+            document.insert_new(typed, NewBlock::Blocks(vec![block]), selection)
+        });
+        if let Some(ask) = ask {
+            // The block has no place until it was drawn once.
+            cx.on_next_frame(window, move |this, _, cx| this.ask(ask(id), "", id, cx));
+        }
+    }
+
+    /// Makes something else of a web address that was just pasted.
+    fn turn_pasted_into(
+        &mut self,
+        from: Position,
+        new: PastedAs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let link = self
+            .document
+            .text(from.block)
+            .and_then(|text| text.link_at(from.offset));
+        let Some((range, url)) = link else {
+            return;
+        };
+        let range = Position::new(from.block, from.offset.max(range.start))
+            ..Position::new(from.block, range.end);
+        match new {
+            PastedAs::Mention => self.mention_web_page(range, &url, window, cx),
+            PastedAs::Web(web) => {
+                let kind = match web {
+                    WebAs::Bookmark => BlockKind::Bookmark(Box::new(Bookmark {
+                        url: url.clone(),
+                        ..Bookmark::default()
+                    })),
+                    WebAs::Embed => BlockKind::Embed(Box::new(Embed::new(url.clone()))),
+                };
+                let block = Block::new(kind);
+                let id = block.id;
+                self.edit(window, cx, |document, selection| {
+                    document.insert_new(&range, NewBlock::Blocks(vec![block]), selection)
+                });
+                if web == WebAs::Bookmark {
+                    self.read_bookmark(id, &url, window, cx);
+                }
             }
         }
     }
@@ -1288,7 +1928,7 @@ mod tests {
 
     #[test]
     fn emoji_without_a_picture_are_left_out() {
-        let all = search_emojis("");
+        let all = find_emojis("");
         assert!(all.len() > 1_500);
         assert!(!all.iter().any(|emoji| emoji.as_str() == "\u{1fae9}"));
     }
@@ -1328,9 +1968,9 @@ mod tests {
 
     #[test]
     fn emoji_search_knows_common_names() {
-        assert_eq!(search_emojis("tada")[0].as_str(), "🎉");
-        assert_eq!(search_emojis("rocket")[0].as_str(), "🚀");
-        assert!(search_emojis("qqqq").is_empty());
-        assert!(search_emojis("").len() > 1_000);
+        assert_eq!(find_emojis("tada")[0].as_str(), "🎉");
+        assert_eq!(find_emojis("rocket")[0].as_str(), "🚀");
+        assert!(find_emojis("qqqq").is_empty());
+        assert!(find_emojis("").len() > 1_000);
     }
 }

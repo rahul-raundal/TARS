@@ -226,6 +226,7 @@ mod tests {
                 title: index.to_string().into(),
                 created: Timestamp::from_second(i64::try_from(index).unwrap()).unwrap(),
                 tags: Vec::new(),
+                files: Vec::new(),
                 links: Vec::new(),
                 hidden: false,
             })

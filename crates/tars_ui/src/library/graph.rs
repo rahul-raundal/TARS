@@ -4,7 +4,8 @@ use std::{collections::HashSet, sync::Arc};
 
 use gpui::Context;
 use tars_core::{
-    FolderId, LinkKind, NoteSummary, OutgoingLink, PageId, PageLink, is_inside, is_same_title,
+    FolderId, LinkKind, NoteSummary, OutgoingLink, PageFileKind, PageId, PageLink, is_inside,
+    is_same_title,
 };
 use tars_graph::{GraphPage, GraphTarget};
 use tars_store::Result;
@@ -71,6 +72,12 @@ impl Library {
                 title: note.display_title().into(),
                 created: note.created_at,
                 tags: note.tags.clone(),
+                files: self
+                    .files_on(note.id)
+                    .iter()
+                    .filter(|file| matches!(file.kind, PageFileKind::Media(_)))
+                    .filter_map(|file| Some((file.hash.clone()?, file.title.clone())))
+                    .collect(),
                 links: self
                     .links
                     .get(&note.id)

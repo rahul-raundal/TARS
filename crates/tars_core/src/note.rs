@@ -1,9 +1,9 @@
-use std::cmp::Reverse;
+use std::{cmp::Reverse, sync::Arc};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{Checklist, FolderId, PageId, SmartRules, Tag};
+use crate::{Checklist, Color, FileHash, FolderId, PageId, SmartRules, Tag};
 
 /// What the notes list needs to know about a note, without its content.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,40 @@ pub struct NoteSummary {
     pub opened_at: Option<Timestamp>,
     pub tags: Vec<Tag>,
     pub checklist: Checklist,
+    pub icon: Option<PageIcon>,
+    pub cover: Option<Cover>,
+    /// The first picture in the note.
+    pub thumbnail: Option<FileHash>,
+}
+
+/// The small picture beside a page's title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageIcon {
+    Emoji(Arc<str>),
+    /// One of the icons that come with Tars, by its name.
+    Symbol {
+        name: Arc<str>,
+        color: Option<Color>,
+    },
+    Image(FileHash),
+}
+
+/// The wide picture above a page's title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cover {
+    pub picture: CoverPicture,
+    /// Which part of a tall picture is shown, in thousandths from the top.
+    #[serde(default)]
+    pub position: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverPicture {
+    /// One of the colours that come with Tars, by its number.
+    Gradient(u8),
+    Image(FileHash),
 }
 
 /// How a page is shown. It does not change the text.
@@ -77,6 +111,9 @@ impl NoteSummary {
             opened_at: None,
             tags: Vec::new(),
             checklist: Checklist::None,
+            icon: None,
+            cover: None,
+            thumbnail: None,
         }
     }
 

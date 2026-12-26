@@ -7,12 +7,12 @@ use std::{
 };
 
 use gpui::{
-    Anchor, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, Focusable as _, Pixels,
-    Point, Rems, SharedString, Subscription, Task, Window, anchored, canvas, deferred, div,
-    prelude::*, px, rems,
+    Anchor, AnyElement, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, Focusable as _,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rems, SharedString, Subscription,
+    Task, Window, anchored, canvas, deferred, div, prelude::*, px, rems,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, Sizable as _, Theme,
+    ActiveTheme as _, Icon, Sizable as _, Theme, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -22,18 +22,24 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 use tars_core::{
-    Block, BlockId, Document, PageId, PageLink, PageLook, Tag, count_text, find_missing_page,
-    preview, relabel, replace_tag,
+    Block, BlockId, Cover, CoverPicture, Document, PageIcon, PageId, PageLink, PageLook, SyncId,
+    Tag, count_text, find_missing_page, preview, relabel, replace_tag,
 };
-use tars_editor::{Editor, EditorEvent, LinkRequest};
+use tars_editor::{Editor, EditorEvent, LinkRequest, Question};
+use tars_store::Copies;
 
 use crate::{
+    ask_prompt::{AskClosed, AskPrompt},
     dates,
     find_bar::{FindBar, FindClosed},
+    icons::page_icon,
     library::{Library, LibraryEvent},
     link_prompt::{LinkPrompt, LinkPromptEvent},
+    outline::Outline,
+    page_head::{PagePicker, PickerClosed, PickerKind, render_cover},
     page_host::LibraryHost,
     page_options::page_menu,
+    picture_view::{PictureClosed, PictureView},
     settings::NoteDate,
     theme,
 };
@@ -42,6 +48,12 @@ use crate::{
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 /// Space that the title's own box adds around its text, in rems.
 const TITLE_PADDING: f32 = 0.65;
+const COVER_HEIGHT: Rems = Rems(9.);
+/// The areas that show more buttons while the mouse is over them.
+const HEAD: &str = "page-head";
+const COVER: &str = "page-cover";
+/// The key context of an open menu.
+const MENU: &str = "PopupMenu";
 /// Rem size that note text sizes are relative to.
 const REM: f32 = 16.;
 
@@ -77,6 +89,14 @@ enum OpenNote {
     },
 }
 
+/// The cover's picture while the user drags it to show another part.
+struct CoverMove {
+    /// In thousandths from the top.
+    position: u16,
+    /// Where the mouse went down, and the position then.
+    drag: Option<(Pixels, u16)>,
+}
+
 enum SaveState {
     Saved,
     /// Edited, and saved when the timer ends.
@@ -101,11 +121,20 @@ pub(crate) struct NotePane {
     /// Notes edited earlier, kept so undo still works after coming back.
     edited_before: HashMap<PageId, Document>,
     link_prompt: Option<(Entity<LinkPrompt>, Subscription)>,
+    ask_prompt: Option<(Entity<AskPrompt>, Subscription)>,
+    picker: Option<(Entity<PagePicker>, Subscription)>,
+    /// Where the pickers open: the bottom left of the icon and the title.
+    picker_place: Point<Pixels>,
+    picture: Option<(Entity<PictureView>, Subscription)>,
+    cover_move: Option<CoverMove>,
+    outline: Entity<Outline>,
+    /// Whether the window shows something else over the note, or instead of it.
+    is_covered: bool,
     find: Option<(Entity<FindBar>, Subscription)>,
     page_menu: Option<(Entity<PopupMenu>, Subscription)>,
     /// Where the page menu opens: the bottom right of its button.
     page_menu_place: Point<Pixels>,
-    _subscriptions: [Subscription; 9],
+    _subscriptions: [Subscription; 10],
 }
 
 impl EventEmitter<NotePaneEvent> for NotePane {}
@@ -123,6 +152,7 @@ impl NotePane {
         let host = Rc::new(LibraryHost {
             library: library.clone(),
             page: host_page.clone(),
+            files: library.read(cx).files(),
         });
         editor.update(cx, |editor, _| editor.set_host(host));
         let editor_focus = editor.focus_handle(cx);
@@ -135,7 +165,12 @@ impl NotePane {
             }),
             cx.subscribe_in(&library, window, Self::library_event),
             // Other windows and the sidebar work with what is saved.
-            cx.on_blur(&editor_focus, window, |this, _, cx| this.save(cx)),
+            cx.on_blur(&editor_focus, window, |this, _, cx| {
+                this.save(cx);
+                // A menu may have opened over a web page.
+                cx.notify();
+            }),
+            cx.on_focus(&editor_focus, window, |_, _, cx| cx.notify()),
             cx.on_blur(&title_focus, window, |this, _, cx| this.save(cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -163,12 +198,26 @@ impl NotePane {
                 EditorEvent::LeftTop => {
                     this.title.update(cx, |title, cx| title.focus(window, cx));
                 }
+                EditorEvent::Ask(question) => this.ask(question.clone(), window, cx),
+                EditorEvent::ShowPicture { file, alt } => {
+                    let alt = alt.clone().map(SharedString::from);
+                    let picture = cx.new(|cx| {
+                        PictureView::new(this.library.clone(), file.clone(), alt, window, cx)
+                    });
+                    this.show_picture(picture, window, cx);
+                }
+                EditorEvent::EndSync {
+                    block,
+                    sync,
+                    deletes,
+                } => this.confirm_end_sync(*block, *sync, *deletes, window, cx),
             }),
             cx.on_app_quit(|this, cx| {
                 this.save(cx);
                 async {}
             }),
         ];
+        let outline = cx.new(|cx| Outline::new(editor.clone(), cx));
         Self {
             library,
             note: OpenNote::None,
@@ -179,6 +228,13 @@ impl NotePane {
             editor,
             edited_before: HashMap::new(),
             link_prompt: None,
+            ask_prompt: None,
+            picker: None,
+            picker_place: Point::default(),
+            picture: None,
+            cover_move: None,
+            outline,
+            is_covered: false,
             find: None,
             page_menu: None,
             page_menu_place: Point::default(),
@@ -250,6 +306,10 @@ impl NotePane {
     /// Empties the editor, keeping the note's undo history for later.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.link_prompt = None;
+        self.ask_prompt = None;
+        self.picker = None;
+        self.picture = None;
+        self.cover_move = None;
         self.page_menu = None;
         let blank = Document::new(Vec::new());
         let old = self.editor.update(cx, |editor, cx| editor.open(blank, cx));
@@ -323,7 +383,18 @@ impl NotePane {
             return;
         };
         match event {
-            LibraryEvent::SaveFailed => {}
+            LibraryEvent::SaveFailed | LibraryEvent::Notice(_) => {}
+            LibraryEvent::SyncedChanged { changed, by } => {
+                if *by != Some(cx.entity_id()) {
+                    self.editor.update(cx, |editor, cx| {
+                        for (sync, blocks) in changed {
+                            editor.update_synced(*sync, blocks, cx);
+                        }
+                        editor.relabel(cx);
+                    });
+                    self.sub_pages = self.sub_pages_now(cx);
+                }
+            }
             LibraryEvent::ContentChanged { page, by } => {
                 if *page == open && *by != Some(cx.entity_id()) {
                     self.reload(open, window, cx);
@@ -529,6 +600,7 @@ impl NotePane {
         let Some(saved) = saved else {
             return;
         };
+        // Detached, so other pages still hear of it if this pane closes.
         cx.spawn(async move |this, cx| {
             if let Err(error) = saved.await {
                 tracing::error!(
@@ -561,6 +633,369 @@ impl NotePane {
         });
         self.link_prompt = Some((prompt, subscription));
         cx.notify();
+    }
+
+    fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = cx.new(|cx| AskPrompt::new(question, self.editor.clone(), window, cx));
+        let subscription = cx.subscribe_in(&prompt, window, |this, _, AskClosed, window, cx| {
+            this.ask_prompt = None;
+            this.editor
+                .update(cx, |editor, cx| editor.focus(window, cx));
+            cx.notify();
+        });
+        self.ask_prompt = Some((prompt, subscription));
+        cx.notify();
+    }
+
+    fn show_picture(
+        &mut self,
+        picture: Entity<PictureView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let subscription =
+            cx.subscribe_in(&picture, window, |this, _, PictureClosed, window, cx| {
+                this.picture = None;
+                this.editor
+                    .update(cx, |editor, cx| editor.focus(window, cx));
+                cx.notify();
+            });
+        self.picture = Some((picture, subscription));
+        cx.notify();
+    }
+
+    /// Hides live web pages while the window shows something else.
+    pub(crate) fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
+        if self.is_covered != covered {
+            self.is_covered = covered;
+            self.cover_web_pages(false, cx);
+        }
+    }
+
+    fn cover_web_pages(&self, has_menu: bool, cx: &mut Context<Self>) {
+        let covered = has_menu
+            || self.is_covered
+            || self.link_prompt.is_some()
+            || self.ask_prompt.is_some()
+            || self.picker.is_some()
+            || self.picture.is_some()
+            || self.page_menu.is_some()
+            || self.find.is_some();
+        self.editor
+            .update(cx, |editor, cx| editor.cover_web_pages(covered, cx));
+    }
+
+    // Synced blocks
+
+    /// Explains what happens to the other places before the original goes.
+    pub(crate) fn confirm_end_sync(
+        &self,
+        block: BlockId,
+        sync: SyncId,
+        deletes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let library = self.library.read(cx);
+        let pages = library.synced_elsewhere(sync, self.page());
+        let here = self
+            .editor
+            .read(cx)
+            .document()
+            .synced()
+            .filter(|(_, other, _)| *other == sync)
+            .count()
+            .saturating_sub(1);
+        let places = places_label(here, pages);
+        let pane = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let button = |id: &'static str, label: &'static str, deletes_copies| {
+                let pane = pane.clone();
+                Button::new(id).label(label).on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    // An error here only means the window is closing.
+                    pane.update(cx, |pane, cx| {
+                        pane.end_sync(block, sync, deletes, deletes_copies, window, cx);
+                    })
+                    .ok();
+                })
+            };
+            let (title, text) = if deletes {
+                (
+                    "Delete the original synced block?",
+                    format!(
+                        "Its content also shows {places}. Keep it there as ordinary blocks that \
+                         no longer change together, or delete it everywhere."
+                    ),
+                )
+            } else {
+                (
+                    "Stop syncing everywhere?",
+                    format!(
+                        "Its content also shows {places}. Every place keeps it as ordinary \
+                         blocks, which no longer change together."
+                    ),
+                )
+            };
+            let buttons = h_flex()
+                .w_full()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("cancel-end-sync")
+                        .label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .when(deletes, |row| {
+                    row.child(button("delete-copies", "Delete everywhere", true).danger())
+                })
+                .child(if deletes {
+                    button("keep-copies", "Keep the copies", false).primary()
+                } else {
+                    button("unsync-all", "Stop syncing", false).primary()
+                });
+            dialog
+                .title(title)
+                .child(div().text_sm().child(text))
+                .footer(buttons)
+        });
+    }
+
+    pub(crate) fn end_sync(
+        &mut self,
+        block: BlockId,
+        sync: SyncId,
+        deletes_original: bool,
+        deletes_copies: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The other pages take the content as it is now.
+        self.save(cx);
+        let copies = if deletes_copies {
+            Copies::Delete
+        } else {
+            Copies::Keep
+        };
+        let page = self.page();
+        self.library
+            .update(cx, |library, cx| library.end_sync(sync, copies, page, cx));
+        self.editor.update(cx, |editor, cx| {
+            editor.end_sync(sync, block, deletes_original, deletes_copies, window, cx);
+        });
+        // At once, so that what is stored fits together.
+        self.edited(cx);
+        self.save(cx);
+    }
+
+    // Icon and cover
+
+    pub(crate) fn pick(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        let OpenNote::Ready { page } = self.note else {
+            return;
+        };
+        let place = self.picker_place;
+        let library = self.library.clone();
+        let picker = cx.new(|cx| PagePicker::new(library, page, kind, place, window, cx));
+        let subscription = cx.subscribe_in(&picker, window, |this, _, PickerClosed, window, cx| {
+            this.picker = None;
+            this.editor
+                .update(cx, |editor, cx| editor.focus(window, cx));
+            cx.notify();
+        });
+        self.picker = Some((picker, subscription));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn is_picking(&self) -> bool {
+        self.picker.is_some()
+    }
+
+    fn finish_cover_move(&mut self, keep: bool, cx: &mut Context<Self>) {
+        let Some(moved) = self.cover_move.take() else {
+            return;
+        };
+        if keep && let OpenNote::Ready { page } = self.note {
+            self.library.update(cx, |library, cx| {
+                let cover = library.note(page).and_then(|note| note.cover.clone());
+                if let Some(mut cover) = cover {
+                    cover.position = moved.position;
+                    library.set_cover(page, Some(cover), cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    fn cover(
+        &self,
+        cover: &Cover,
+        read_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut shown = cover.clone();
+        if let Some(moved) = &self.cover_move {
+            shown.position = moved.position;
+        }
+        let library = self.library.clone();
+        let picture = library.update(cx, |library, cx| render_cover(&shown, library, window, cx));
+        let button = |id: &'static str, label: &'static str| {
+            Button::new(id).xsmall().secondary().label(label)
+        };
+        let buttons = h_flex()
+            .debug_selector(|| "cover-buttons".into())
+            .absolute()
+            .bottom_2()
+            .right_4()
+            .gap_1()
+            .map(|row| {
+                if self.cover_move.is_some() {
+                    return row
+                        .occlude()
+                        .child(button("save-cover", "Save position").on_click(
+                            cx.listener(|this, _, _, cx| this.finish_cover_move(true, cx)),
+                        ))
+                        .child(button("cancel-cover", "Cancel").on_click(
+                            cx.listener(|this, _, _, cx| this.finish_cover_move(false, cx)),
+                        ));
+                }
+                let position = cover.position;
+                // Blocking the mouse here would end the hover that shows them.
+                row.invisible()
+                    .group_hover(COVER, |row| row.visible())
+                    .child(button("change-cover", "Change cover").on_click(
+                        cx.listener(|this, _, window, cx| this.pick(PickerKind::Cover, window, cx)),
+                    ))
+                    .when(matches!(cover.picture, CoverPicture::Image(_)), |row| {
+                        row.child(button("move-cover", "Reposition").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.cover_move = Some(CoverMove {
+                                    position,
+                                    drag: None,
+                                });
+                                cx.notify();
+                            },
+                        )))
+                    })
+            });
+        div()
+            .id("cover")
+            .debug_selector(|| "cover".into())
+            .group(COVER)
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(COVER_HEIGHT)
+            .overflow_hidden()
+            .child(picture)
+            .when(self.cover_move.is_some(), |area| {
+                area.cursor_row_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                            if let Some(moved) = &mut this.cover_move {
+                                moved.drag = Some((event.position.y, moved.position));
+                            }
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        let Some(moved) = &mut this.cover_move else {
+                            return;
+                        };
+                        match moved.drag {
+                            Some((from, start)) if event.dragging() => {
+                                let height = COVER_HEIGHT.to_pixels(window.rem_size());
+                                moved.position =
+                                    moved_cover(start, event.position.y - from, height);
+                                cx.notify();
+                            }
+                            Some(_) => moved.drag = None,
+                            None => {}
+                        }
+                    }))
+            })
+            .when(!read_only, |area| area.child(buttons))
+    }
+
+    /// The icon, and buttons to add what the page doesn't have yet.
+    fn icon_row(
+        &self,
+        icon: Option<&PageIcon>,
+        has_cover: bool,
+        read_only: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let pane = cx.entity();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                pane.update(cx, |pane, _| pane.picker_place = bounds.bottom_left());
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let muted = cx.theme().muted_foreground;
+        let hover = cx.theme().accent;
+        let picture = icon.map(|icon| {
+            let library = self.library.read(cx);
+            page_icon(Some(icon), 2.75, muted, library, cx)
+        });
+        let button = |id: &'static str, name, label: &'static str, kind| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(name))
+                .label(label)
+                .text_color(muted)
+                .on_click(cx.listener(move |this, _, window, cx| this.pick(kind, window, cx)))
+        };
+        h_flex()
+            .relative()
+            .min_h(rems(1.5))
+            .px(Rems(TITLE_PADDING))
+            .gap_2()
+            .items_end()
+            .child(measure)
+            .children(picture.map(|picture| {
+                div()
+                    .id("page-icon")
+                    .p_1()
+                    .rounded(cx.theme().radius)
+                    .child(picture)
+                    .when(!read_only, |area| {
+                        area.cursor_pointer()
+                            .hover(move |area| area.bg(hover))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pick(PickerKind::Icon, window, cx);
+                            }))
+                    })
+            }))
+            .when(!read_only, |row| {
+                row.child(
+                    h_flex()
+                        .gap_1()
+                        .invisible()
+                        .group_hover(HEAD, |row| row.visible())
+                        .when(icon.is_none(), |row| {
+                            row.child(button(
+                                "add-icon",
+                                IconName::FaceSlightlySmiling,
+                                "Add icon",
+                                PickerKind::Icon,
+                            ))
+                        })
+                        .when(!has_cover, |row| {
+                            row.child(button(
+                                "add-cover",
+                                IconName::Image,
+                                "Add cover",
+                                PickerKind::Cover,
+                            ))
+                        }),
+                )
+            })
     }
 
     pub(crate) fn find_in_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -618,6 +1053,9 @@ impl NotePane {
             .absolute()
             .right_2()
             .top_2()
+            // It can be over a cover of any colour.
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().background.opacity(0.7))
             .child(
                 canvas(
                     move |bounds, _, cx| {
@@ -666,14 +1104,17 @@ impl NotePane {
 
     /// The pages around this one, and whether it is locked.
     fn top_line(&self, page: PageId, cx: &mut Context<Self>) -> impl IntoElement {
-        let around: Vec<(PageId, SharedString)> = self
-            .library
-            .read(cx)
+        let muted = cx.theme().muted_foreground;
+        let library = self.library.read(cx);
+        let around: Vec<(PageId, SharedString, Option<AnyElement>)> = library
             .ancestors(page)
             .into_iter()
-            .map(|note| (note.id, note.display_title().to_owned().into()))
+            .map(|note| {
+                let icon = note.icon.as_ref();
+                let icon = icon.map(|icon| page_icon(Some(icon), 0.85, muted, library, cx));
+                (note.id, note.display_title().to_owned().into(), icon)
+            })
             .collect();
-        let muted = cx.theme().muted_foreground;
         let locked = self.is_locked(page, cx).then(|| {
             Button::new("locked")
                 .ghost()
@@ -686,14 +1127,15 @@ impl NotePane {
                         .update(cx, |library, cx| library.toggle_lock(page, cx));
                 }))
         });
-        let crumbs = around.into_iter().flat_map(|(id, title)| {
-            let crumb = div()
+        let crumbs = around.into_iter().flat_map(|(id, title, icon)| {
+            let crumb = h_flex()
                 .id(SharedString::from(format!("crumb-{id}")))
                 .max_w(rems(10.))
-                .truncate()
+                .gap_1()
                 .cursor_pointer()
                 .hover(|crumb| crumb.underline())
-                .child(title)
+                .children(icon)
+                .child(div().min_w_0().truncate().child(title))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(NotePaneEvent::OpenPage(PageLink::page(id)));
                 }));
@@ -794,7 +1236,14 @@ impl NotePane {
 }
 
 impl Render for NotePane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The window can't be asked before it was drawn once.
+        let has_menu = self.editor.read(cx).has_web_pages()
+            && window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains(MENU));
+        self.cover_web_pages(has_menu, cx);
         let page = match &self.note {
             OpenNote::None => return Self::message("No note selected", cx),
             // Loading takes a moment at most, so a label would only flicker.
@@ -805,22 +1254,26 @@ impl Render for NotePane {
         let deleted = self.is_deleted(page, cx);
         let read_only = self.is_read_only(page, cx);
         let text_size = text_size(&self.library, cx);
-        let look = self
-            .library
-            .read(cx)
+        let library = self.library.read(cx);
+        let shows_outline = library.settings().show_outline;
+        let (look, icon, cover) = library
             .note(page)
-            .map(|note| note.look)
+            .map(|note| (note.look, note.icon.clone(), note.cover.clone()))
             .unwrap_or_default();
         let style = theme::editor(text_size, look, cx);
         let editor = self.editor.read(cx);
         let readable = editor.document().is_editable();
         let scroll = editor.list_state().clone();
 
+        let has_cover = cover.is_some();
+        let cover = cover.map(|cover| self.cover(&cover, read_only, window, cx));
+
         v_flex()
             .size_full()
             .relative()
-            .pt_3()
+            .when(!has_cover, |pane| pane.pt_3())
             .gap_2()
+            .children(cover)
             .child(self.top_line(page, cx))
             .when(deleted, |pane| pane.child(self.deleted_banner(page, cx)))
             .when(!readable, |pane| {
@@ -834,12 +1287,14 @@ impl Render for NotePane {
             })
             .child(
                 div()
+                    .group(HEAD)
                     .w_full()
                     .mx_auto()
                     // In line with the text under it.
                     .px(Rems(style.margin.0 - TITLE_PADDING))
                     .when_some(style.column_width(), |title, width| title.max_w(width))
                     .when_some(style.font, |title, font| title.font_family(font))
+                    .child(self.icon_row(icon.as_ref(), has_cover, read_only, cx))
                     .child(
                     Input::new(&self.title)
                         .appearance(false)
@@ -862,6 +1317,7 @@ impl Render for NotePane {
                     .min_h_0()
                     .pb_2()
                     .child(self.editor.clone())
+                    .when(shows_outline, |area| area.child(self.outline.clone()))
                     .vertical_scrollbar(&scroll),
             )
             .child(self.page_options_button(cx))
@@ -871,6 +1327,9 @@ impl Render for NotePane {
                     .map(|(find, _)| div().absolute().right_4().top_10().child(find.clone())),
             )
             .children(self.link_prompt.as_ref().map(|(prompt, _)| prompt.clone()))
+            .children(self.ask_prompt.as_ref().map(|(prompt, _)| prompt.clone()))
+            .children(self.picker.as_ref().map(|(picker, _)| picker.clone()))
+            .children(self.picture.as_ref().map(|(picture, _)| picture.clone()))
             .children(self.page_menu.as_ref().map(|(menu, _)| {
                 deferred(
                     anchored()
@@ -883,6 +1342,29 @@ impl Render for NotePane {
     }
 }
 
+/// Where a dragged cover is, from where it was and how far the mouse went.
+/// Dragging down shows a higher part of the picture.
+fn moved_cover(start: u16, by: Pixels, height: Pixels) -> u16 {
+    let moved = f32::from(start) - by / height * 1000.;
+    moved.clamp(0., 1000.) as u16
+}
+
+/// Where else some synced content is, such as "in 1 other place on this page
+/// and on 2 other pages".
+fn places_label(here: usize, pages: usize) -> String {
+    let plural = |count: usize, one: &str, more: &str| {
+        let noun = if count == 1 { one } else { more };
+        format!("{count} other {noun}")
+    };
+    let here = (here > 0).then(|| format!("in {} on this page", plural(here, "place", "places")));
+    let pages = (pages > 0).then(|| format!("on {}", plural(pages, "page", "pages")));
+    match (here, pages) {
+        (Some(here), Some(pages)) => format!("{here} and {pages}"),
+        (Some(place), None) | (None, Some(place)) => place,
+        (None, None) => "nowhere else".into(),
+    }
+}
+
 /// Copies a link that only works in Tars.
 pub(crate) fn copy_page_link(page: PageId, cx: &gpui::App) {
     cx.write_to_clipboard(ClipboardItem::new_string(PageLink::page(page).to_string()));
@@ -891,4 +1373,27 @@ pub(crate) fn copy_page_link(page: PageId, cx: &gpui::App) {
 /// Size of note text in rems, from the settings.
 fn text_size(library: &Entity<Library>, cx: &gpui::App) -> f32 {
     f32::from(library.read(cx).settings().text_size) / REM
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dragging_a_cover_down_shows_a_higher_part() {
+        assert_eq!(moved_cover(500, px(36.), px(144.)), 250);
+        assert_eq!(moved_cover(500, px(-36.), px(144.)), 750);
+        assert_eq!(moved_cover(100, px(144.), px(144.)), 0);
+        assert_eq!(moved_cover(900, px(-144.), px(144.)), 1000);
+    }
+
+    #[test]
+    fn the_places_of_synced_blocks_are_counted_in_words() {
+        assert_eq!(places_label(0, 1), "on 1 other page");
+        assert_eq!(places_label(2, 0), "in 2 other places on this page");
+        assert_eq!(
+            places_label(1, 3),
+            "in 1 other place on this page and on 3 other pages"
+        );
+    }
 }

@@ -611,6 +611,7 @@ mod tests {
             page: color,
             tag: color,
             missing: color,
+            file: color,
             text: color,
             tints: [color; 9],
         }
@@ -624,6 +625,7 @@ mod tests {
                 title: format!("Page {index}").into(),
                 created: Timestamp::from_second(i64::try_from(index).unwrap()).unwrap(),
                 tags: Vec::new(),
+                files: Vec::new(),
                 links: Vec::new(),
                 hidden: false,
             })

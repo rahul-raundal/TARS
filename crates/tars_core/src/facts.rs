@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, sync::Arc};
 use jiff::civil::Date;
 
 use crate::{
-    Block, BlockId, BlockKind, Mention, PageId, PageLink, PageRole, RichText, Style, Tag, TextKind,
-    date_label,
+    Block, BlockId, BlockKind, FileHash, MediaKind, Mention, PageId, PageLink, PageRole, RichText,
+    StoredFile, Style, SyncId, SyncRole, Tag, TextKind, date_label,
 };
 
 /// What the notes list and the links between pages need from a page's content.
@@ -16,6 +16,41 @@ pub struct PageFacts {
     /// In alphabetical order, without repeats.
     pub tags: Vec<Tag>,
     pub checklist: Checklist,
+    pub files: Vec<PageFile>,
+    /// The synced blocks that the page shows, once for each place.
+    pub synced: Vec<(SyncId, SyncRole)>,
+}
+
+/// A file or web page that a page shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageFile {
+    /// The block that shows it.
+    pub block: BlockId,
+    pub kind: PageFileKind,
+    /// The name of the file or the title of the web page.
+    pub title: Arc<str>,
+    pub hash: Option<FileHash>,
+    /// In bytes, if there is a file.
+    pub size: u64,
+    pub url: Option<Arc<str>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PageFileKind {
+    Media(MediaKind),
+    Website,
+    /// The picture of a website. It is kept but never listed.
+    Preview,
+}
+
+impl PageFacts {
+    /// The picture that stands for the page in lists.
+    pub fn thumbnail(&self) -> Option<&FileHash> {
+        self.files
+            .iter()
+            .find(|file| file.kind == PageFileKind::Media(MediaKind::Image))
+            .and_then(|file| file.hash.as_ref())
+    }
 }
 
 /// A link from one page to another.
@@ -62,17 +97,91 @@ impl PageFacts {
     pub fn new(blocks: &[Block]) -> Self {
         let mut facts = Self::default();
         let mut tags = BTreeSet::new();
+        // Synced blocks are stored apart from the page, with IDs that can
+        // change. Links to them go to the block around them.
+        let mut synced: Option<&Block> = None;
         for block in blocks {
-            facts.read(block, &mut tags);
+            if synced.is_some_and(|around| block.depth <= around.depth) {
+                synced = None;
+            }
+            if let Some(place) = block.synced() {
+                facts.synced.push(place);
+                synced = Some(block);
+            }
+            facts.read(block, synced.unwrap_or(block).id, &mut tags);
         }
         facts.tags = tags.into_iter().collect();
         facts
     }
 
-    fn read(&mut self, block: &Block, tags: &mut BTreeSet<Tag>) {
+    fn read_files(&mut self, block: &Block, place: BlockId) {
+        let preview = |hash: &FileHash| PageFile {
+            block: place,
+            kind: PageFileKind::Preview,
+            title: "".into(),
+            hash: Some(hash.clone()),
+            size: 0,
+            url: None,
+        };
+        let website = |url: &Arc<str>, title: Option<&Arc<str>>| PageFile {
+            block: place,
+            kind: PageFileKind::Website,
+            title: title.unwrap_or(url).clone(),
+            hash: None,
+            size: 0,
+            url: Some(url.clone()),
+        };
+        match &block.kind {
+            BlockKind::Media(media) => {
+                let Some(StoredFile { hash, name, size }) = &media.file else {
+                    return;
+                };
+                self.files.push(PageFile {
+                    block: place,
+                    kind: PageFileKind::Media(media.kind),
+                    title: name.clone(),
+                    hash: Some(hash.clone()),
+                    size: *size,
+                    url: None,
+                });
+            }
+            BlockKind::Bookmark(bookmark) => {
+                self.files
+                    .push(website(&bookmark.url, bookmark.title.as_ref()));
+                let pictures = bookmark.icon.iter().chain(&bookmark.picture);
+                self.files.extend(pictures.map(preview));
+            }
+            BlockKind::Embed(embed) => {
+                self.files.push(website(&embed.url, embed.title.as_ref()));
+            }
+            BlockKind::Text { text, .. } => {
+                for mention in text.mentions() {
+                    if let Mention::Web { url, title, icon } = mention {
+                        self.files.push(website(url, Some(title)));
+                        self.files.extend(icon.iter().map(preview));
+                    }
+                }
+            }
+            BlockKind::Divider
+            | BlockKind::Page { .. }
+            | BlockKind::Columns
+            | BlockKind::Column { .. }
+            | BlockKind::Table(_)
+            | BlockKind::Row
+            | BlockKind::Synced { .. }
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Equation(_)
+            | BlockKind::Unknown { .. } => {}
+        }
+    }
+
+    /// `place` is the block that links and files are said to be in.
+    fn read(&mut self, block: &Block, place: BlockId, tags: &mut BTreeSet<Tag>) {
+        self.read_files(block, place);
         let mut link = |to, title: &Arc<str>, kind| {
             self.links.push(OutgoingLink {
-                block: block.id,
+                block: place,
                 to,
                 title: title.clone(),
                 kind,
@@ -87,7 +196,19 @@ impl PageFacts {
                 };
                 return link(Some(PageLink::page(*page)), title, kind);
             }
-            BlockKind::Divider | BlockKind::Unknown { .. } => return,
+            BlockKind::Divider
+            | BlockKind::Columns
+            | BlockKind::Column { .. }
+            | BlockKind::Table(_)
+            | BlockKind::Row
+            | BlockKind::Synced { .. }
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Media(_)
+            | BlockKind::Bookmark(_)
+            | BlockKind::Embed(_)
+            | BlockKind::Equation(_)
+            | BlockKind::Unknown { .. } => return,
         };
         let mut last_link = None;
         for (range, style) in text.runs() {
@@ -97,7 +218,8 @@ impl PageFacts {
                 }
                 Some(Mention::NoPage { title }) => link(None, title, LinkKind::Mention),
                 Some(Mention::Tag(tag)) => _ = tags.insert(tag.clone()),
-                Some(Mention::Date { .. }) | None => {}
+                Some(Mention::Date { .. } | Mention::Equation { .. } | Mention::Web { .. })
+                | None => {}
             }
             // One link can be several runs, such as when a word in it is bold.
             let is_new = style.link != last_link;
@@ -146,12 +268,27 @@ pub fn relabel(
                         Mention::Date { date, label } => {
                             refresh(label, Some(date_label(*date, today).into()))
                         }
-                        Mention::NoPage { .. } | Mention::Tag(_) => false,
+                        Mention::NoPage { .. }
+                        | Mention::Tag(_)
+                        | Mention::Equation { .. }
+                        | Mention::Web { .. } => false,
                     };
                 }
                 is_changed
             }
-            BlockKind::Divider | BlockKind::Unknown { .. } => false,
+            BlockKind::Divider
+            | BlockKind::Columns
+            | BlockKind::Column { .. }
+            | BlockKind::Table(_)
+            | BlockKind::Row
+            | BlockKind::Synced { .. }
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Media(_)
+            | BlockKind::Bookmark(_)
+            | BlockKind::Embed(_)
+            | BlockKind::Equation(_)
+            | BlockKind::Unknown { .. } => false,
         };
         if is_changed {
             changed.push(index);
@@ -183,7 +320,11 @@ pub fn find_missing_page(
         let missing = match mention {
             Mention::NoPage { title } => Some(title),
             Mention::Page { link, title } if is_gone(link.page) => Some(title),
-            Mention::Page { .. } | Mention::Date { .. } | Mention::Tag(_) => None,
+            Mention::Page { .. }
+            | Mention::Date { .. }
+            | Mention::Tag(_)
+            | Mention::Equation { .. }
+            | Mention::Web { .. } => None,
         };
         if missing.is_some_and(|missing| is_same_title(missing, title)) {
             *mention = Mention::Page {

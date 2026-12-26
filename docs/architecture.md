@@ -11,6 +11,13 @@ This is the plan, and each phase builds part of it. Update this file when a deci
 | Ready-made widgets | `gpui-component` 1.1.0 | Apache-2.0. Requires exactly `gpui` 0.3.0 |
 | Storage | SQLite through `rusqlite`, with FTS5 for search | `rusqlite` 0.44.0 is current, MIT. Use its `bundled` feature, so SQLite is compiled in |
 
+| Equations | `ratex-*` | Draws LaTeX as SVG in under 3 ms |
+| Diagrams | `merman` with `resvg` | Mermaid without a browser, 16 to 66 ms each. Adds minutes to a full build |
+| Code colours | `syntect` with `two-face` | |
+| PDF | `hayro` | Pages take 2 to 11 ms |
+| Video and sound | Windows' own media player | Only the formats that Windows can play |
+| Live web pages | `gpui-webview` 1.1.0 with `wry` | Uses the WebView2 that comes with Windows |
+
 **Checked:** Cargo resolves all three UI crates to a single copy of `gpui` 0.3.0.
 **Checked:** the C++ build tools link Rust programs on this PC, and `rusqlite` with `bundled` includes working FTS5 search.
 **Checked:** a window using all three opens on this PC with Rust 1.101.0, in debug and release builds.
@@ -36,15 +43,18 @@ Tars/
     tars_graph/   graph layout maths and the graph view
     tars_core/    document model, edits, undo, links, Markdown   (no GPUI)
     tars_store/   SQLite, migrations, search, attachments         (no GPUI)
+    tars_media/   equations, diagrams, code colours, PDF, video,
+                  small pictures, downloads                       (no GPUI)
     tars_data/    properties, filters, sorts, formulas            (no GPUI, Phase 7)
   docs/
 ```
 
-- `tars_core`, `tars_store` and `tars_data` must never depend on GPUI. They are tested without a window.
+- `tars_core`, `tars_store`, `tars_media` and `tars_data` must never depend on GPUI. They are tested without a window.
 - In `tars_graph`, the data, layout and camera modules don't import GPUI. Only the view and the drawing do.
 - `tars_core` depends on no other Tars crate.
 - Create a crate when its phase starts, not before. All but `tars_data` exist so far.
-- `deny.toml` lists the crates allowed to use GPUI. Never add `tars_core`, `tars_store` or `tars_data`.
+- `deny.toml` lists the crates allowed to use GPUI. Never add `tars_core`, `tars_store`, `tars_media` or `tars_data`.
+- `tars_media` turns a source or a file into plain pixels. The editor turns those into pictures for the screen.
 
 ## Checks
 
@@ -72,13 +82,15 @@ The app itself can't run in Docker: it needs Windows and Direct3D 11, and the co
 - A page with a block this version can't read is read-only, so editing can't damage it.
 - Links may only be web or email addresses, or pages in Tars. This is checked when a link is made and again when it is clicked.
 - One user action is one transaction, one undo step and one save.
-- Synced blocks are one source block with references to it. Copies are never duplicated data.
+- Columns, tables and synced blocks are containers in the same list. After each change the document repairs them: rows get equal lengths, merged cells stay inside the table, and a single column that is left becomes ordinary blocks.
+- Synced content is stored once. An open page holds the blocks in every place that shows them, and an edit in one place is repeated in the others in the same undo step. Other open pages reload.
+- Deleting the original of synced blocks that other pages show asks first: keep them there as ordinary blocks, or delete them everywhere.
 
 Permanent IDs and operations also leave the door open for sync later. Sync itself is not designed here.
 
 ## Storage
 
-`pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. Columns below that it lacks come with the phase that needs them.
+`pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. `0004_files_and_synced_blocks.sql` added icons, covers, files and synced blocks. Columns below that it lacks come with the phase that needs them.
 
 One database in the user's local app data folder, plus an `attachments` folder with files named by content hash.
 
@@ -86,12 +98,15 @@ One database in the user's local app data folder, plus an `attachments` folder w
 |---|---|
 | `pages` | Title, icon, cover, folder or parent page, created, edited, deleted, last opened, pinned, place among the favourites, checklist state, font, small text, full width, edit lock (P05), encrypted flag (L25) |
 | `folders` | Name, parent, sort settings, and rules when it is a smart folder |
-| `blocks` | Page, position, depth, type, JSON body with a version number. Bodies are version 4, which added mentions and page blocks. Older versions still open |
+| `blocks` | Page, position, depth, type, JSON body with a version number. Bodies are version 5, which added tables, columns, files, web pages, equations and synced blocks. Older versions still open |
 | `settings` | One JSON value for each key |
 | `links` | From page and block, to page (may be empty) and block, typed title, kind. A copy of what is in the blocks |
 | `page_tags` | The tags of each page, also a copy. A tag exists while a page has it, so there is no `tags` table |
 | `page_text` | The text of each page as people read it, for searching |
-| `attachments` | Hash, name, type, size |
+| `attachments` | Hash, size, when it was added, and since when no note uses it |
+| `page_files` | The files and websites of each page with their names, also a copy |
+| `synced`, `synced_blocks` | Content shown in more than one place |
+| `synced_places` | Which pages show it, also a copy |
 | `databases`, `properties`, `property_values`, `views` | Added in Phase 7. Rows are entries in `pages` |
 | `page_versions` | Snapshots, added in Phase 9 |
 | `search` | FTS5 index of `page_text`, kept up to date by triggers |
@@ -99,8 +114,9 @@ One database in the user's local app data folder, plus an `attachments` folder w
 Rules:
 
 - A link to a page that doesn't exist is saved with its typed title and no target. That is what the graph's "existing files only" switch hides.
-- `links`, `page_tags`, `page_text` and the checklist state are rewritten in the same transaction as the blocks they come from.
+- `links`, `page_tags`, `page_text`, `page_files`, `synced_places` and the checklist state are rewritten in the same transaction as the blocks they come from.
 - All windows share one `Library`. A window that saves a note tells the others, which reload it unless the user is typing there.
+- A file that no note has used for 30 days is deleted at the next start, before a note opens. Until then undo and Recently Deleted can bring it back.
 - Use WAL mode with foreign keys on. One background writer owns all writes.
 - Migrations are numbered, only move forward, and each has a test. Back up the database file before migrating.
 - Save within 400 ms of an edit, and always on page switch and on exit. Continuous typing is saved every 400 ms.
@@ -124,6 +140,13 @@ Typing never waits for the disk.
 - A change to the notes marks the graph as out of date. It reads the library again a quarter of a second later, and dots that were there stay where they are.
 - Dots, lines and arrows are small pictures that the graphics card stretches. Drawing 10,000 lines as paths managed 13 frames a second, and as pictures 57.
 
+**Files and web pages**
+
+- Attachments have no extension on disk. To open one in another program, Tars copies it to the temporary folder with its name, read-only. It never opens programs or scripts.
+- Tars contacts a website only when the user adds a link as a bookmark, mention or picture, or clicks "Load this page". Opening a note contacts nothing.
+- A live web page is a Windows control drawn over the window, so Tars hides it while a menu, dialog or another view is open. Links that open a new window go to the browser, and downloads are refused. Cookies are kept in `web` in the data folder.
+- Video frames, PDF pages and drawings are made on other threads and shown as pictures.
+
 ## Performance targets
 
 These are goals I'm proposing. They get measured in the phase that introduces the feature.
@@ -143,6 +166,6 @@ These are goals I'm proposing. They get measured in the phase that introduces th
 | Block editor is hard: IME, selection across blocks, undo | Phase 2 does only this. No extra block types until it is solid. |
 | GPUI is pre-1.0 and changes often | Exact version pins. Upgrades get their own change. |
 | `gpui-component` may lag or change | Wrap its widgets in `tars_ui` so replacing one touches one place. |
-| Equations, Mermaid, video, PDF, web embeds may not work well in GPUI | A short experiment at the start of Phase 6, each with a simple fallback. |
+| Video, sound and web pages use parts of Windows | They sit behind small interfaces in `tars_media` and `tars_ui`, which other systems can fill in later. |
 | Losing notes | Transactions, backups before migration, crash tests from Phase 1. |
 | Scope is very large | Every phase ends with an app you can use. |

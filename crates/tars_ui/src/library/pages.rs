@@ -8,8 +8,8 @@ use std::{
 
 use gpui::{Context, SharedString};
 use tars_core::{
-    Block, BlockId, DateRange, FolderId, LinkKind, NoteSummary, OutgoingLink, PageFacts, PageId,
-    now,
+    Block, BlockId, BlockKind, DateRange, FolderId, LinkKind, NoteSummary, OutgoingLink, PageFacts,
+    PageFileKind, PageId, SyncRole, now,
 };
 use tars_store::{Result, SearchHit, SearchQuery};
 
@@ -33,15 +33,17 @@ pub(crate) enum NoteKind {
     UntickedToDos,
     Links,
     Tags,
+    Attachments,
     Locked,
 }
 
 impl NoteKind {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Checklists,
         Self::UntickedToDos,
         Self::Links,
         Self::Tags,
+        Self::Attachments,
         Self::Locked,
     ];
 
@@ -51,6 +53,7 @@ impl NoteKind {
             Self::UntickedToDos => "Notes with unticked to-dos",
             Self::Links => "Notes with links to other notes",
             Self::Tags => "Notes with tags",
+            Self::Attachments => "Notes with attachments",
             Self::Locked => "Locked notes",
         }
     }
@@ -64,10 +67,17 @@ impl Library {
         let Some(note) = self.notes.get_mut(&page) else {
             return false;
         };
-        let mut changed = note.tags != facts.tags || note.checklist != facts.checklist;
+        let thumbnail = facts.thumbnail();
+        let mut changed = note.tags != facts.tags
+            || note.checklist != facts.checklist
+            || note.thumbnail.as_ref() != thumbnail;
+        note.thumbnail = thumbnail.cloned();
         note.tags = facts.tags;
         note.checklist = facts.checklist;
         changed |= self.set_links(page, facts.links);
+        let old = self.files.insert(page, facts.files);
+        changed |= old.as_ref() != self.files.get(&page);
+        self.synced.insert(page, facts.synced);
         changed
     }
 
@@ -160,9 +170,10 @@ impl Library {
         note.preview = tars_core::preview(&blocks);
         note.tags.clone_from(&facts.tags);
         note.checklist = facts.checklist;
+        note.thumbnail = facts.thumbnail().cloned();
         self.notes.insert(page, note.clone());
-        self.set_links(page, facts.links);
-        self.write(cx, move |database| database.save_note(&note, &blocks));
+        self.set_facts(page, facts);
+        self.write_note(note, blocks, cx);
         self.adopt_pages(page, cx);
         cx.notify();
     }
@@ -304,6 +315,11 @@ impl Library {
                     .get(&note.id)
                     .is_some_and(|links| links.iter().any(|link| link.to.is_some())),
                 NoteKind::Tags => !note.tags.is_empty(),
+                NoteKind::Attachments => self.files.get(&note.id).is_some_and(|files| {
+                    files
+                        .iter()
+                        .any(|file| matches!(file.kind, PageFileKind::Media(_)))
+                }),
                 NoteKind::Locked => note.locked,
             })
     }
@@ -385,6 +401,10 @@ impl Library {
         for block in &mut blocks {
             block.id = BlockId::new();
             block.link_sub_page();
+            // There is only one original.
+            if let BlockKind::Synced { role, .. } = &mut block.kind {
+                *role = SyncRole::Copy;
+            }
         }
         blocks
     }

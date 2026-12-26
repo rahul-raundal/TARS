@@ -56,6 +56,7 @@ crates/
   tars_editor/ block editor
   tars_graph/  graph layout and drawing
   tars_core/   document model, with no UI or storage code
+  tars_media/  equations, diagrams, PDF, video and pictures, with no UI code
   tars_store/  SQLite database, migrations and backups
 docker/        image and script for the container checks
 docs/          product spec, roadmap, architecture

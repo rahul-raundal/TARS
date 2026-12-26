@@ -20,6 +20,7 @@ use tars_store::{SearchHit, SearchOrder, SearchQuery};
 use crate::{
     actions::{self, CloseSearch, NextResult, PreviousResult},
     dates,
+    icons::page_icon,
     library::{Library, NoteKind, SearchFilter, Source},
     theme,
 };
@@ -251,10 +252,9 @@ impl SearchBox {
         self.row(index, cx)
             .items_start()
             .child(
-                Icon::new(IconName::FileText)
-                    .small()
-                    .mt(rems(0.15))
-                    .text_color(muted),
+                div()
+                    .mt(rems(0.1))
+                    .child(page_icon(note.icon.as_ref(), 1., muted, library, cx)),
             )
             .child(
                 v_flex()

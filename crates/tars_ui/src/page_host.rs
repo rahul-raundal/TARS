@@ -1,11 +1,19 @@
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
-use gpui::{App, Entity};
+use gpui::{App, Entity, Task, Window};
 use jiff::civil::Date;
-use tars_core::{Block, BlockId, NoteSummary, PageId, PageLink, Tag};
-use tars_editor::{FoundPage, PageHost};
+use tars_core::{
+    Block, BlockId, Bookmark, FileHash, NoteSummary, PageIcon, PageId, PageLink, StoredFile,
+    SyncId, Tag,
+};
+use tars_editor::{Failure, FoundPage, NewFile, PageHost, WebPage};
+use tars_store::Files;
 
-use crate::{dates, library::Library};
+use crate::{
+    dates,
+    library::{Library, files},
+    web_view,
+};
 
 const PAGES_IN_MENU: usize = 8;
 const TAGS_IN_MENU: usize = 8;
@@ -15,6 +23,8 @@ pub(crate) struct LibraryHost {
     pub library: Entity<Library>,
     /// The page in the editor.
     pub page: Rc<Cell<Option<PageId>>>,
+    /// Kept here too, as the editor asks for paths while the library is busy.
+    pub files: Files,
 }
 
 fn found(library: &Library, note: &NoteSummary) -> FoundPage {
@@ -93,5 +103,59 @@ impl PageHost for LibraryHost {
             page: self.page.get()?,
             block: Some(block),
         })
+    }
+
+    fn pages_around(&self, cx: &App) -> Vec<FoundPage> {
+        let library = self.library.read(cx);
+        let Some(page) = self.page.get().and_then(|page| library.note(page)) else {
+            return Vec::new();
+        };
+        library
+            .ancestors(page.id)
+            .into_iter()
+            .chain([page])
+            .map(|note| found(library, note))
+            .collect()
+    }
+
+    fn icon(&self, page: PageId, cx: &App) -> Option<PageIcon> {
+        self.library.read(cx).note(page)?.icon.clone()
+    }
+
+    fn synced_elsewhere(&self, sync: SyncId, cx: &App) -> usize {
+        self.library
+            .read(cx)
+            .synced_elsewhere(sync, self.page.get())
+    }
+
+    fn file_path(&self, hash: &FileHash) -> Option<PathBuf> {
+        Some(self.files.path(hash))
+    }
+
+    fn add_file(&self, file: NewFile, cx: &mut App) -> Task<Result<StoredFile, Failure>> {
+        self.library
+            .update(cx, |library, cx| library.add_file(file, cx))
+    }
+
+    fn open_file(&self, file: &StoredFile, cx: &mut App) {
+        files::open_file(&self.library, file, cx);
+    }
+
+    fn save_file(&self, file: &StoredFile, cx: &mut App) {
+        files::save_file(&self.library, file, cx);
+    }
+
+    fn read_web_page(&self, url: &str, cx: &mut App) -> Task<Result<Bookmark, Failure>> {
+        self.library
+            .update(cx, |library, cx| library.read_web_page(url.to_owned(), cx))
+    }
+
+    fn show_web_page(
+        &self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<WebPage, Failure> {
+        web_view::open(&self.library, url, window, cx)
     }
 }

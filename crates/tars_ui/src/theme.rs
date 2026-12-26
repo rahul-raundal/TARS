@@ -1,7 +1,7 @@
 use gpui::{App, Hsla, SharedString, hsla, px, rems, rgb};
 use gpui_component::{ActiveTheme as _, Theme, ThemeMode};
-use tars_core::{PageFont, PageLook};
-use tars_editor::EditorStyle;
+use tars_core::{Color, PageFont, PageLook};
+use tars_editor::{CodeColors, EditorStyle};
 use tars_graph::GraphStyle;
 
 use crate::settings::{Settings, ThemeChoice};
@@ -59,12 +59,39 @@ pub(crate) fn accent(cx: &App) -> Hsla {
     }
 }
 
+/// One of Notion's colours, for text and icons.
+pub(crate) fn tint(color: Color, cx: &App) -> Hsla {
+    let tints = if cx.theme().mode.is_dark() {
+        DARK_TEXT
+    } else {
+        LIGHT_TEXT
+    };
+    rgb(tints[color as usize]).into()
+}
+
+/// The colours of code, which stay readable on the grey of a code block.
+fn code_colors(cx: &App) -> CodeColors {
+    let dark = cx.theme().mode.is_dark();
+    let color = |light: u32, on_dark: u32| Hsla::from(rgb(if dark { on_dark } else { light }));
+    CodeColors {
+        comment: color(0x6a737d, 0x8b949e),
+        text: color(0x116329, 0xa5d6a7),
+        number: color(0x0550ae, 0x79c0ff),
+        keyword: color(0xcf222e, 0xff7b72),
+        function: color(0x8250df, 0xd2a8ff),
+        kind: color(0x953800, 0xffa657),
+        name: color(0x0550ae, 0x79c0ff),
+        added: color(0x116329, 0x7ee787),
+        removed: color(0xcf222e, 0xff7b72),
+    }
+}
+
 /// Colours of the graph.
 pub(crate) fn graph(cx: &App) -> GraphStyle {
     let theme = cx.theme();
     let dark = theme.mode.is_dark();
     let tints = if dark { DARK_TEXT } else { LIGHT_TEXT }.map(|color| rgb(color).into());
-    let [.., green, _, _, _, _] = tints;
+    let [_, _, _, yellow, green, ..] = tints;
     let mix = |amount| theme.background.blend(theme.foreground.opacity(amount));
     GraphStyle {
         background: theme.background,
@@ -72,6 +99,7 @@ pub(crate) fn graph(cx: &App) -> GraphStyle {
         highlight: accent(cx),
         page: mix(if dark { 0.65 } else { 0.55 }),
         tag: green,
+        file: yellow,
         missing: mix(if dark { 0.33 } else { 0.28 }),
         text: theme.foreground,
         tints,
@@ -124,6 +152,10 @@ pub(crate) fn editor(text_size: f32, look: PageLook, cx: &App) -> EditorStyle {
         } else {
             hsla(4. / 360., 0.70, 0.45, 1.)
         },
+        code_colors: code_colors(cx),
+        danger: theme.danger,
+        synced: hsla(4. / 360., 0.75, 0.62, 1.),
+        is_dark: dark,
         code_background: theme.muted,
         code_font: theme.mono_font_family.clone(),
         text_tints: text_tints.map(|color| rgb(color).into()),

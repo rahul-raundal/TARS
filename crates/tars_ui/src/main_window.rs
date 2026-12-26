@@ -19,15 +19,16 @@ use tars_core::{PageId, PageLink, Tag, TagFilter};
 use crate::{
     actions::{
         self, CopyPageLink, FindInPage, GoBack, GoForward, GoUp, NewNote, NewWindow, OpenGraph,
-        OpenPageOptions, OpenSearch, ResetZoom, ToggleLocalGraph, ToggleSidebar, ToggleTheme,
-        ZoomIn, ZoomOut,
+        OpenPageOptions, OpenSearch, ResetZoom, ToggleAttachments, ToggleLocalGraph, ToggleSidebar,
+        ToggleTheme, ZoomIn, ZoomOut,
     },
+    attachments::{Attachments, AttachmentsEvent},
     gallery::{CardOpened, Gallery},
     graph_panel::{GraphPanel, GraphPanelEvent, Scope},
     history::History,
-    library::{Library, LibraryEvent, Source},
+    library::{Library, Source},
     note_pane::{FocusOnOpen, NotePane, NotePaneEvent},
-    note_window::{focus_for, save_when_closed},
+    note_window::{focus_for, save_when_closed, show_problems},
     notes_list::{NotesList, NotesListEvent},
     search_box::{SearchBox, SearchBoxEvent},
     settings::{NotesView, Settings, ThemeChoice},
@@ -49,6 +50,8 @@ pub struct MainWindow {
     local_graph: Entity<GraphPanel>,
     /// Whether the gallery is hidden behind a note that was opened from it.
     note_covers_gallery: bool,
+    /// Shown instead of the notes while it is open.
+    attachments: Option<(Entity<Attachments>, Subscription)>,
     history: History,
     search: Option<(Entity<SearchBox>, Subscription)>,
     sidebar_columns: Entity<ResizableState>,
@@ -105,23 +108,13 @@ impl MainWindow {
                     .update(cx, |graph, cx| graph.follow(page, cx));
             }),
             cx.observe(&library, Self::library_changed),
-            cx.subscribe_in(&library, window, |_, _, event, window, cx| match event {
-                LibraryEvent::SaveFailed => window.push_notification(
-                    Notification::error(
-                        "Your last change could not be saved. Check that the disk isn't full.",
-                    )
-                    .id::<LibraryEvent>(),
-                    cx,
-                ),
-                LibraryEvent::ContentChanged { .. }
-                | LibraryEvent::TagReplaced { .. }
-                | LibraryEvent::MissingPageMade { .. } => {}
-            }),
+            show_problems(&library, window, cx),
             cx.subscribe_in(
                 &sidebar,
                 window,
                 |this, _, PlaceChanged(place), window, cx| {
                     this.note_covers_gallery = false;
+                    this.attachments = None;
                     match place {
                         Place::Notes(source) => this.show(source, cx),
                         Place::Graph => {
@@ -150,6 +143,7 @@ impl MainWindow {
             graph,
             local_graph,
             note_covers_gallery: false,
+            attachments: None,
             history,
             search: None,
             sidebar_columns: cx.new(|_| ResizableState::default()),
@@ -273,6 +267,7 @@ impl MainWindow {
             self.go_to_place(&Source::AllNotes, cx);
         }
         self.note_covers_gallery = true;
+        self.attachments = None;
         self.history.visit(link.page);
         self.note.update(cx, |note, cx| {
             note.open(Some(link.page), focus, window, cx);
@@ -354,6 +349,32 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Shows or hides everything that is attached to the notes of this place.
+    fn toggle_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attachments.take().is_none() {
+            // What was just added belongs in it too.
+            self.note.update(cx, |note, cx| note.save(cx));
+            let source = match self.sidebar.read(cx).place() {
+                Place::Notes(source) => source.clone(),
+                Place::Graph => {
+                    self.go_to_place(&Source::AllNotes, cx);
+                    Source::AllNotes
+                }
+            };
+            let library = self.library.clone();
+            let view = cx.new(|cx| Attachments::new(library, source, cx));
+            let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+                this.attachments = None;
+                if let AttachmentsEvent::Show(link) = event {
+                    this.open_page(*link, window, cx);
+                }
+                cx.notify();
+            });
+            self.attachments = Some((view, subscription));
+        }
+        cx.notify();
+    }
+
     fn toggle_local_graph(&self, cx: &mut Context<Self>) {
         self.change_settings(cx, |settings| {
             settings.local_graph_open = !settings.local_graph_open;
@@ -423,6 +444,18 @@ impl MainWindow {
                         .child(
                             button("notes-view", view_icon, view_tooltip)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_view(cx))),
+                        )
+                        .child(
+                            button(
+                                "attachments",
+                                IconName::Paperclip,
+                                "Show or hide attachments (Ctrl+Shift+A)",
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_attachments(window, cx);
+                                },
+                            )),
                         )
                         .child(
                             button(
@@ -513,8 +546,21 @@ impl MainWindow {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hides_note = match self.sidebar.read(cx).place() {
+            Place::Notes(_) => {
+                self.attachments.is_some()
+                    || (self.applied.notes_view == NotesView::Gallery && !self.note_covers_gallery)
+            }
+            Place::Graph => true,
+        };
+        let covered = hides_note || self.search.is_some() || window.has_active_dialog(cx);
+        self.note
+            .update(cx, |note, cx| note.set_covered(covered, cx));
         let content = match self.sidebar.read(cx).place() {
+            Place::Notes(_) if let Some((attachments, _)) = &self.attachments => {
+                attachments.clone().into_any_element()
+            }
             Place::Notes(_) => match self.applied.notes_view {
                 NotesView::List => self.notes_area(cx).into_any_element(),
                 NotesView::Gallery if self.note_covers_gallery => self.note_with_graph(cx),
@@ -598,6 +644,9 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &ToggleLocalGraph, _, cx| {
                 this.toggle_local_graph(cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleAttachments, window, cx| {
+                this.toggle_attachments(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
                 this.open_search(window, cx);
             }))
@@ -663,11 +712,15 @@ fn open_window(library: Entity<Library>, cx: &mut App) -> Task<Result<WindowHand
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
-    use tars_core::{Level, NoteSummary, PageFont, TextKind, plain_text, text_for_other_apps};
+    use tars_core::{
+        Block, BlockKind, Cover, CoverPicture, Level, Media, NoteSummary, PageFont, PageIcon,
+        SyncId, SyncRole, TextKind, plain_text, text_for_other_apps,
+    };
+    use tars_editor::NewFile;
     use tars_store::{LibraryData, Store};
 
     use super::*;
-    use crate::settings::NewNoteStyle;
+    use crate::{page_head::PickerKind, settings::NewNoteStyle};
 
     /// A window on a database in a temporary folder.
     struct Harness {
@@ -933,8 +986,8 @@ mod tests {
         window.write_note("Plan", "two words");
         // The first item is the default font, so the second is Serif.
         window.keys("ctrl-shift-o down down enter");
-        // Below full width are lock, favourite, copy link and new window.
-        window.keys("ctrl-shift-o up up up up up enter");
+        // Below full width are outline, lock, favourite, copy link and new window.
+        window.keys("ctrl-shift-o up up up up up up enter");
         let look = window.saved_note("Plan").look;
         assert_eq!(look.font, PageFont::Serif);
         assert!(look.full_width && !look.small_text);
@@ -1204,6 +1257,53 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn the_outline_stays_open_under_the_mouse(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Trip", "# Flights");
+        window.keys("enter");
+        window.cx.simulate_input("# Hotels");
+        window.settle();
+        let none = gpui::Modifiers::default();
+        let lines = window.cx.debug_bounds("outline").unwrap().center();
+        assert!(window.cx.debug_bounds("outline-list").is_none());
+        // The list takes the place of the lines, so the mouse is then over it.
+        for _ in 0..3 {
+            window.cx.simulate_mouse_move(lines, None, none);
+            window.settle();
+            assert!(window.cx.debug_bounds("outline-list").is_some());
+        }
+        window.cx.simulate_mouse_move(at((5., 300.)), None, none);
+        window.settle();
+        assert!(window.cx.debug_bounds("outline-list").is_none());
+    }
+
+    #[gpui::test]
+    async fn the_cover_can_be_changed_with_the_mouse(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Trip", "sea");
+        window.wait_for_autosave();
+        let page = window.saved_note("Trip").id;
+        let cover = Cover {
+            picture: CoverPicture::Gradient(1),
+            position: 0,
+        };
+        window.update_library(|library, cx| library.set_cover(page, Some(cover), cx));
+        let none = gpui::Modifiers::default();
+        let picture = window.cx.debug_bounds("cover").unwrap().center();
+        window.cx.simulate_mouse_move(picture, None, none);
+        let button = window.cx.debug_bounds("cover-buttons").unwrap().center();
+        // The buttons stay while the mouse is over them.
+        window.cx.simulate_mouse_move(button, None, none);
+        window.settle();
+        window.cx.simulate_click(button, none);
+        window.settle();
+        let is_picking = window
+            .view
+            .read_with(&window.cx, |view, cx| view.note.read(cx).is_picking());
+        assert!(is_picking);
+    }
+
+    #[gpui::test]
     async fn the_graph_icon_opens_the_graph(cx: &mut TestAppContext) {
         let mut window = Harness::new(cx).await;
         window
@@ -1420,6 +1520,215 @@ mod tests {
         window.focus_text();
         window.cx.simulate_input("x");
         assert_eq!(plain_text(&window.blocks()).len(), 5);
+    }
+
+    /// Opens a window on two pages that show the same line, "One" being the
+    /// original.
+    async fn with_synced_pages(cx: &mut TestAppContext) -> Harness {
+        let mut window = Harness::new(cx).await;
+        let sync = SyncId::new();
+        for (title, role) in [("Two", SyncRole::Copy), ("One", SyncRole::Original)] {
+            window.write_note(title, "x");
+            window.wait_for_autosave();
+            let note = window.saved_note(title);
+            let blocks = vec![
+                Block::new(BlockKind::Synced { sync, role }),
+                Block::paragraph("shared").at_depth(1),
+                Block::paragraph(title),
+            ];
+            window
+                .store
+                .run_blocking(move |database| database.save_note(&note, &blocks).map(drop))
+                .unwrap();
+        }
+        let Harness { folder, .. } = window;
+        let mut window = Harness::open(folder, cx).await;
+        window.open_note("One");
+        window
+    }
+
+    #[gpui::test]
+    async fn synced_blocks_change_on_every_page(cx: &mut TestAppContext) {
+        let mut window = with_synced_pages(cx).await;
+        // Another window has the copy open.
+        let library = window
+            .view
+            .read_with(&window.cx, |view, _| view.library.clone());
+        let two = window.saved_note("Two").id;
+        let other = window.cx.update(|w, cx| {
+            let other = cx.new(|cx| NotePane::new(library, w, cx));
+            other.update(cx, |other, cx| {
+                other.open(Some(two), FocusOnOpen::Unchanged, w, cx);
+            });
+            other
+        });
+        window.settle();
+        window.focus_text();
+        window.keys("ctrl-home");
+        window.cx.simulate_input("now ");
+        window.wait_for_autosave();
+        assert_eq!(window.saved_text("One"), "now shared\nOne");
+        assert_eq!(window.saved_text("Two"), "now shared\nTwo");
+        assert_eq!(window.saved_note("Two").preview, "now shared");
+        let text = other.read_with(&window.cx, |other, cx| other.text(cx));
+        assert_eq!(text, "now shared\nTwo");
+    }
+
+    /// Ends the syncing of the original on the open page.
+    fn end_sync(window: &mut Harness, deletes_copies: bool) {
+        let note = window
+            .view
+            .read_with(&window.cx, |view, _| view.note.clone());
+        let head = window.blocks().remove(0);
+        let BlockKind::Synced { sync, .. } = head.kind else {
+            panic!("the page starts with synced blocks");
+        };
+        window.cx.update(|w, cx| {
+            note.update(cx, |note, cx| {
+                note.confirm_end_sync(head.id, sync, true, w, cx);
+                assert!(w.has_active_dialog(cx));
+                w.close_dialog(cx);
+                note.end_sync(head.id, sync, true, deletes_copies, w, cx);
+            });
+        });
+        window.settle();
+    }
+
+    #[gpui::test]
+    async fn copies_can_stay_when_the_original_is_deleted(cx: &mut TestAppContext) {
+        let mut window = with_synced_pages(cx).await;
+        end_sync(&mut window, false);
+        assert_eq!(window.saved_text("One"), "One");
+        assert_eq!(window.saved_text("Two"), "shared\nTwo");
+        assert!(window.saved().synced.is_empty());
+    }
+
+    #[gpui::test]
+    async fn copies_can_go_with_the_original(cx: &mut TestAppContext) {
+        let mut window = with_synced_pages(cx).await;
+        end_sync(&mut window, true);
+        assert_eq!(window.saved_text("One"), "One");
+        assert_eq!(window.saved_text("Two"), "Two");
+    }
+
+    #[gpui::test]
+    async fn a_duplicate_of_an_original_is_a_copy(cx: &mut TestAppContext) {
+        let mut window = with_synced_pages(cx).await;
+        let one = window.saved_note("One").id;
+        window.update_library(|library, cx| library.duplicate_note(one, cx));
+        let copy = window.saved_note("One copy").id;
+        let synced = window.saved().synced;
+        let roles: Vec<_> = synced
+            .iter()
+            .filter(|(page, ..)| *page == copy)
+            .map(|(_, _, role)| *role)
+            .collect();
+        assert_eq!(roles, [SyncRole::Copy]);
+    }
+
+    #[gpui::test]
+    async fn icons_and_covers_are_saved_and_copied(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "text");
+        window.wait_for_autosave();
+        let before = window.saved_note("Plan");
+        let cover = Cover {
+            picture: CoverPicture::Gradient(3),
+            position: 500,
+        };
+        window.update_library(|library, cx| {
+            library.set_icon(before.id, Some(PageIcon::Emoji("🚀".into())), cx);
+            library.set_cover(before.id, Some(cover.clone()), cx);
+            library.duplicate_note(before.id, cx);
+        });
+        for title in ["Plan", "Plan copy"] {
+            let note = window.saved_note(title);
+            assert_eq!(note.icon, Some(PageIcon::Emoji("🚀".into())));
+            assert_eq!(note.cover.as_ref(), Some(&cover));
+        }
+        assert_eq!(window.saved_note("Plan").edited_at, before.edited_at);
+    }
+
+    #[gpui::test]
+    async fn the_icon_box_sets_the_first_emoji_found(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "text");
+        let note = window
+            .view
+            .read_with(&window.cx, |view, _| view.note.clone());
+        let open = |window: &mut Harness| {
+            window.cx.update(|w, cx| {
+                note.update(cx, |note, cx| note.pick(PickerKind::Icon, w, cx));
+            });
+            window.settle();
+        };
+        open(&mut window);
+        window.cx.simulate_input("rocket");
+        window.keys("enter");
+        window.wait_for_autosave();
+        let icon = window.saved_note("Plan").icon;
+        assert_eq!(icon, Some(PageIcon::Emoji("🚀".into())));
+        open(&mut window);
+        window.keys("escape");
+        window.cx.simulate_input("!");
+        assert_eq!(plain_text(&window.blocks()), "text!");
+    }
+
+    #[gpui::test]
+    async fn attachments_are_listed_and_open_their_note(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Trip", "x");
+        window.wait_for_autosave();
+        let added = window.update_library(|library, cx| {
+            let file = NewFile::Bytes {
+                name: "tickets.pdf".into(),
+                bytes: b"%PDF".to_vec(),
+            };
+            library.add_file(file, cx)
+        });
+        let file = added.await.unwrap();
+        let media = Media::of(file);
+        let note = window.saved_note("Trip");
+        window
+            .store
+            .run_blocking(move |database| {
+                database.save_note(&note, &[Block::media(media)]).map(drop)
+            })
+            .unwrap();
+        let Harness { folder, .. } = window;
+        let mut window = Harness::open(folder, cx).await;
+        window.write_note("Other", "y");
+        window.keys("ctrl-shift-a");
+        let names = window.view.read_with(&window.cx, |view, cx| {
+            let (attachments, _) = view.attachments.as_ref().unwrap();
+            attachments.read(cx).names()
+        });
+        assert_eq!(names, ["tickets.pdf"]);
+        window.open_note("Trip");
+        assert!(
+            window
+                .view
+                .read_with(&window.cx, |view, _| view.attachments.is_none())
+        );
+        // The name of a file can be searched for.
+        window.keys("ctrl-p");
+        window.cx.simulate_input("tickets");
+        window.wait_for_autosave();
+        assert_eq!(window.found(), ["Trip"]);
+    }
+
+    #[gpui::test]
+    async fn an_equation_is_asked_for_and_added(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Maths", "so ");
+        window.keys("ctrl-shift-e");
+        window.cx.simulate_input("x^2");
+        window.keys("enter");
+        let blocks = window.blocks();
+        let text = blocks[0].text().unwrap().to_text();
+        assert_eq!(text.trim_end(), "so x^2");
+        window.cx.simulate_input("!");
+        assert!(plain_text(&window.blocks()).contains('!'));
     }
 
     #[gpui::test]

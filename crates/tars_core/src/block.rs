@@ -1,8 +1,8 @@
-use std::{fmt::Write as _, sync::Arc};
+use std::sync::Arc;
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::{BlockId, PageId, RichText, Tint};
+use crate::{BlockId, Bookmark, Embed, Media, PageId, RichText, SyncId, Tint};
 
 const PREVIEW_CHARS: usize = 160;
 
@@ -32,11 +32,85 @@ pub enum BlockKind {
         title: Arc<str>,
         role: PageRole,
     },
+    /// Columns side by side. It only holds [`Self::Column`]s, at least two.
+    Columns,
+    Column {
+        /// How wide it is compared with the others.
+        share: u32,
+    },
+    /// It only holds [`Self::Row`]s of the same length.
+    Table(Table),
+    /// It only holds [`TextKind::Cell`]s.
+    Row,
+    /// Blocks that are shown in more than one place. Changing them here changes
+    /// them everywhere.
+    Synced {
+        sync: SyncId,
+        role: SyncRole,
+    },
+    /// The page's headings, as links.
+    Contents,
+    /// The pages that this one is inside.
+    Breadcrumb,
+    /// It may hold a [`TextKind::Caption`].
+    Media(Box<Media>),
+    Bookmark(Box<Bookmark>),
+    /// It may hold a [`TextKind::Caption`].
+    Embed(Box<Embed>),
+    /// A formula written in LaTeX.
+    Equation(Arc<str>),
     /// A block written by a newer version of Tars. Kept exactly as it was read.
     Unknown {
         kind: String,
         body: String,
     },
+}
+
+/// Whether synced blocks were made here or shown again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncRole {
+    Original,
+    Copy,
+}
+
+/// A table without its cells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Table {
+    /// The width of each column, in pixels at the normal text size.
+    pub widths: Vec<u32>,
+    pub header_row: bool,
+    pub header_column: bool,
+    /// Whether the columns are stretched to fill the page.
+    pub fit_width: bool,
+}
+
+impl Table {
+    pub const COLUMN_WIDTH: u32 = 120;
+    pub const NARROWEST: u32 = 40;
+    pub const WIDEST: u32 = 2000;
+
+    pub fn new(columns: usize) -> Self {
+        Self {
+            widths: vec![Self::COLUMN_WIDTH; columns.max(1)],
+            header_row: false,
+            header_column: false,
+            fit_width: false,
+        }
+    }
+}
+
+/// How many columns and rows a cell covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub columns: usize,
+    pub rows: usize,
+}
+
+impl Span {
+    pub const ONE: Self = Self {
+        columns: 1,
+        rows: 1,
+    };
 }
 
 /// Why a page is shown inside another one.
@@ -99,6 +173,38 @@ pub enum TextKind {
         /// An emoji.
         icon: Arc<str>,
     },
+    Code {
+        /// A name such as `rust`. Empty for plain text.
+        language: Arc<str>,
+        wrap: bool,
+        /// How a diagram is shown. Other languages only show the code.
+        view: CodeView,
+    },
+    /// Text in a table.
+    Cell(Span),
+    /// Text under a picture, a file or code.
+    Caption,
+}
+
+/// What is shown of the code of a diagram.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CodeView {
+    Code,
+    Preview,
+    #[default]
+    Split,
+}
+
+impl CodeView {
+    pub const ALL: [Self; 3] = [Self::Preview, Self::Code, Self::Split];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Code => "Code",
+            Self::Preview => "Preview",
+            Self::Split => "Split",
+        }
+    }
 }
 
 pub const DEFAULT_ICON: &str = "💡";
@@ -110,9 +216,48 @@ impl TextKind {
         }
     }
 
+    pub fn code() -> Self {
+        Self::Code {
+            language: "".into(),
+            wrap: false,
+            view: CodeView::Split,
+        }
+    }
+
+    /// Whether this is code that can be drawn as a diagram.
+    pub fn is_diagram(&self) -> bool {
+        matches!(self, Self::Code { language, .. } if language.as_ref() == "mermaid")
+    }
+
     /// Whether other blocks can be inside this one.
     pub const fn accepts_children(&self) -> bool {
-        !matches!(self, Self::Heading(_))
+        match self {
+            Self::Paragraph
+            | Self::ToggleHeading { .. }
+            | Self::Bullet
+            | Self::Number
+            | Self::ToDo { .. }
+            | Self::Toggle { .. }
+            | Self::Quote
+            | Self::Callout { .. } => true,
+            // Code only has a caption.
+            Self::Heading(_) | Self::Code { .. } | Self::Cell(_) | Self::Caption => false,
+        }
+    }
+
+    /// Whether this is a part of another block, and means nothing without it.
+    pub const fn is_part(&self) -> bool {
+        matches!(self, Self::Cell(_) | Self::Caption)
+    }
+
+    /// Whether lines stay together in one block, so Enter adds a line.
+    pub const fn keeps_lines(&self) -> bool {
+        matches!(self, Self::Code { .. } | Self::Cell(_) | Self::Caption)
+    }
+
+    /// Whether its text can have formatting, links and mentions.
+    pub const fn accepts_marks(&self) -> bool {
+        !matches!(self, Self::Code { .. })
     }
 
     pub const fn is_list(&self) -> bool {
@@ -132,7 +277,10 @@ impl TextKind {
             | Self::Number
             | Self::ToDo { .. }
             | Self::Quote
-            | Self::Callout { .. } => None,
+            | Self::Callout { .. }
+            | Self::Code { .. }
+            | Self::Cell(_)
+            | Self::Caption => None,
         }
     }
 
@@ -145,7 +293,10 @@ impl TextKind {
             | Self::Number
             | Self::ToDo { .. }
             | Self::Quote
-            | Self::Callout { .. } => None,
+            | Self::Callout { .. }
+            | Self::Code { .. }
+            | Self::Cell(_)
+            | Self::Caption => None,
         }
     }
 
@@ -169,48 +320,53 @@ impl TextKind {
             | Self::Heading(_)
             | Self::ToggleHeading { .. }
             | Self::Quote
-            | Self::Callout { .. } => Self::Paragraph,
+            | Self::Callout { .. }
+            | Self::Code { .. }
+            | Self::Cell(_)
+            | Self::Caption => Self::Paragraph,
         }
     }
 }
 
 impl Block {
     pub fn text_block(kind: TextKind, text: impl Into<RichText>) -> Self {
-        Self {
-            id: BlockId::new(),
-            depth: 0,
-            tint: None,
-            kind: BlockKind::Text {
-                kind,
-                text: text.into(),
-            },
-        }
+        Self::new(BlockKind::Text {
+            kind,
+            text: text.into(),
+        })
     }
 
     pub fn paragraph(text: impl Into<RichText>) -> Self {
         Self::text_block(TextKind::Paragraph, text)
     }
 
-    pub fn divider() -> Self {
+    pub fn new(kind: BlockKind) -> Self {
         Self {
             id: BlockId::new(),
             depth: 0,
             tint: None,
-            kind: BlockKind::Divider,
+            kind,
         }
     }
 
+    pub fn divider() -> Self {
+        Self::new(BlockKind::Divider)
+    }
+
     pub fn page(page: PageId, title: impl Into<Arc<str>>, role: PageRole) -> Self {
-        Self {
-            id: BlockId::new(),
-            depth: 0,
-            tint: None,
-            kind: BlockKind::Page {
-                page,
-                title: title.into(),
-                role,
-            },
-        }
+        Self::new(BlockKind::Page {
+            page,
+            title: title.into(),
+            role,
+        })
+    }
+
+    pub fn media(media: Media) -> Self {
+        Self::new(BlockKind::Media(Box::new(media)))
+    }
+
+    pub fn cell(text: impl Into<RichText>) -> Self {
+        Self::text_block(TextKind::Cell(Span::ONE), text)
     }
 
     /// The page that lives in this block.
@@ -224,6 +380,17 @@ impl Block {
             BlockKind::Page { .. }
             | BlockKind::Text { .. }
             | BlockKind::Divider
+            | BlockKind::Columns
+            | BlockKind::Column { .. }
+            | BlockKind::Table(_)
+            | BlockKind::Row
+            | BlockKind::Synced { .. }
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Media(_)
+            | BlockKind::Bookmark(_)
+            | BlockKind::Embed(_)
+            | BlockKind::Equation(_)
             | BlockKind::Unknown { .. } => None,
         }
     }
@@ -246,36 +413,154 @@ impl Block {
     pub const fn text(&self) -> Option<&RichText> {
         match &self.kind {
             BlockKind::Text { text, .. } => Some(text),
-            BlockKind::Divider | BlockKind::Page { .. } | BlockKind::Unknown { .. } => None,
+            BlockKind::Divider
+            | BlockKind::Page { .. }
+            | BlockKind::Columns
+            | BlockKind::Column { .. }
+            | BlockKind::Table(_)
+            | BlockKind::Row
+            | BlockKind::Synced { .. }
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Media(_)
+            | BlockKind::Bookmark(_)
+            | BlockKind::Embed(_)
+            | BlockKind::Equation(_)
+            | BlockKind::Unknown { .. } => None,
         }
     }
 
     pub(crate) const fn text_mut(&mut self) -> Option<&mut RichText> {
         match &mut self.kind {
             BlockKind::Text { text, .. } => Some(text),
-            BlockKind::Divider | BlockKind::Page { .. } | BlockKind::Unknown { .. } => None,
+            BlockKind::Divider
+            | BlockKind::Page { .. }
+            | BlockKind::Columns
+            | BlockKind::Column { .. }
+            | BlockKind::Table(_)
+            | BlockKind::Row
+            | BlockKind::Synced { .. }
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Media(_)
+            | BlockKind::Bookmark(_)
+            | BlockKind::Embed(_)
+            | BlockKind::Equation(_)
+            | BlockKind::Unknown { .. } => None,
         }
     }
 
     pub const fn text_kind(&self) -> Option<&TextKind> {
         match &self.kind {
             BlockKind::Text { kind, .. } => Some(kind),
-            BlockKind::Divider | BlockKind::Page { .. } | BlockKind::Unknown { .. } => None,
+            BlockKind::Divider
+            | BlockKind::Page { .. }
+            | BlockKind::Columns
+            | BlockKind::Column { .. }
+            | BlockKind::Table(_)
+            | BlockKind::Row
+            | BlockKind::Synced { .. }
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Media(_)
+            | BlockKind::Bookmark(_)
+            | BlockKind::Embed(_)
+            | BlockKind::Equation(_)
+            | BlockKind::Unknown { .. } => None,
         }
     }
 
     pub(crate) const fn text_kind_mut(&mut self) -> Option<&mut TextKind> {
         match &mut self.kind {
             BlockKind::Text { kind, .. } => Some(kind),
-            BlockKind::Divider | BlockKind::Page { .. } | BlockKind::Unknown { .. } => None,
+            BlockKind::Divider
+            | BlockKind::Page { .. }
+            | BlockKind::Columns
+            | BlockKind::Column { .. }
+            | BlockKind::Table(_)
+            | BlockKind::Row
+            | BlockKind::Synced { .. }
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Media(_)
+            | BlockKind::Bookmark(_)
+            | BlockKind::Embed(_)
+            | BlockKind::Equation(_)
+            | BlockKind::Unknown { .. } => None,
         }
     }
 
+    /// Whether any kind of block can be inside this one.
     pub const fn accepts_children(&self) -> bool {
         match &self.kind {
             BlockKind::Text { kind, .. } => kind.accepts_children(),
-            BlockKind::Divider | BlockKind::Page { .. } => false,
-            BlockKind::Unknown { .. } => true,
+            BlockKind::Column { .. } | BlockKind::Synced { .. } | BlockKind::Unknown { .. } => true,
+            // Some of these hold blocks, but only of one kind.
+            BlockKind::Divider
+            | BlockKind::Page { .. }
+            | BlockKind::Columns
+            | BlockKind::Table(_)
+            | BlockKind::Row
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Media(_)
+            | BlockKind::Bookmark(_)
+            | BlockKind::Embed(_)
+            | BlockKind::Equation(_) => false,
+        }
+    }
+
+    /// Whether this is a part of another block, and means nothing without it.
+    pub const fn is_part(&self) -> bool {
+        match &self.kind {
+            BlockKind::Text { kind, .. } => kind.is_part(),
+            BlockKind::Column { .. } | BlockKind::Row => true,
+            BlockKind::Divider
+            | BlockKind::Page { .. }
+            | BlockKind::Columns
+            | BlockKind::Table(_)
+            | BlockKind::Synced { .. }
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Media(_)
+            | BlockKind::Bookmark(_)
+            | BlockKind::Embed(_)
+            | BlockKind::Equation(_)
+            | BlockKind::Unknown { .. } => false,
+        }
+    }
+
+    /// Whether a caption can be under this block.
+    pub const fn has_caption(&self) -> bool {
+        matches!(
+            &self.kind,
+            BlockKind::Media(_)
+                | BlockKind::Embed(_)
+                | BlockKind::Text {
+                    kind: TextKind::Code { .. },
+                    ..
+                }
+        )
+    }
+
+    /// Whether the blocks inside keep to themselves: text in them never joins
+    /// text outside.
+    pub(crate) const fn is_frame(&self) -> bool {
+        match &self.kind {
+            BlockKind::Text { kind, .. } => kind.is_part(),
+            BlockKind::Column { .. } | BlockKind::Synced { .. } => true,
+            BlockKind::Divider
+            | BlockKind::Page { .. }
+            | BlockKind::Columns
+            | BlockKind::Table(_)
+            | BlockKind::Row
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Media(_)
+            | BlockKind::Bookmark(_)
+            | BlockKind::Embed(_)
+            | BlockKind::Equation(_)
+            | BlockKind::Unknown { .. } => false,
         }
     }
 
@@ -292,57 +577,42 @@ pub fn plain_text(blocks: &[Block]) -> String {
         match &block.kind {
             BlockKind::Text { text, .. } => lines.push(text.to_text()),
             BlockKind::Page { title, .. } => lines.push(title.as_ref().into()),
-            BlockKind::Divider | BlockKind::Unknown { .. } => {}
+            BlockKind::Media(media) => {
+                if let Some(file) = &media.file {
+                    lines.push(file.name.as_ref().into());
+                }
+            }
+            BlockKind::Bookmark(bookmark) => {
+                lines.push(
+                    bookmark
+                        .title
+                        .as_ref()
+                        .unwrap_or(&bookmark.url)
+                        .as_ref()
+                        .into(),
+                );
+            }
+            BlockKind::Embed(embed) => lines.push(embed.url.as_ref().into()),
+            BlockKind::Equation(source) => lines.push(source.as_ref().into()),
+            BlockKind::Divider
+            | BlockKind::Columns
+            | BlockKind::Column { .. }
+            | BlockKind::Table(_)
+            | BlockKind::Row
+            | BlockKind::Synced { .. }
+            | BlockKind::Contents
+            | BlockKind::Breadcrumb
+            | BlockKind::Unknown { .. } => {}
         }
     }
     lines.join("\n")
-}
-
-/// Text for other apps. Lists and headings are written as in Markdown.
-pub fn text_for_other_apps(blocks: &[Block]) -> String {
-    let top = blocks.iter().map(|block| block.depth).min().unwrap_or(0);
-    let mut out = String::new();
-    // How many items the numbered list at each depth has so far.
-    let mut counts: Vec<usize> = Vec::new();
-    for (index, block) in blocks.iter().enumerate() {
-        if index > 0 {
-            out.push('\n');
-        }
-        let depth = block.depth - top;
-        let is_number = matches!(block.text_kind(), Some(TextKind::Number));
-        counts.resize(depth + 1, 0);
-        counts[depth] = if is_number { counts[depth] + 1 } else { 0 };
-        out.extend(std::iter::repeat_n("    ", depth));
-        match &block.kind {
-            BlockKind::Divider => out.push_str("---"),
-            BlockKind::Page { title, .. } => out.push_str(title),
-            BlockKind::Unknown { .. } => {}
-            BlockKind::Text { kind, text } => {
-                match kind {
-                    TextKind::Paragraph => {}
-                    TextKind::Heading(level) | TextKind::ToggleHeading { level, .. } => {
-                        out.extend(std::iter::repeat_n('#', level.number().into()));
-                        out.push(' ');
-                    }
-                    TextKind::Bullet | TextKind::Toggle { .. } => out.push_str("- "),
-                    // Writing to a string can't fail.
-                    TextKind::Number => _ = write!(out, "{}. ", counts[depth]),
-                    TextKind::ToDo { checked: true } => out.push_str("- [x] "),
-                    TextKind::ToDo { checked: false } => out.push_str("- [ ] "),
-                    TextKind::Quote => out.push_str("> "),
-                    TextKind::Callout { icon } => _ = write!(out, "{icon} "),
-                }
-                out.push_str(&text.to_text());
-            }
-        }
-    }
-    out
 }
 
 /// The first line with any text, shortened for the notes list.
 pub fn preview(blocks: &[Block]) -> String {
     blocks
         .iter()
+        .filter(|block| block.text_kind() != Some(&TextKind::Caption))
         .filter_map(Block::text)
         .find_map(|text| {
             let text = text.to_text();
@@ -391,21 +661,5 @@ mod tests {
         let count = count_text(&page(&["It's two", "नमस्ते 👨‍👩‍👧\nx"]));
         assert_eq!(count.words, 4);
         assert_eq!(count.characters, 8 + 3 + 1 + 1 + 1);
-    }
-
-    #[test]
-    fn other_apps_get_lists_as_markdown() {
-        let blocks = [
-            Block::text_block(TextKind::Heading(Level::Two), "Plan"),
-            Block::text_block(TextKind::Number, "one"),
-            Block::text_block(TextKind::ToDo { checked: true }, "inside").at_depth(1),
-            Block::text_block(TextKind::Number, "two"),
-            Block::divider(),
-            Block::text_block(TextKind::Number, "again"),
-        ];
-        assert_eq!(
-            text_for_other_apps(&blocks),
-            "## Plan\n1. one\n    - [x] inside\n2. two\n---\n1. again"
-        );
     }
 }

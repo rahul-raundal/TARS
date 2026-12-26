@@ -21,7 +21,13 @@ use tars_graph::{Graph, GraphEvent, GraphSettings, GraphSource, GraphView, NodeK
 use tars_store::Result;
 
 use self::form::{Form, Section};
-use crate::{library::Library, note_pane::copy_page_link, note_window, settings::Settings, theme};
+use crate::{
+    library::{Library, files},
+    note_pane::copy_page_link,
+    note_window,
+    settings::Settings,
+    theme,
+};
 
 /// Changes to notes come in bursts, so the graph waits a little for more.
 const AFTER_CHANGE: Duration = Duration::from_millis(250);
@@ -284,6 +290,11 @@ impl GraphPanel {
             NodeKey::Page(page) => cx.emit(GraphPanelEvent::OpenPage(*page)),
             NodeKey::Tag(tag) => cx.emit(GraphPanelEvent::OpenTag(tag.clone())),
             NodeKey::Missing(_) => self.make_page(key, cx),
+            NodeKey::File(hash) => {
+                if let Some(file) = self.library.read(cx).stored_file(hash) {
+                    files::open_file(&self.library, &file, cx);
+                }
+            }
         }
     }
 
@@ -341,6 +352,7 @@ impl GraphPanel {
                     }))
             }
             Some(NodeKey::Tag(_)) => menu.item(action("Show notes", Self::open)),
+            Some(NodeKey::File(_)) => menu.item(action("Open file", Self::open)),
             Some(NodeKey::Missing(_)) => menu.item(action("Create page", Self::make_page)),
             None => {
                 let item =

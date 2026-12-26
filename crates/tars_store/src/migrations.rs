@@ -12,6 +12,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_notes.sql"),
     include_str!("../migrations/0002_blocks_and_page_look.sql"),
     include_str!("../migrations/0003_links_tags_and_search.sql"),
+    include_str!("../migrations/0004_files_and_synced_blocks.sql"),
 ];
 
 const BACKUPS_TO_KEEP: usize = 3;
@@ -266,6 +267,39 @@ mod tests {
             ["One|first\nsecond", "|done", "Empty|"]
         );
         assert_eq!(rows("SELECT id FROM blocks ORDER BY id").len(), 5);
+    }
+
+    /// Real rows from version 3 with every column filled in.
+    #[test]
+    fn pages_from_the_third_version_are_all_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_list(&mut connection, Path::new("unused"), &MIGRATIONS[..3]).unwrap();
+        connection
+            .execute_batch(
+                r#"INSERT INTO pages VALUES
+                    ('p1', NULL, 'नोट', 'x', 1, 2, 3, 1, 'mono', 1, 1, NULL, 1, 4, 5, 'finished');
+                INSERT INTO blocks VALUES ('b1', 'p1', 0, 'callout', '{"v":4,"text":"x"}', 2);
+                INSERT INTO page_text VALUES (7, 'p1', 'नोट', 'x');"#,
+            )
+            .unwrap();
+        run(&mut connection, folder.path()).unwrap();
+        let row =
+            |sql: &str| -> String { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            row(
+                "SELECT concat_ws('|', id, title, preview, created_at, edited_at, deleted_at,
+                     pinned, font, small_text, full_width, locked, favorite, opened_at, checklist,
+                     ifnull(icon, '-'), ifnull(cover, '-'))
+                 FROM pages"
+            ),
+            "p1|नोट|x|1|2|3|1|mono|1|1|1|4|5|finished|-|-"
+        );
+        assert_eq!(
+            row("SELECT concat_ws('|', id, page_id, position, kind, body, depth) FROM blocks"),
+            r#"b1|p1|0|callout|{"v":4,"text":"x"}|2"#
+        );
+        assert_eq!(row("SELECT concat_ws('|', id, body) FROM page_text"), "7|x");
     }
 
     #[test]

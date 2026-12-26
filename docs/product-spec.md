@@ -69,7 +69,7 @@ The graph icon sits at the bottom left of the sidebar, as you asked.
 | L04 | Light and dark theme, following Windows | 1 | Same |
 | L05 | Graph icon at the bottom left of the sidebar | 1 | Same |
 | L06 | Note row: title, date, preview line † | 1 | Same |
-| L32 | Image thumbnail in the note row † | 6 | Same |
+| L32 | Image thumbnail in the note row | 6 | Same |
 | L33 | Duplicate a note | 1 | Same |
 | L34 | Turn a folder into a smart folder; "untagged only" rule | 4 | Same |
 | L35 | Type `>>` to link to another note | 4 | Same |
@@ -133,8 +133,8 @@ The graph icon sits at the bottom left of the sidebar, as you asked.
 |---|---|---|---|
 | B20 | Code block with language picker and highlighting | 6 | Same |
 | B21 | Code block: wrap, caption, copy button | 6 | Same |
-| B22 | Mermaid diagrams in code blocks † | 6 | Spike |
-| B23 | Block equation (LaTeX) | 6 | Spike |
+| B22 | Mermaid diagrams in code blocks † | 6 | Same |
+| B23 | Block equation (LaTeX) | 6 | Same |
 | B24 | Table of contents block, and page outline | 6 | Same |
 | B25 | Breadcrumb | 6 | Same |
 | B26 | Columns: drag beside another block, resize, remove | 6 | Same |
@@ -153,11 +153,11 @@ The graph icon sits at the bottom left of the sidebar, as you asked.
 | M03 | Image crop, replace, download, add link | 6 | Same |
 | M11 | Mask an image to a shape | 6 | Same |
 | M04 | File attachment | 6 | Same |
-| M05 | Video playback inside a note | 6 | Spike |
-| M06 | Audio playback inside a note | 6 | Spike |
-| M07 | PDF preview inside a note | 6 | Spike |
+| M05 | Video playback inside a note (formats Windows can play) | 6 | Same |
+| M06 | Audio playback inside a note (formats Windows can play) | 6 | Same |
+| M07 | PDF preview inside a note | 6 | Same |
 | M08 | Web bookmark card (needs internet when added) | 6 | Local |
-| M09 | Live web embeds: YouTube, Figma, Maps, tweets and so on | 6 | Spike |
+| M09 | Live web embeds: YouTube, Figma, Maps, tweets and so on. A card first, and the page after a click | 6 | Same |
 | M10 | Unsplash image picker | Parked | Server |
 
 If live embeds don't work well, they fall back to a bookmark card that opens in the browser. Video, audio and PDF fall back to a file card that opens in the default app.
@@ -172,7 +172,7 @@ If live embeds don't work well, they fall back to a bookmark card that opens in 
 | T04 | Colour for a whole block | 3 | Same |
 | T05 | Reuse the last colour | 3 | Same |
 | T06 | Floating toolbar when text is selected | 3 | Same |
-| T07 | Inline equation | 6 | Spike |
+| T07 | Inline equation | 6 | Same |
 | T08 | Emoji picker with `:name` | 3 | Same |
 | T09 | Custom uploaded emoji | 9 | Local |
 | T10 | Mention a page with `@` or `[[` | 4 | Same |
@@ -224,7 +224,7 @@ Reminders can only fire while Tars is running, so Phase 9 also decides whether i
 | K10 | `"` then space | Quote | 3 | Same |
 | K11 | `---` | Divider | 3 | Same |
 | K12 | ` ``` ` † | Code block | 6 | Same |
-| K13 | `$$text$$` | Inline equation | 6 | Spike |
+| K13 | `$$text$$` | Inline equation | 6 | Same |
 | K14 | `[[` | Page link menu | 4 | Same |
 | K15 | `@` | Mention menu | 4 | Same |
 
@@ -263,7 +263,7 @@ Apple Notes and Notion use some of the same keys for different things. **Notion'
 | S26 | Ctrl+Shift+U | Go up one page level | 4 | Same |
 | S27 | Ctrl+= and Ctrl+- | Zoom | 1 | Same |
 | S28 | Ctrl+L | Copy page link | 4 | Local |
-| S29 | Ctrl+Shift+E | Inline equation | 6 | Spike |
+| S29 | Ctrl+Shift+E | Inline equation | 6 | Same |
 | S30 | Ctrl+Z, Ctrl+Y | Undo, redo † | 2 | Same |
 
 Some Ctrl+Shift+number keys can clash with Windows keyboard-layout switching, so shortcuts will be editable (P15).

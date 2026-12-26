@@ -3,10 +3,12 @@
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use crate::{
-    Block, BlockId, BlockKind, Document, Edit, EditKind, PageId, PageRole, Position, RichText,
-    Selection, Style, TextKind, Tint,
+    Block, BlockId, BlockKind, Document, Edit, EditKind, Mention, PageId, PageRole, Position,
+    RichText, Selection, Style, SyncRole, TextKind, Tint,
     document::{Operation, Progress},
     shortcut::Shortcut,
+    structure::SHARE,
+    tables::new_table,
 };
 
 /// A block that a menu or shortcut can make.
@@ -19,6 +21,28 @@ pub enum NewBlock {
         title: Arc<str>,
         role: PageRole,
     },
+    /// Any other block, with what is inside it.
+    Blocks(Vec<Block>),
+}
+
+impl NewBlock {
+    /// A table like the one Notion starts with.
+    pub fn table() -> Self {
+        Self::Blocks(new_table(3, 2))
+    }
+
+    pub fn columns(count: usize) -> Self {
+        let mut blocks = vec![Block::new(BlockKind::Columns)];
+        for _ in 0..count.max(2) {
+            blocks.push(Block::new(BlockKind::Column { share: SHARE }).at_depth(1));
+            blocks.push(Block::paragraph("").at_depth(2));
+        }
+        Self::Blocks(blocks)
+    }
+
+    pub fn of(kind: BlockKind) -> Self {
+        Self::Blocks(vec![Block::new(kind)])
+    }
 }
 
 /// What was copied: a piece of one line, or whole blocks.
@@ -41,17 +65,11 @@ impl Document {
     }
 
     fn is_last_child(&self, block: usize) -> bool {
-        self.blocks[block].depth > 0 && self.next_sibling(block).is_none()
+        self.can_outdent(block) && self.next_sibling(block).is_none()
     }
 
     fn set_text_kind(&mut self, progress: &mut Progress, block: usize, to: &TextKind) {
-        self.change_block(progress, block, |block| {
-            if let Some(kind) = block.text_kind_mut()
-                && !kind.is_same_type(to)
-            {
-                *kind = to.clone();
-            }
-        });
+        self.change_block(progress, block, |block| turn_into(block, to));
     }
 
     /// Moves blocks and everything inside them one level in or out.
@@ -90,6 +108,9 @@ impl Document {
         self.text(range.start.block)?;
         let at = self.remove(&mut progress, &range);
         let kind = self.blocks[at.block].text_kind()?.clone();
+        if kind.keeps_lines() {
+            return self.split_line(progress, at, &kind, selection);
+        }
         let done = |document: &mut Self, progress, after| {
             document.finish(
                 progress,
@@ -102,8 +123,7 @@ impl Document {
         let length = self.len_of(at.block);
         if length == 0 && range.start == range.end {
             // Enter in an empty item leaves the list, one level at a time.
-            let depth = self.blocks[at.block].depth;
-            if depth > 0 && (kind.is_list() || self.is_last_child(at.block)) {
+            if self.can_outdent(at.block) && (kind.is_list() || self.is_last_child(at.block)) {
                 let whole = self.subtree(at.block);
                 self.shift(&mut progress, whole, false);
                 return done(self, progress, at);
@@ -137,7 +157,10 @@ impl Document {
             | TextKind::Bullet
             | TextKind::Number
             | TextKind::ToDo { .. }
-            | TextKind::Quote => {
+            | TextKind::Quote
+            | TextKind::Code { .. }
+            | TextKind::Cell(_)
+            | TextKind::Caption => {
                 if at_end && self.has_children(at.block) {
                     let child = self.blocks[at.block + 1].text_kind();
                     let kind = child.map_or_else(TextKind::default, TextKind::next_item);
@@ -156,6 +179,44 @@ impl Document {
         done(self, progress, Position::new(index, 0))
     }
 
+    /// Enter in text that keeps its lines together.
+    fn split_line(
+        &mut self,
+        mut progress: Progress,
+        at: Position,
+        kind: &TextKind,
+        selection: Selection,
+    ) -> Option<Edit> {
+        if *kind == TextKind::Caption {
+            // A caption is one line, so writing goes on below.
+            let owner = self.parent(at.block)?;
+            let (index, depth) = (self.subtree(owner).end, self.blocks[owner].depth);
+            self.insert_blocks(
+                &mut progress,
+                index,
+                vec![Block::paragraph("").at_depth(depth)],
+            );
+            let after = Selection::cursor(Position::new(index, 0));
+            return self.finish(progress, selection, after, EditKind::Other);
+        }
+        let mut line = String::from("\n");
+        if matches!(kind, TextKind::Code { .. }) {
+            // Code goes on with the same indent.
+            let above = &self.text(at.block)?.as_str()[..at.offset];
+            let above = &above[above.rfind('\n').map_or(0, |end| end + 1)..];
+            let indent = above.trim_start_matches([' ', '\t']).len();
+            line.push_str(&above[..above.len() - indent]);
+        }
+        let after = Position::new(at.block, at.offset + line.len());
+        self.insert_text(&mut progress, at, line.as_str().into());
+        self.finish(
+            progress,
+            selection,
+            Selection::cursor(after),
+            EditKind::Other,
+        )
+    }
+
     /// What Backspace does at the start of a block.
     pub fn delete_at_start(&mut self, block: usize) -> Option<Edit> {
         if !self.is_editable() {
@@ -165,13 +226,21 @@ impl Document {
         let selection = Selection::cursor(cursor);
         let kind = self.blocks.get(block)?.text_kind()?;
         let mut progress = Progress::default();
-        if *kind != TextKind::Paragraph {
+        if kind.is_part() {
+            if *kind != TextKind::Caption || self.len_of(block) > 0 {
+                return None;
+            }
+            self.remove_blocks(&mut progress, block..block + 1);
+        } else if *kind != TextKind::Paragraph {
             self.set_text_kind(&mut progress, block, &TextKind::Paragraph);
         } else if self.is_last_child(block) {
             let whole = self.subtree(block);
             self.shift(&mut progress, whole, false);
         } else {
             let above = self.shown_before(block)?;
+            if self.frame(above) != self.frame(block) || self.blocks[above].is_frame() {
+                return self.remove_empty(block, above, selection);
+            }
             return self.join(above, block, selection);
         }
         self.finish(progress, selection, selection, EditKind::Other)
@@ -184,7 +253,42 @@ impl Document {
         }
         let selection = Selection::cursor(Position::new(block, self.len_of(block)));
         let below = self.shown_after(block)?;
+        if self.frame(block) != self.frame(below)
+            || self.blocks[below].is_frame()
+            || !self.blocks[below].accepts_children() && self.has_children(below)
+        {
+            return self.remove_empty(block, below, selection);
+        }
         self.join(block, below, selection)
+    }
+
+    /// Removes a block without text that is beside a table, column or synced
+    /// block. Text never joins across their edges.
+    fn remove_empty(&mut self, block: usize, next_to: usize, selection: Selection) -> Option<Edit> {
+        if self.len_of(block) > 0 || self.blocks[block].is_part() || self.has_children(block) {
+            return None;
+        }
+        // The only block there stays, so there is always somewhere to type.
+        let around = self.parent(block);
+        let is_alone = self.next_sibling(block).is_none() && self.previous_sibling(block).is_none();
+        if is_alone
+            && around
+                .is_none_or(|around| matches!(self.blocks[around].kind, BlockKind::Synced { .. }))
+        {
+            return None;
+        }
+        let near = self.nearest_text(Position::new(next_to, self.len_of(next_to)));
+        let near = if next_to > block && self.text(next_to).is_none() {
+            self.next_text(block)
+                .map_or(near, |next| Position::new(next, 0))
+        } else {
+            near
+        };
+        let mut progress = Progress::default();
+        self.remove_blocks(&mut progress, block..block + 1);
+        let moved = near.block - usize::from(near.block > block);
+        let after = Selection::cursor(Position::new(moved, near.offset));
+        self.finish(progress, selection, after, EditKind::Deleting)
     }
 
     /// Adds the text of `second` to `first`, or removes the one without text.
@@ -232,6 +336,24 @@ impl Document {
         match shortcut {
             Shortcut::Block { typed, new } => {
                 self.insert_new(&(at(0)..at(typed)), new, Selection::cursor(at(typed)))
+            }
+            Shortcut::Equation { start, source } => {
+                let mention = Mention::Equation {
+                    source: self.text(block)?.as_str()[source.clone()].into(),
+                };
+                let end = source.end + (source.start - start);
+                let with = RichText::mention(mention, &Style::default());
+                let after = Selection::cursor(at(start + with.len()));
+                let mut progress = Progress::default();
+                self.apply(
+                    &mut progress,
+                    Operation::Text {
+                        block,
+                        range: start..end,
+                        with,
+                    },
+                );
+                self.finish(progress, Selection::cursor(at(end)), after, EditKind::Other)
             }
             Shortcut::Mark { start, text, mark } => {
                 let selection = Selection::cursor(at(text.end + (text.start - start)));
@@ -288,7 +410,7 @@ impl Document {
                 let (index, depth) = self.place_after(at.block);
                 let line = match new {
                     NewBlock::Page { page, title, role } => Block::page(page, title, role),
-                    NewBlock::Divider | NewBlock::Text(_) => Block::divider(),
+                    NewBlock::Divider | NewBlock::Text(_) | NewBlock::Blocks(_) => Block::divider(),
                 };
                 let line = line.at_depth(depth);
                 if empty && !self.has_children(at.block) {
@@ -301,6 +423,37 @@ impl Document {
                     self.insert_blocks(&mut progress, index, vec![line, below]);
                     Position::new(index + 1, 0)
                 }
+            }
+            NewBlock::Blocks(blocks) => {
+                let (mut index, mut depth) = self.place_after(at.block);
+                let frame = self.unit(at.block);
+                if frame != at.block {
+                    // It goes below the table that the cursor is in.
+                    (index, depth) = (self.subtree(frame).end, self.blocks[frame].depth);
+                } else if empty && !self.has_children(at.block) {
+                    self.remove_blocks(&mut progress, at.block..at.block + 1);
+                    index = at.block;
+                }
+                let count = blocks.len();
+                let first_text = blocks.iter().position(|block| block.text().is_some());
+                let blocks = blocks
+                    .into_iter()
+                    .map(|block| {
+                        let inside = block.depth;
+                        block.at_depth(depth + inside)
+                    })
+                    .collect();
+                self.insert_blocks(&mut progress, index, blocks);
+                let below = index + count;
+                // There is always a line to go on writing.
+                if below == self.blocks.len() || self.blocks[below].depth < depth {
+                    self.insert_blocks(
+                        &mut progress,
+                        below,
+                        vec![Block::paragraph("").at_depth(depth)],
+                    );
+                }
+                Position::new(first_text.map_or(below, |text| index + text), 0)
             }
         };
         self.finish(
@@ -325,6 +478,14 @@ impl Document {
             (block, self.blocks[block].depth)
         } else {
             self.place_after(block)
+        };
+        let block = self.unit(block);
+        let (index, depth) = if self.blocks[block].accepts_children() {
+            (index, depth)
+        } else if above {
+            (block, self.blocks[block].depth)
+        } else {
+            (self.subtree(block).end, self.blocks[block].depth)
         };
         let mut progress = Progress::default();
         let new = Block::paragraph("").at_depth(depth);
@@ -357,9 +518,17 @@ impl Document {
             // The same text can be pasted twice.
             block.id = BlockId::new();
         }
+        if self.keeps_lines(range.start.block) {
+            let lines = blocks
+                .iter()
+                .filter_map(|block| block.text().cloned())
+                .collect();
+            return self.replace(&range, lines, selection, EditKind::Other);
+        }
         let mut progress = Progress::default();
         let at = self.remove(&mut progress, &range);
         self.link_repeated_pages(&mut blocks);
+        let mut blocks = self.refresh_synced(blocks);
         let top = blocks.iter().map(|block| block.depth).min().unwrap_or(0);
 
         let is_plain = |block: &Block| block.text_kind() == Some(&TextKind::Paragraph);
@@ -411,6 +580,43 @@ impl Document {
             Selection::cursor(after),
             EditKind::Other,
         )
+    }
+
+    /// Copies of synced blocks show what the page has now, not what was copied.
+    fn refresh_synced(&self, blocks: Vec<Block>) -> Vec<Block> {
+        let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
+        let mut originals: HashSet<_> = self
+            .synced()
+            .filter(|(.., role)| *role == SyncRole::Original)
+            .map(|(_, sync, _)| sync)
+            .collect();
+        // Blocks deeper than this were replaced.
+        let mut inside: Option<usize> = None;
+        for mut block in blocks {
+            if inside.is_some_and(|depth| block.depth > depth) {
+                continue;
+            }
+            inside = None;
+            let mut content = None;
+            if let BlockKind::Synced { sync, role } = &mut block.kind {
+                if *role == SyncRole::Original && !originals.insert(*sync) {
+                    *role = SyncRole::Copy;
+                }
+                content = self.synced_content(*sync);
+            }
+            let depth = block.depth;
+            out.push(block);
+            if let Some(content) = content {
+                inside = Some(depth);
+                out.extend(content.into_iter().map(|mut block| {
+                    block.id = BlockId::new();
+                    block.link_sub_page();
+                    let inside = block.depth;
+                    block.at_depth(depth + 1 + inside)
+                }));
+            }
+        }
+        out
     }
 
     /// A page can only live in one place, so copies of it become links.
@@ -486,13 +692,7 @@ impl Document {
         to: &TextKind,
         selection: Selection,
     ) -> Option<Edit> {
-        self.change_blocks(blocks, selection, |block| {
-            if let Some(kind) = block.text_kind_mut()
-                && !kind.is_same_type(to)
-            {
-                *kind = to.clone();
-            }
-        })
+        self.change_blocks(blocks, selection, |block| turn_into(block, to))
     }
 
     pub fn set_tint(
@@ -516,6 +716,41 @@ impl Document {
                 *text = text.restyled(&change);
             }
         })
+    }
+
+    /// Goes to the caption under a picture, an embed or code. Makes one first
+    /// if there is none.
+    pub fn add_caption(&mut self, block: usize, selection: Selection) -> Option<Edit> {
+        if !self.is_editable() || !self.blocks.get(block)?.has_caption() {
+            return None;
+        }
+        let mut progress = Progress::default();
+        if self.caption(block).is_none() {
+            let depth = self.blocks[block].depth + 1;
+            let caption = Block::text_block(TextKind::Caption, "").at_depth(depth);
+            self.insert_blocks(&mut progress, block + 1, vec![caption]);
+        }
+        let after = Selection::cursor(Position::new(block + 1, usize::MAX));
+        let after = Selection::cursor(self.clamp(after.head));
+        self.finish(progress, selection, after, EditKind::Other)
+    }
+
+    /// The caption under a block.
+    pub fn caption(&self, block: usize) -> Option<usize> {
+        let below = self.blocks.get(block + 1)?;
+        (below.text_kind() == Some(&TextKind::Caption) && below.depth > self.blocks[block].depth)
+            .then_some(block + 1)
+    }
+
+    /// Changes what one block is, such as the size of its picture. The new kind
+    /// must hold the same things inside it as the old one.
+    pub fn change_kind(
+        &mut self,
+        block: usize,
+        selection: Selection,
+        change: impl Fn(&mut BlockKind),
+    ) -> Option<Edit> {
+        self.change_blocks(&[block], selection, |block| change(&mut block.kind))
     }
 
     pub fn set_icon(&mut self, block: usize, new: &str, selection: Selection) -> Option<Edit> {
@@ -593,10 +828,10 @@ impl Document {
         }
         let mut progress = Progress::default();
         for whole in self.whole_blocks(blocks) {
-            let Some(parent) = self
-                .previous_sibling(whole.start)
-                .filter(|above| self.blocks[*above].accepts_children())
-            else {
+            let Some(parent) = self.previous_sibling(whole.start).filter(|above| {
+                let above = &self.blocks[*above];
+                above.accepts_children() && !above.is_frame()
+            }) else {
                 continue;
             };
             self.set_open(parent, true);
@@ -612,7 +847,7 @@ impl Document {
         }
         let mut progress = Progress::default();
         for whole in self.whole_blocks(blocks) {
-            if self.blocks[whole.start].depth > 0 {
+            if self.can_outdent(whole.start) {
                 self.shift(&mut progress, whole, false);
             }
         }
@@ -692,6 +927,7 @@ impl Document {
             return None;
         }
         self.link_repeated_pages(&mut blocks);
+        let mut blocks = self.refresh_synced(blocks);
         let mut tops = Vec::new();
         for (index, block) in blocks.iter_mut().enumerate() {
             block.id = BlockId::new();
@@ -702,8 +938,14 @@ impl Document {
         }
         let last = *tops.last()?;
         let ids = tops.iter().map(|top| blocks[*top].id).collect();
-        let length = blocks[last].text().map_or(0, RichText::len);
-        let after = Selection::cursor(Position::new(gap + last, length));
+        let after = Selection::cursor(if blocks[last].text().is_some() {
+            Position::new(gap + last, blocks[last].text().map_or(0, RichText::len))
+        } else {
+            let inside = blocks[last..]
+                .iter()
+                .position(|block| block.text().is_some());
+            Position::new(gap + last + inside.unwrap_or(0), 0)
+        });
         let mut progress = Progress::default();
         self.insert_blocks(&mut progress, gap, blocks);
         let edit = self.finish(progress, selection, after, EditKind::Other)?;
@@ -745,7 +987,7 @@ impl Document {
         } else {
             self.previous_sibling(edge)
         };
-        let target = sibling.or_else(|| self.parent(edge))?;
+        let target = sibling.or_else(|| self.unit_around(edge))?;
         let gap = if down {
             self.subtree(target).end
         } else {
@@ -803,12 +1045,16 @@ impl Document {
         self.blocks.iter().position(|block| block.id == id)
     }
 
-    fn selection_ids(&self, selection: Selection) -> [Option<BlockId>; 2] {
+    pub(crate) fn selection_ids(&self, selection: Selection) -> [Option<BlockId>; 2] {
         [selection.anchor, selection.head]
             .map(|position| self.blocks.get(position.block).map(|block| block.id))
     }
 
-    fn selection_from_ids(&self, ids: [Option<BlockId>; 2], old: Selection) -> Selection {
+    pub(crate) fn selection_from_ids(
+        &self,
+        ids: [Option<BlockId>; 2],
+        old: Selection,
+    ) -> Selection {
         let find = |id: Option<BlockId>, old: Position| {
             let block = id.and_then(|id| self.index_of(id)).unwrap_or(old.block);
             Position::new(block, old.offset)
@@ -818,6 +1064,22 @@ impl Document {
             head: find(ids[1], old.head),
         }
     }
+}
+
+/// Changes what kind of text a block is. Parts of other blocks stay as they are.
+fn turn_into(block: &mut Block, to: &TextKind) {
+    let BlockKind::Text { kind, text } = &mut block.kind else {
+        return;
+    };
+    if kind.is_same_type(to) || kind.is_part() || to.is_part() {
+        return;
+    }
+    if matches!(to, TextKind::Code { .. }) {
+        // Code has no formatting of its own.
+        let plain = text.to_text().into_owned();
+        *text = plain.as_str().into();
+    }
+    *kind = to.clone();
 }
 
 #[cfg(test)]
@@ -977,12 +1239,15 @@ mod tests {
     #[test]
     fn dropping_never_changes_the_parent_of_another_block() {
         let document = page(&["- a", "    - b", "        - c", "    - d", "# e", "f"]);
-        assert_eq!(document.depths_at(0, &[]), 0..=0);
-        assert_eq!(document.depths_at(1, &[]), 1..=1);
-        assert_eq!(document.depths_at(3, &[]), 1..=3);
-        assert_eq!(document.depths_at(5, &[]), 0..=0);
+        assert_eq!(document.depths_at(0, None, &[]), 0..=0);
+        assert_eq!(document.depths_at(1, None, &[]), 1..=1);
+        assert_eq!(document.depths_at(3, None, &[]), 1..=3);
+        assert_eq!(document.depths_at(5, None, &[]), 0..=0);
         // The moving block itself does not count.
-        assert_eq!(document.depths_at(4, &document.whole_blocks(&[3])), 0..=3);
+        assert_eq!(
+            document.depths_at(4, None, &document.whole_blocks(&[3])),
+            0..=3
+        );
     }
 
     #[test]
@@ -1047,5 +1312,23 @@ mod tests {
         let mut document = page(&["- xy"]);
         document.paste(&(at(0, 1)..at(0, 1)), Fragment::Blocks(plain), cursor(0, 1));
         assert_page(&document, &["- x1", "2y"]);
+    }
+
+    #[test]
+    fn a_caption_is_made_once_and_only_where_it_fits() {
+        let mut document = Document::new(vec![
+            Block::text_block(TextKind::code(), "let a;"),
+            Block::paragraph("end"),
+        ]);
+        let nowhere = Selection::default();
+        assert!(document.add_caption(1, nowhere).is_none());
+        let edit = document.add_caption(0, nowhere).unwrap();
+        assert_eq!(edit.selection, Selection::cursor(Position::new(1, 0)));
+        assert_eq!(document.caption(0), Some(1));
+        assert_eq!(document.caption(1), None);
+        document.add_caption(0, nowhere);
+        assert_eq!(document.blocks().len(), 3);
+        document.undo().unwrap();
+        assert_eq!(document.caption(0), None);
     }
 }

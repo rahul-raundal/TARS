@@ -4,26 +4,33 @@
 //! touches one place.
 
 mod actions;
+mod ask_prompt;
+mod attachments;
 mod dates;
 mod drag;
 mod find_bar;
 mod gallery;
 mod graph_panel;
 mod history;
+mod icons;
 mod library;
 mod link_prompt;
 mod main_window;
 mod note_pane;
 mod note_window;
 mod notes_list;
+mod outline;
+mod page_head;
 mod page_host;
 mod page_options;
+mod picture_view;
 mod search_box;
 mod settings;
 mod sidebar;
 mod smart_folder_form;
 mod startup_error;
 mod theme;
+mod web_view;
 
 use gpui::App;
 

@@ -39,7 +39,7 @@ In `.claude/skills/`. This file wins where they disagree.
 
 ## Crate boundaries
 
-- `tars_core`, `tars_store` and `tars_data` must not depend on GPUI.
+- `tars_core`, `tars_store`, `tars_media` and `tars_data` must not depend on GPUI.
 - Only `tars_store` touches SQL. Queries always use bound parameters.
 - Document changes go through operations in `tars_core`. Views never edit blocks directly, or undo breaks.
 - Use `gpui-component` widgets through `tars_ui`.

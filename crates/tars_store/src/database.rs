@@ -6,15 +6,21 @@ use rusqlite::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use tars_core::{
-    Block, BlockId, Checklist, Folder, FolderId, LinkKind, NoteSort, NoteSummary, OutgoingLink,
-    PageFacts, PageFont, PageId, PageLink, PageLook, StoredBlock, Tag, find_missing_page,
+    Block, BlockId, Checklist, Cover, FileHash, Folder, FolderId, LinkKind, MediaKind, NoteSort,
+    NoteSummary, OutgoingLink, PageFacts, PageFile, PageFileKind, PageFont, PageIcon, PageId,
+    PageLink, PageLook, StoredBlock, StoredFile, SyncId, SyncRole, Tag, find_missing_page,
     is_same_title, plain_text, replace_tag,
 };
 
 use crate::{
-    Result, StoreError, migrations,
+    Files, Result, StoreError, migrations,
     search::{self, SearchHit, SearchQuery},
+    synced::{self, Saved},
 };
+
+/// How long a file is kept after the last note that used it let go of it.
+const DAYS_TO_KEEP_FILES: i64 = 30;
+const DAY: i64 = 24 * 60 * 60 * 1000;
 
 /// Everything the window needs before any note is opened.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -23,11 +29,15 @@ pub struct LibraryData {
     pub notes: Vec<NoteSummary>,
     /// Every link, with the page that it is on.
     pub links: Vec<(PageId, OutgoingLink)>,
+    /// Every file and website, with the page that it is on.
+    pub files: Vec<(PageId, PageFile)>,
+    /// Every place that shows synced blocks.
+    pub synced: Vec<(PageId, SyncId, SyncRole)>,
 }
 
 /// The open database. [`crate::Store`] keeps it on its own thread.
 pub struct Database {
-    connection: Connection,
+    pub(crate) connection: Connection,
 }
 
 impl Database {
@@ -63,7 +73,7 @@ impl Database {
             .prepare(
                 "SELECT id, folder_id, title, preview, created_at, edited_at, deleted_at, pinned,
                      font, small_text, full_width, parent_id, locked, favorite, opened_at,
-                     checklist
+                     checklist, icon, cover
                  FROM pages ORDER BY id",
             )?
             .query_map([], read_note)?
@@ -87,32 +97,62 @@ impl Database {
             )?
             .query_map([], read_link)?
             .collect::<rusqlite::Result<_>>()?;
+        let files: Vec<(PageId, PageFile)> = self
+            .connection
+            .prepare(
+                "SELECT page_id, block_id, kind, title, hash, size, url
+                 FROM page_files ORDER BY id",
+            )?
+            .query_map([], read_file)?
+            .collect::<rusqlite::Result<_>>()?;
+        for (page, file) in &files {
+            if file.kind == PageFileKind::Media(MediaKind::Image)
+                && let Ok(note) = notes.binary_search_by_key(page, |note| note.id)
+                && notes[note].thumbnail.is_none()
+            {
+                notes[note].thumbnail.clone_from(&file.hash);
+            }
+        }
+        let synced = self
+            .connection
+            .prepare(
+                "SELECT synced_places.page_id, synced_id, original
+                 FROM synced_places JOIN blocks ON blocks.id = block_id
+                 ORDER BY synced_places.page_id, position",
+            )?
+            .query_map([], |row| {
+                let role = if row.get(2)? {
+                    SyncRole::Original
+                } else {
+                    SyncRole::Copy
+                };
+                Ok((read_id(row, 0)?, read_id(row, 1)?, role))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(LibraryData {
             folders,
             notes,
             links,
+            files,
+            synced,
         })
     }
 
     pub fn blocks(&self, page: PageId) -> Result<Vec<Block>> {
-        let blocks = self
-            .connection
-            .prepare_cached(
-                "SELECT id, kind, depth, body FROM blocks WHERE page_id = ?1 ORDER BY position",
-            )?
-            .query_map([page.to_string()], read_block)?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(blocks)
+        synced::read_page(&self.connection, page)
     }
 
     /// Saves a note's details and replaces its content, links, tags and the text
-    /// that search uses.
-    pub fn save_note(&mut self, note: &NoteSummary, blocks: &[Block]) -> Result<()> {
+    /// that search uses. Other pages with the same synced blocks change too.
+    pub fn save_note(&mut self, note: &NoteSummary, blocks: &[Block]) -> Result<Saved> {
         let transaction = self.connection.transaction()?;
         write_note(&transaction, note)?;
+        let synced = synced::write(&transaction, blocks)?;
         write_content(&transaction, note.id, &note.title, blocks)?;
+        let pages = synced::update_pages(&transaction, note.id, &synced)?;
+        synced::remove_unused(&transaction)?;
         transaction.commit()?;
-        Ok(())
+        Ok(Saved { synced, pages })
     }
 
     /// Adds blocks to the end of a page and returns what it now contains.
@@ -121,6 +161,7 @@ impl Database {
         all.extend(blocks);
         let transaction = self.connection.transaction()?;
         let title = title_of(&transaction, page)?;
+        synced::write(&transaction, &all)?;
         let facts = write_content(&transaction, page, &title, &all)?;
         transaction.commit()?;
         Ok(facts)
@@ -144,6 +185,7 @@ impl Database {
         let transaction = self.connection.transaction()?;
         for (page, blocks) in changes {
             let title = title_of(&transaction, page)?;
+            synced::write(&transaction, &blocks)?;
             write_content(&transaction, page, &title, &blocks)?;
         }
         transaction.commit()?;
@@ -198,6 +240,7 @@ impl Database {
         let transaction = self.connection.transaction()?;
         for (from, blocks) in changes {
             let title = title_of(&transaction, from)?;
+            synced::write(&transaction, &blocks)?;
             write_content(&transaction, from, &title, &blocks)?;
         }
         transaction.commit()?;
@@ -250,15 +293,71 @@ impl Database {
     pub fn delete_note(&mut self, page: PageId) -> Result<()> {
         self.connection
             .execute("DELETE FROM pages WHERE id = ?1", [page.to_string()])?;
+        synced::remove_unused(&self.connection)
+    }
+
+    // Files
+
+    /// Remembers a file that was added to the attachments folder.
+    pub fn add_attachment(&mut self, file: &StoredFile) -> Result<()> {
+        self.connection
+            .prepare_cached(
+                "INSERT INTO attachments (hash, size, added_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (hash) DO UPDATE SET unused_since = NULL",
+            )?
+            .execute(params![
+                file.hash.as_str(),
+                i64::try_from(file.size).unwrap_or(i64::MAX),
+                Timestamp::now().as_millisecond()
+            ])?;
         Ok(())
+    }
+
+    /// Removes files that no note has used for 30 days. Returns how many. Undo
+    /// can bring a file back, so call it before any note is opened.
+    pub fn remove_unused_files(&mut self, files: &Files, now: Timestamp) -> Result<usize> {
+        let now = now.as_millisecond();
+        self.connection.execute(
+            "WITH used (hash) AS (
+                 SELECT hash FROM page_files WHERE hash IS NOT NULL
+                 UNION SELECT json_extract(icon, '$.image') FROM pages
+                     WHERE json_extract(icon, '$.image') IS NOT NULL
+                 UNION SELECT json_extract(cover, '$.picture.image') FROM pages
+                     WHERE json_extract(cover, '$.picture.image') IS NOT NULL
+             )
+             UPDATE attachments SET unused_since =
+                 CASE WHEN hash IN (SELECT hash FROM used) THEN NULL
+                      ELSE coalesce(unused_since, ?1) END",
+            [now],
+        )?;
+        let old: Vec<FileHash> = self
+            .connection
+            .prepare("SELECT hash FROM attachments WHERE unused_since < ?1")?
+            .query_map([now - DAYS_TO_KEEP_FILES * DAY], |row| read_id(row, 0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut removed = 0;
+        for hash in &old {
+            // The row stays if the file does, so it is tried again next time.
+            match files.remove(hash) {
+                Ok(()) => {
+                    self.connection
+                        .execute("DELETE FROM attachments WHERE hash = ?1", [hash.as_str()])?;
+                    removed += 1;
+                }
+                Err(error) => tracing::warn!("could not remove an unused file: {error}"),
+            }
+        }
+        Ok(removed)
     }
 
     /// Removes notes for good if they were deleted before `time`.
     pub fn purge_deleted_before(&mut self, time: Timestamp) -> Result<usize> {
-        Ok(self.connection.execute(
+        let count = self.connection.execute(
             "DELETE FROM pages WHERE deleted_at < ?1",
             [time.as_millisecond()],
-        )?)
+        )?;
+        synced::remove_unused(&self.connection)?;
+        Ok(count)
     }
 
     pub fn save_folder(&mut self, folder: &Folder) -> Result<()> {
@@ -343,12 +442,12 @@ fn write_note(connection: &Connection, note: &NoteSummary) -> Result<()> {
             "INSERT INTO pages
                  (id, folder_id, title, preview, created_at, edited_at, deleted_at, pinned,
                   font, small_text, full_width, parent_id, locked, favorite, opened_at,
-                  checklist)
+                  checklist, icon, cover)
              VALUES
                  (:id, :folder, :title, :preview, :created, :edited, :deleted, :pinned,
                   :font, :small_text, :full_width,
                   (SELECT id FROM pages WHERE id = :parent), :locked, :favorite, :opened,
-                  :checklist)
+                  :checklist, :icon, :cover)
              ON CONFLICT (id) DO UPDATE SET
                  folder_id = excluded.folder_id,
                  title = excluded.title,
@@ -364,7 +463,9 @@ fn write_note(connection: &Connection, note: &NoteSummary) -> Result<()> {
                  locked = excluded.locked,
                  favorite = excluded.favorite,
                  opened_at = excluded.opened_at,
-                 checklist = excluded.checklist",
+                 checklist = excluded.checklist,
+                 icon = excluded.icon,
+                 cover = excluded.cover",
         )?
         .execute(named_params! {
             ":id": note.id.to_string(),
@@ -383,29 +484,33 @@ fn write_note(connection: &Connection, note: &NoteSummary) -> Result<()> {
             ":favorite": note.favorite,
             ":opened": note.opened_at.map(Timestamp::as_millisecond),
             ":checklist": checklist_name(note.checklist),
+            ":icon": note.icon.as_ref().map(serde_json::to_string).transpose()?,
+            ":cover": note.cover.as_ref().map(serde_json::to_string).transpose()?,
         })?;
     Ok(())
 }
 
-fn title_of(connection: &Connection, page: PageId) -> Result<String> {
+pub(crate) fn title_of(connection: &Connection, page: PageId) -> Result<String> {
     Ok(connection
         .prepare_cached("SELECT title FROM pages WHERE id = ?1")?
         .query_row([page.to_string()], |row| row.get(0))?)
 }
 
-/// Replaces a page's blocks and everything that is worked out from them.
-fn write_content(
+/// Replaces a page's blocks and everything that is worked out from them. The
+/// content of synced blocks must be saved first, with [`synced::write`].
+pub(crate) fn write_content(
     connection: &Connection,
     page: PageId,
     title: &str,
     blocks: &[Block],
 ) -> Result<PageFacts> {
     let facts = PageFacts::new(blocks);
+    let page_id = page;
     let page = page.to_string();
     connection
         .prepare_cached("UPDATE pages SET checklist = ?2 WHERE id = ?1")?
         .execute(params![page, checklist_name(facts.checklist)])?;
-    for table in ["links", "page_tags", "blocks"] {
+    for table in ["links", "page_tags", "page_files", "blocks"] {
         let column = if table == "links" {
             "from_page_id"
         } else {
@@ -419,7 +524,7 @@ fn write_content(
         "INSERT INTO blocks (id, page_id, position, kind, depth, body)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;
-    for (position, block) in (0_i64..).zip(blocks) {
+    for (position, block) in (0_i64..).zip(synced::own_blocks(blocks)) {
         let id = block.id.to_string();
         let StoredBlock { kind, depth, body } = StoredBlock::new(block)?;
         // Pages are never nested deeply enough for this to matter.
@@ -448,6 +553,22 @@ fn write_content(
     for tag in &facts.tags {
         insert.execute([&page, tag.as_str()])?;
     }
+    let mut insert = connection.prepare_cached(
+        "INSERT INTO page_files (page_id, block_id, kind, title, hash, size, url)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    for file in &facts.files {
+        insert.execute(params![
+            page,
+            file.block.to_string(),
+            file_kind_name(file.kind),
+            file.title,
+            file.hash.as_ref().map(FileHash::as_str),
+            i64::try_from(file.size).unwrap_or(i64::MAX),
+            file.url,
+        ])?;
+    }
+    synced::write_places(connection, page_id, blocks)?;
     // Not changed if the text is the same, which saves updating the index.
     connection
         .prepare_cached(
@@ -498,7 +619,35 @@ fn read_note(row: &Row<'_>) -> rusqlite::Result<NoteSummary> {
                 .unwrap_or_default()
         },
         tags: Vec::new(),
+        icon: read_picture::<PageIcon>(row, 16),
+        cover: read_picture::<Cover>(row, 17),
+        thumbnail: None,
     })
+}
+
+/// An icon or cover. One that can't be read is only decoration, so the page
+/// still opens without it.
+fn read_picture<T: DeserializeOwned>(row: &Row<'_>, column: usize) -> Option<T> {
+    let text: Option<String> = row.get(column).ok()?;
+    serde_json::from_str(&text?)
+        .inspect_err(|error| tracing::warn!("a page's icon or cover is damaged: {error}"))
+        .ok()
+}
+
+fn read_file(row: &Row<'_>) -> rusqlite::Result<(PageId, PageFile)> {
+    let kind: String = row.get(2)?;
+    let file = PageFile {
+        block: read_id(row, 1)?,
+        kind: FILE_KINDS
+            .into_iter()
+            .find(|other| file_kind_name(*other) == kind)
+            .unwrap_or(PageFileKind::Preview),
+        title: row.get::<_, String>(3)?.into(),
+        hash: read_optional_id(row, 4)?,
+        size: u64::try_from(row.get::<_, i64>(5)?).unwrap_or_default(),
+        url: row.get::<_, Option<String>>(6)?.map(Into::into),
+    };
+    Ok((read_id(row, 0)?, file))
 }
 
 fn read_link(row: &Row<'_>) -> rusqlite::Result<(PageId, OutgoingLink)> {
@@ -540,7 +689,7 @@ fn read_folder(row: &Row<'_>) -> rusqlite::Result<Folder> {
     })
 }
 
-fn read_block(row: &Row<'_>) -> rusqlite::Result<Block> {
+pub(crate) fn read_block(row: &Row<'_>) -> rusqlite::Result<Block> {
     let depth: i64 = row.get(2)?;
     let stored = StoredBlock {
         kind: row.get(1)?,
@@ -550,7 +699,7 @@ fn read_block(row: &Row<'_>) -> rusqlite::Result<Block> {
     Ok(stored.into_block(read_id(row, 0)?))
 }
 
-fn read_id<T>(row: &Row<'_>, column: usize) -> rusqlite::Result<T>
+pub(crate) fn read_id<T>(row: &Row<'_>, column: usize) -> rusqlite::Result<T>
 where
     T: FromStr<Err: std::error::Error + Send + Sync + 'static>,
 {
@@ -603,6 +752,28 @@ fn link_kind_name(kind: LinkKind) -> &'static str {
         LinkKind::Text => "text",
         LinkKind::Block => "block",
         LinkKind::SubPage => "sub_page",
+    }
+}
+
+const FILE_KINDS: [PageFileKind; 7] = [
+    PageFileKind::Media(MediaKind::Image),
+    PageFileKind::Media(MediaKind::Video),
+    PageFileKind::Media(MediaKind::Audio),
+    PageFileKind::Media(MediaKind::Pdf),
+    PageFileKind::Media(MediaKind::File),
+    PageFileKind::Website,
+    PageFileKind::Preview,
+];
+
+fn file_kind_name(kind: PageFileKind) -> &'static str {
+    match kind {
+        PageFileKind::Media(MediaKind::Image) => "image",
+        PageFileKind::Media(MediaKind::Video) => "video",
+        PageFileKind::Media(MediaKind::Audio) => "audio",
+        PageFileKind::Media(MediaKind::Pdf) => "pdf",
+        PageFileKind::Media(MediaKind::File) => "file",
+        PageFileKind::Website => "website",
+        PageFileKind::Preview => "preview",
     }
 }
 
@@ -903,5 +1074,84 @@ mod tests {
         database.save_setting("size", &14).unwrap();
         database.save_setting("size", &16).unwrap();
         assert_eq!(database.setting::<u32>("size").unwrap(), Some(16));
+    }
+
+    fn stored(letter: &str, name: &str) -> StoredFile {
+        StoredFile {
+            hash: letter.repeat(64).parse().unwrap(),
+            name: name.into(),
+            size: 5,
+        }
+    }
+
+    #[test]
+    fn files_icons_and_covers_are_kept() {
+        let mut database = Database::in_memory();
+        let mut note = NoteSummary::new(None);
+        note.icon = Some(PageIcon::Emoji("🌱".into()));
+        note.cover = Some(Cover {
+            picture: tars_core::CoverPicture::Image("c".repeat(64).parse().unwrap()),
+            position: 300,
+        });
+        let media = tars_core::Media::of(stored("a", "फोटो.png"));
+        let hash = media.file.clone().unwrap().hash;
+        let blocks = [
+            Block::new(BlockKind::Media(Box::new(media))),
+            Block::text_block(tars_core::TextKind::Caption, "A tree").at_depth(1),
+        ];
+        database.save_note(&note, &blocks).unwrap();
+        assert_eq!(database.blocks(note.id).unwrap(), blocks);
+        let library = database.library().unwrap();
+        assert_eq!(library.notes[0].icon, note.icon);
+        assert_eq!(library.notes[0].cover, note.cover);
+        assert_eq!(library.notes[0].thumbnail, Some(hash));
+        assert_eq!(library.files[0].1.title.as_ref(), "फोटो.png");
+        // Names of files can be searched.
+        assert_eq!(database.pages_with("फोटो").unwrap(), [note.id]);
+    }
+
+    #[test]
+    fn a_file_is_removed_only_after_30_days_without_use() {
+        let folder = tempfile::tempdir().unwrap();
+        let files = Files::new(folder.path());
+        let mut database = Database::in_memory();
+        let used = files.add_bytes("a.png", b"used").unwrap();
+        let icon = files.add_bytes("b.png", b"icon").unwrap();
+        let cover = files.add_bytes("c.png", b"cover").unwrap();
+        let unused = files.add_bytes("d.png", b"unused").unwrap();
+        for file in [&used, &icon, &cover, &unused] {
+            database.add_attachment(file).unwrap();
+        }
+        let note = NoteSummary {
+            icon: Some(PageIcon::Image(icon.hash.clone())),
+            cover: Some(Cover {
+                picture: tars_core::CoverPicture::Image(cover.hash.clone()),
+                position: 0,
+            }),
+            ..NoteSummary::new(None)
+        };
+        let media = tars_core::Media::of(used.clone());
+        let blocks = [Block::new(BlockKind::Media(Box::new(media)))];
+        database.save_note(&note, &blocks).unwrap();
+
+        let start = Timestamp::now();
+        let day = jiff::SignedDuration::from_hours(24);
+        assert_eq!(database.remove_unused_files(&files, start).unwrap(), 0);
+        assert_eq!(
+            database
+                .remove_unused_files(&files, start + day * 29)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            database
+                .remove_unused_files(&files, start + day * 31)
+                .unwrap(),
+            1
+        );
+        for file in [&used, &icon, &cover] {
+            assert!(files.path(&file.hash).exists());
+        }
+        assert!(!files.path(&unused.hash).exists());
     }
 }

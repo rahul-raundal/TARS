@@ -1,15 +1,16 @@
+pub(crate) mod files;
 mod graph;
 mod pages;
 mod tags;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use gpui::{Context, EntityId, EventEmitter};
+use gpui::{Context, EntityId, EventEmitter, SharedString, Task};
 use tars_core::{
-    Block, Folder, FolderId, Matching, NoteSort, NoteSummary, OutgoingLink, PageFacts, PageId,
-    PageLook, Tag, TagFilter, is_inside, now,
+    Block, Cover, Folder, FolderId, Matching, NoteSort, NoteSummary, OutgoingLink, PageFacts,
+    PageFile, PageIcon, PageId, PageLook, SyncId, SyncRole, Tag, TagFilter, is_inside, now,
 };
-use tars_store::{Database, LibraryData, Result, Store, StoreError};
+use tars_store::{Database, LibraryData, Result, Saved, Store, StoreError};
 
 pub(crate) use self::pages::{NoteKind, SearchFilter};
 use self::tags::{fits_rules, line_of_tags};
@@ -69,6 +70,13 @@ pub(crate) enum LibraryEvent {
         title: String,
         page: PageId,
     },
+    /// Synced blocks have new content. `by` is the view that saved it.
+    SyncedChanged {
+        changed: Vec<(SyncId, Vec<Block>)>,
+        by: Option<EntityId>,
+    },
+    /// Something that the user asked for could not be done.
+    Notice(SharedString),
 }
 
 /// Every folder, note summary and setting.
@@ -84,6 +92,10 @@ pub struct Library {
     links: HashMap<PageId, Vec<OutgoingLink>>,
     /// The same links the other way round, without pages inside pages.
     linked_from: HashMap<PageId, BTreeSet<PageId>>,
+    /// The files and websites on each page.
+    files: HashMap<PageId, Vec<PageFile>>,
+    /// The places on each page that show synced blocks.
+    synced: HashMap<PageId, Vec<(SyncId, SyncRole)>>,
     settings: Settings,
 }
 
@@ -94,11 +106,14 @@ impl Library {
     /// Blocks, so call it before opening a window.
     pub fn load(store: Store) -> Result<Self> {
         let limit = dates::trash_limit(now());
+        let stored = store.files();
         let (data, settings) = store.run_blocking(move |database| {
             if let Some(limit) = limit {
                 let purged = database.purge_deleted_before(limit)?;
                 tracing::info!(purged, "removed expired notes");
             }
+            let removed = database.remove_unused_files(&stored, now())?;
+            tracing::info!(removed, "removed files that no note uses");
             let settings = match database.setting(settings::KEY) {
                 Ok(settings) => settings.unwrap_or_default(),
                 Err(StoreError::Setting(error)) => {
@@ -113,10 +128,20 @@ impl Library {
             folders,
             notes,
             links,
+            files,
+            synced,
         } = data;
         let mut links_from: HashMap<_, Vec<_>> = HashMap::new();
         for (page, link) in links {
             links_from.entry(page).or_default().push(link);
+        }
+        let mut files_on: HashMap<_, Vec<_>> = HashMap::new();
+        for (page, file) in files {
+            files_on.entry(page).or_default().push(file);
+        }
+        let mut synced_on: HashMap<_, Vec<_>> = HashMap::new();
+        for (page, sync, role) in synced {
+            synced_on.entry(page).or_default().push((sync, role));
         }
         let mut library = Self {
             store,
@@ -124,6 +149,8 @@ impl Library {
             notes: notes.into_iter().map(|note| (note.id, note)).collect(),
             links: HashMap::new(),
             linked_from: HashMap::new(),
+            files: files_on,
+            synced: synced_on,
             settings,
         };
         for (page, links) in links_from {
@@ -141,10 +168,8 @@ impl Library {
         let saved = self.store.run(job);
         cx.spawn(async move |this, cx| {
             if let Err(error) = saved.await {
-                tracing::error!(error = &error as &dyn std::error::Error, "could not save");
                 // An error here only means the app is closing.
-                this.update(cx, |_, cx| cx.emit(LibraryEvent::SaveFailed))
-                    .ok();
+                this.update(cx, |_, cx| Self::save_failed(&error, cx)).ok();
             }
         })
         .detach();
@@ -283,12 +308,29 @@ impl Library {
         }
         copy.tags.clone_from(&original.tags);
         copy.checklist = original.checklist;
+        copy.icon.clone_from(&original.icon);
+        copy.cover.clone_from(&original.cover);
+        copy.thumbnail.clone_from(&original.thumbnail);
         let copy_id = copy.id;
         self.notes.insert(copy_id, copy.clone());
-        self.write(cx, move |database| {
+        let saved = self.store.run(move |database| {
             let blocks = Self::copied(database.blocks(id)?);
-            database.save_note(&copy, &blocks)
+            let saved = database.save_note(&copy, &blocks)?;
+            Ok((saved, PageFacts::new(&blocks)))
         });
+        cx.spawn(async move |this, cx| {
+            let saved = saved.await;
+            // An error here only means the app is closing.
+            this.update(cx, |this, cx| match saved {
+                Ok((saved, facts)) => {
+                    this.set_facts(copy_id, facts);
+                    this.others_changed(saved, None, cx);
+                }
+                Err(error) => Self::save_failed(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
         let links = self.links.get(&id).cloned().unwrap_or_default();
         self.set_links(copy_id, links);
         cx.notify();
@@ -326,7 +368,7 @@ impl Library {
         blocks: Vec<Block>,
         by: EntityId,
         cx: &mut Context<Self>,
-    ) -> Option<impl Future<Output = Result<()>> + Send + use<>> {
+    ) -> Option<Task<Result<()>>> {
         if self.set_facts(id, PageFacts::new(&blocks)) {
             cx.notify();
         }
@@ -335,10 +377,55 @@ impl Library {
             page: id,
             by: Some(by),
         });
-        Some(
-            self.store
-                .run(move |database| database.save_note(&note, &blocks)),
-        )
+        let saved = self
+            .store
+            .run(move |database| database.save_note(&note, &blocks));
+        Some(cx.spawn(async move |this, cx| {
+            let saved = saved.await?;
+            // An error here only means the app is closing.
+            this.update(cx, |this, cx| this.others_changed(saved, Some(by), cx))
+                .ok();
+            Ok(())
+        }))
+    }
+
+    /// Saves a note that is not open.
+    fn write_note(&self, note: NoteSummary, blocks: Vec<Block>, cx: &mut Context<Self>) {
+        let saved = self
+            .store
+            .run(move |database| database.save_note(&note, &blocks));
+        cx.spawn(async move |this, cx| {
+            let saved = saved.await;
+            // An error here only means the app is closing.
+            this.update(cx, |this, cx| match saved {
+                Ok(saved) => this.others_changed(saved, None, cx),
+                Err(error) => Self::save_failed(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn save_failed(error: &StoreError, cx: &mut Context<Self>) {
+        tracing::error!(error = error as &dyn std::error::Error, "could not save");
+        cx.emit(LibraryEvent::SaveFailed);
+    }
+
+    /// Takes in what saving a page changed on other pages.
+    fn others_changed(&mut self, saved: Saved, by: Option<EntityId>, cx: &mut Context<Self>) {
+        for changed in saved.pages {
+            self.set_facts(changed.page, changed.facts);
+            if let Some(note) = self.notes.get_mut(&changed.page) {
+                note.preview = changed.preview;
+            }
+        }
+        if !saved.synced.is_empty() {
+            cx.emit(LibraryEvent::SyncedChanged {
+                changed: saved.synced,
+                by,
+            });
+            cx.notify();
+        }
     }
 
     fn change_note(
@@ -367,6 +454,14 @@ impl Library {
         change: impl FnOnce(&mut PageLook),
     ) {
         self.change_note(id, cx, |note| change(&mut note.look));
+    }
+
+    pub(crate) fn set_icon(&mut self, id: PageId, icon: Option<PageIcon>, cx: &mut Context<Self>) {
+        self.change_note(id, cx, |note| note.icon = icon);
+    }
+
+    pub(crate) fn set_cover(&mut self, id: PageId, cover: Option<Cover>, cx: &mut Context<Self>) {
+        self.change_note(id, cx, |note| note.cover = cover);
     }
 
     /// Moves a note to a folder, and out of Recently Deleted if it was there.
@@ -458,6 +553,8 @@ impl Library {
         for page in &gone {
             self.set_links(*page, Vec::new());
             self.links.remove(page);
+            self.files.remove(page);
+            self.synced.remove(page);
             self.notes.remove(page);
         }
         // The database does the same with `ON DELETE SET NULL`.

@@ -146,6 +146,19 @@ Still to try by hand: dragging dots and turning the wheel with a real mouse.
 - Columns, tables and synced blocks all work with undo, drag and copy.
 - Deleting a synced original explains what will happen first.
 
+**Decided after the experiments, 2026-12-26:** all of them are built. Web pages load only after a click, and hide while a menu or dialog is open.
+
+**Status, 2026-12-26:** built. Tests cover making, editing, copying, dragging and undoing tables, columns and synced blocks, the question before a synced original is deleted, files, equations, diagrams, icons, covers, the outline and the attachments browser. The new screens have been looked at in the real window.
+
+Known limits:
+- Tables, code and pictures copied from a website are pasted as plain blocks of text.
+- Video and sound play only the formats that Windows supports.
+- The preview of a video in the attachments browser is an icon.
+
+Notion's help confirms neither Mermaid diagrams (B22) nor three backticks for code (K12), so Tars follows general knowledge of both.
+
+Still to try by hand: hearing sound, real websites such as YouTube and Figma, and dropping files from Explorer.
+
 ## Phase 7: Databases, part 1
 
 **Build**

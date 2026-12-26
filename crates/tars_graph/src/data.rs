@@ -8,7 +8,7 @@ use std::{
 };
 
 use jiff::Timestamp;
-use tars_core::{Color, PageId, Tag};
+use tars_core::{Color, FileHash, PageId, Tag};
 
 use crate::settings::GraphSettings;
 
@@ -19,6 +19,7 @@ pub enum NodeKey {
     /// A page that a link names but that doesn't exist.
     Missing(Arc<str>),
     Tag(Tag),
+    File(FileHash),
 }
 
 /// A page, as the owner of the graph knows it.
@@ -28,6 +29,8 @@ pub struct GraphPage {
     pub title: Arc<str>,
     pub created: Timestamp,
     pub tags: Vec<Tag>,
+    /// Each file on the page, with its name.
+    pub files: Vec<(FileHash, Arc<str>)>,
     pub links: Vec<GraphTarget>,
     /// Whether it is in a folder that the user left out.
     pub hidden: bool,
@@ -105,7 +108,7 @@ impl Builder {
         // Missing pages are found by title, but keep how it was typed.
         let found_by = match &key {
             NodeKey::Missing(title) => NodeKey::Missing(same_title(title)),
-            NodeKey::Page(_) | NodeKey::Tag(_) => key.clone(),
+            NodeKey::Page(_) | NodeKey::Tag(_) | NodeKey::File(_) => key.clone(),
         };
         let next = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
         let index = *self.index.entry(found_by).or_insert(next);
@@ -197,6 +200,16 @@ impl Graph {
                     if let Some(from) = from {
                         let label = format!("#{}", tag.as_str()).into();
                         let to = builder.add_node(key.clone(), &label, page.created);
+                        builder.add_line(from, to);
+                    }
+                    linked.insert(key);
+                }
+            }
+            if settings.attachments {
+                for (file, name) in &page.files {
+                    let key = NodeKey::File(file.clone());
+                    if let Some(from) = from {
+                        let to = builder.add_node(key.clone(), name, page.created);
                         builder.add_line(from, to);
                     }
                     linked.insert(key);
@@ -387,6 +400,7 @@ mod tests {
                     title: name.to_string().into(),
                     created: Timestamp::from_second(i64::try_from(age).unwrap()).unwrap(),
                     tags: Vec::new(),
+                    files: Vec::new(),
                     links: Vec::new(),
                     hidden: false,
                 })
@@ -470,6 +484,22 @@ mod tests {
         settings.tags = false;
         settings.existing_only = true;
         assert_eq!(names(&pages.graph(&settings)), "a b");
+    }
+
+    #[test]
+    fn a_file_on_two_pages_is_one_dot() {
+        let mut pages = Pages::new("ab", &[]);
+        let hash: FileHash = "ab".repeat(32).parse().unwrap();
+        for page in ["a", "b"] {
+            let file = (hash.clone(), "photo.png".into());
+            pages.page(page).files.push(file);
+        }
+        let mut settings = GraphSettings::default();
+        assert_eq!(names(&pages.graph(&settings)), "a b");
+        settings.attachments = true;
+        let graph = pages.graph(&settings);
+        assert_eq!(names(&graph), "a photo.png b");
+        assert_eq!(graph.nodes[1].incoming, 2);
     }
 
     #[test]
