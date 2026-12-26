@@ -710,7 +710,7 @@ fn open_window(library: Entity<Library>, cx: &mut App) -> Task<Result<WindowHand
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use tars_core::{
         Block, BlockKind, Cover, CoverPicture, Level, Media, NoteSummary, PageFont, PageIcon,
@@ -723,15 +723,15 @@ mod tests {
     use crate::{page_head::PickerKind, settings::NewNoteStyle};
 
     /// A window on a database in a temporary folder.
-    struct Harness {
-        store: Store,
+    pub(crate) struct Harness {
+        pub(crate) store: Store,
         folder: tempfile::TempDir,
         view: Entity<MainWindow>,
-        cx: VisualTestContext,
+        pub(crate) cx: VisualTestContext,
     }
 
     impl Harness {
-        async fn new(cx: &mut TestAppContext) -> Self {
+        pub(crate) async fn new(cx: &mut TestAppContext) -> Self {
             Self::open(tempfile::tempdir().unwrap(), cx).await
         }
 
@@ -762,8 +762,13 @@ mod tests {
             harness
         }
 
+        /// Opens another window on the same folder, like a restart.
+        pub(crate) async fn reopen(self, cx: &mut TestAppContext) -> Self {
+            Self::open(self.folder, cx).await
+        }
+
         /// Runs the window and the database until neither has work left.
-        fn settle(&mut self) {
+        pub(crate) fn settle(&mut self) {
             for _ in 0..3 {
                 self.cx.run_until_parked();
                 self.store.finish().unwrap();
@@ -771,12 +776,12 @@ mod tests {
             self.cx.run_until_parked();
         }
 
-        fn keys(&mut self, keys: &str) {
+        pub(crate) fn keys(&mut self, keys: &str) {
             self.cx.simulate_keystrokes(keys);
             self.settle();
         }
 
-        fn write_note(&mut self, title: &str, body: &str) {
+        pub(crate) fn write_note(&mut self, title: &str, body: &str) {
             self.keys("ctrl-n");
             self.cx.simulate_input(title);
             self.keys("enter");
@@ -784,20 +789,20 @@ mod tests {
             self.settle();
         }
 
-        fn wait_for_autosave(&mut self) {
+        pub(crate) fn wait_for_autosave(&mut self) {
             self.cx
                 .executor()
                 .advance_clock(std::time::Duration::from_secs(1));
             self.settle();
         }
 
-        fn saved(&self) -> LibraryData {
+        pub(crate) fn saved(&self) -> LibraryData {
             self.store
                 .run_blocking(|database| database.library())
                 .unwrap()
         }
 
-        fn saved_note(&self, title: &str) -> NoteSummary {
+        pub(crate) fn saved_note(&self, title: &str) -> NoteSummary {
             let notes = self.saved().notes;
             notes.into_iter().find(|note| note.title == title).unwrap()
         }
@@ -811,6 +816,15 @@ mod tests {
             plain_text(&blocks)
         }
 
+        pub(crate) fn library(&self) -> Entity<Library> {
+            self.view
+                .read_with(&self.cx, |view, _| view.library.clone())
+        }
+
+        pub(crate) fn note(&self) -> Entity<NotePane> {
+            self.view.read_with(&self.cx, |view, _| view.note.clone())
+        }
+
         /// What the open note shows now.
         fn blocks(&self) -> Vec<tars_core::Block> {
             self.view.read_with(&self.cx, |view, cx| {
@@ -818,7 +832,7 @@ mod tests {
             })
         }
 
-        fn update_library<R>(
+        pub(crate) fn update_library<R>(
             &mut self,
             change: impl FnOnce(&mut Library, &mut Context<Library>) -> R,
         ) -> R {
@@ -837,7 +851,7 @@ mod tests {
             })
         }
 
-        fn open_note(&mut self, title: &str) {
+        pub(crate) fn open_note(&mut self, title: &str) {
             let page = self.saved_note(title).id;
             let view = self.view.clone();
             self.cx.update(|window, cx| {

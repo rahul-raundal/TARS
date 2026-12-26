@@ -118,6 +118,8 @@ impl Span {
 pub enum PageRole {
     /// It lives here, and goes away with this block.
     SubPage,
+    /// It lives here too, and is shown whole. Only databases are shown so.
+    Inline,
     /// It lives somewhere else.
     Link,
 }
@@ -374,7 +376,7 @@ impl Block {
         match &self.kind {
             BlockKind::Page {
                 page,
-                role: PageRole::SubPage,
+                role: PageRole::SubPage | PageRole::Inline,
                 ..
             } => Some(*page),
             BlockKind::Page { .. }

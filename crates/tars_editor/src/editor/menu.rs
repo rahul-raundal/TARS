@@ -13,6 +13,7 @@ use tars_core::{
     MENTION, Mark, Media, MediaKind, Mention, NewBlock, PageId, PageLink, PageRole, Place,
     Position, Shape, SyncRole, Table, TableSize, Tag, TextKind, Tint, date_label, suggest_dates,
 };
+use tars_data::Layout;
 
 use super::{
     Ask, Editor,
@@ -176,6 +177,11 @@ enum Command {
     /// Makes a page with this title and mentions it.
     MentionNewPage(Arc<str>),
     NewPage,
+    /// A database shown whole, or as a line that opens it.
+    NewDatabase(Layout, PageRole),
+    /// Shows a database that lives here whole, or as a line that opens it.
+    ShowDatabase(BlockId, PageRole),
+    TableToDatabase(BlockId),
     TurnIntoPage,
     PickPage,
     PickMoveTo,
@@ -782,6 +788,38 @@ fn pasted_items(at: Position) -> Vec<Item> {
     ]
 }
 
+fn database_items() -> impl Iterator<Item = Item> {
+    let views = Layout::ALL.map(|layout| {
+        let (words, symbol) = match layout {
+            Layout::Table => ("database inline grid spreadsheet", "▦"),
+            Layout::Board => ("database inline kanban", "▥"),
+            Layout::List => ("database inline", "☰"),
+            Layout::Gallery => ("database inline cards", "▣"),
+        };
+        Item {
+            group: "Databases",
+            ..action(
+                &format!("{} view", layout.label()),
+                words,
+                symbol,
+                "",
+                Command::NewDatabase(layout, PageRole::Inline),
+            )
+        }
+    });
+    let page = Item {
+        group: "Databases",
+        ..action(
+            "Database",
+            "full page table",
+            "▤",
+            "",
+            Command::NewDatabase(Layout::Table, PageRole::SubPage),
+        )
+    };
+    views.into_iter().chain([page])
+}
+
 /// Items about other pages, for the `/` menu.
 fn page_items() -> [Item; 4] {
     let item = |group, label: &str, words, symbol, command| Item {
@@ -1188,6 +1226,7 @@ impl Editor {
         };
         let about_block = self.items_for_block(menu.kind);
         let has_pages = self.host.is_some();
+        let database = self.chosen_database(cx);
         let has_text = self.chosen.is_none() && !self.selection.is_cursor();
         let callout = self.targets().into_iter().any(|block| {
             matches!(
@@ -1215,6 +1254,7 @@ impl Editor {
                 let items = insert_items()
                     .chain(rich_items())
                     .chain(page_items().into_iter().filter(|_| has_pages))
+                    .chain(database_items().filter(|_| has_pages))
                     .chain(turn_into_items())
                     .chain([sync_item()])
                     .chain(has_pages.then(turn_into_page))
@@ -1224,12 +1264,29 @@ impl Editor {
                 Items::Commands(search(items.collect(), query))
             }
             MenuKind::Actions => {
+                let shown = database.map(|(block, role)| match role {
+                    PageRole::Inline => action(
+                        "Turn into page",
+                        "database full line",
+                        PAGE,
+                        "",
+                        Command::ShowDatabase(block, PageRole::SubPage),
+                    ),
+                    PageRole::SubPage | PageRole::Link => action(
+                        "Turn into inline",
+                        "database whole view",
+                        "▦",
+                        "",
+                        Command::ShowDatabase(block, PageRole::Inline),
+                    ),
+                });
                 let icon = action("Change icon", "emoji", "☺", "", Command::ChangeIcon);
                 let link = action("Link", "address url", "↗", "Ctrl+K", Command::Link);
                 let items = turn_into_items()
                     .chain([sync_item()])
                     .chain(has_pages.then(turn_into_page))
                     .chain(callout.then_some(icon))
+                    .chain(shown)
                     .chain(has_text.then_some(link))
                     .chain(action_items())
                     .chain(page_actions().into_iter().filter(|_| has_pages))
@@ -1269,13 +1326,23 @@ impl Editor {
                     }
                     TablePart::Line(..) => false,
                 };
-                Some(table_items(
-                    id,
-                    size,
-                    self.document.table(index)?,
-                    part,
-                    merged,
-                ))
+                let mut items = table_items(id, size, self.document.table(index)?, part, merged);
+                // Before the colours, which are many.
+                let end = items.iter().position(|item| item.group.contains("olor"));
+                if self.host.is_some() {
+                    let item = Item {
+                        group: "Table",
+                        ..action(
+                            "Turn into database",
+                            "convert",
+                            "▤",
+                            "",
+                            Command::TableToDatabase(id),
+                        )
+                    };
+                    items.insert(end.unwrap_or(items.len()), item);
+                }
+                Some(items)
             }),
             MenuKind::Media(id) => block_of(id).and_then(|(_, block)| match &block.kind {
                 BlockKind::Media(media) => Some(media_items(id, media)),
@@ -1515,6 +1582,9 @@ impl Editor {
                 return self.insert_mention(typed, Mention::Page { link, title }, window, cx);
             }
             Command::NewPage => return self.add_page(&typed, window, cx),
+            Command::NewDatabase(layout, role) => {
+                return self.add_database(&typed, layout, role, window, cx);
+            }
             Command::InsertAndAsk(kind) => return self.insert_and_ask(&typed, kind, window, cx),
             _ => {}
         }
@@ -1527,7 +1597,10 @@ impl Editor {
             | Command::MentionNewPage(_)
             | Command::InsertAndAsk(_)
             | Command::KeepAddress
+            | Command::NewDatabase(..)
             | Command::NewPage => {}
+            Command::ShowDatabase(block, role) => self.show_database_as(block, role, window, cx),
+            Command::TableToDatabase(table) => self.table_to_database(table, window, cx),
             Command::InlineEquation => self.ask_equation(cx),
             Command::Sync => self.sync_blocks(window, cx),
             Command::Table(id, command) => self.run_on_table(id, command, window, cx),

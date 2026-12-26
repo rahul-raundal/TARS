@@ -1,8 +1,9 @@
 //! The menu with the look of a page and how much is on it.
 
-use gpui::{App, Context, Entity};
+use gpui::{App, Context, Entity, prelude::FluentBuilder as _};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use tars_core::{PageFont, PageId, PageLook, TextCount};
+use tars_data::{Layout, Schema};
 
 use crate::{library::Library, note_pane::copy_page_link, note_window};
 
@@ -18,11 +19,13 @@ pub(crate) fn page_menu(
     library: &Entity<Library>,
     page: PageId,
     size: TextCount,
+    is_blank: bool,
     cx: &Context<PopupMenu>,
 ) -> PopupMenu {
     let note = library.read(cx).note(page);
     let look = note.map(|note| note.look).unwrap_or_default();
     let locked = note.is_some_and(|note| note.locked);
+    let schema = library.read(cx).schema(page).cloned();
     let favorite = note.is_some_and(|note| note.favorite.is_some());
     let action = |label: &'static str, is_on, run: fn(&Entity<Library>, PageId, &mut App)| {
         let library = library.clone();
@@ -67,9 +70,36 @@ pub(crate) fn page_menu(
                     });
                 })
         })
-        .item(action("Lock page", locked, |library, page, cx| {
-            library.update(cx, |library, cx| library.toggle_lock(page, cx));
-        }))
+        .map(|menu| match &schema {
+            Some(schema) => {
+                let lock = |label: &'static str, is_on, change: fn(&mut Schema)| {
+                    let library = library.clone();
+                    PopupMenuItem::new(label)
+                        .checked(is_on)
+                        .on_click(move |_, _, cx| {
+                            library.update(cx, |library, cx| {
+                                library.change_schema(page, cx, change);
+                            });
+                        })
+                };
+                menu.item(lock("Lock database", schema.locked, |schema| {
+                    schema.locked = !schema.locked;
+                }))
+                .item(lock("Lock views", schema.views_locked, |schema| {
+                    schema.views_locked = !schema.views_locked;
+                }))
+            }
+            None => menu.item(action("Lock page", locked, |library, page, cx| {
+                library.update(cx, |library, cx| library.toggle_lock(page, cx));
+            })),
+        })
+        .when(is_blank && schema.is_none() && !locked, |menu| {
+            menu.item(action("Turn into database", false, |library, page, cx| {
+                library.update(cx, |library, cx| {
+                    library.turn_into_database(page, Schema::new(Layout::Table), cx);
+                });
+            }))
+        })
         .separator()
         .item(action("Favourite", favorite, |library, page, cx| {
             library.update(cx, |library, cx| library.toggle_favorite(page, cx));

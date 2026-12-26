@@ -39,7 +39,14 @@ fn is_same(a: &[Block], a_depth: usize, b: &[Block], b_depth: usize) -> bool {
 
 /// `content` for a place that has `old` now. Its blocks keep their IDs.
 fn fitted(content: &[Block], from: usize, old: &[Block], to: usize) -> Vec<Block> {
-    let mut living: Vec<_> = old.iter().filter_map(Block::sub_page).collect();
+    let mut living: Vec<_> = old
+        .iter()
+        .filter_map(|block| match block.kind {
+            BlockKind::Page { page, role, .. } => Some((page, role)),
+            _ => None,
+        })
+        .filter(|(_, role)| *role != PageRole::Link)
+        .collect();
     content
         .iter()
         .enumerate()
@@ -51,11 +58,8 @@ fn fitted(content: &[Block], from: usize, old: &[Block], to: usize) -> Vec<Block
             };
             if let BlockKind::Page { page, role, .. } = &mut block.kind {
                 // A page that lived in this place stays here.
-                *role = match living.iter().position(|living| living == page) {
-                    Some(index) => {
-                        living.swap_remove(index);
-                        PageRole::SubPage
-                    }
+                *role = match living.iter().position(|living| living.0 == *page) {
+                    Some(index) => living.swap_remove(index).1,
                     None => PageRole::Link,
                 };
             }

@@ -4,12 +4,13 @@ use std::ops::Range;
 
 use gpui::{ClipboardItem, Context, Window};
 use tars_core::{
-    Block, BlockId, BlockKind, EditKind, MENTION, Mention, PageId, PageLink, Position, RichText,
-    Selection, Tag, find_all,
+    Block, BlockId, BlockKind, EditKind, MENTION, Mention, PageId, PageLink, PageRole, Place,
+    Position, RichText, Selection, Tag, find_all,
 };
+use tars_data::Layout;
 
 use super::{Editor, EditorEvent, typed_text};
-use crate::{actions::*, movement};
+use crate::{NewDatabase, actions::*, movement};
 
 /// What is under the pointer, for a click.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,7 +243,7 @@ impl Editor {
         let new = tars_core::NewBlock::Page {
             page,
             title: "New Note".into(),
-            role: tars_core::PageRole::SubPage,
+            role: PageRole::SubPage,
         };
         let mut added = false;
         self.edit(window, cx, |document, selection| {
@@ -254,6 +255,114 @@ impl Editor {
             host.create_page(page, "", Vec::new(), true, cx);
             cx.emit(EditorEvent::OpenPage(PageLink::page(page)));
         }
+    }
+
+    // Databases inside the page
+
+    /// Replaces `typed` with a new database.
+    pub(super) fn add_database(
+        &mut self,
+        typed: &Range<Position>,
+        layout: Layout,
+        role: PageRole,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        let page = PageId::new();
+        let new = tars_core::NewBlock::Page {
+            page,
+            title: "New database".into(),
+            role,
+        };
+        let mut added = false;
+        // Before the block, which is drawn with it.
+        host.create_database(page, NewDatabase::Blank(layout), cx);
+        self.edit(window, cx, |document, selection| {
+            let edit = document.insert_new(typed, new, selection)?;
+            added = true;
+            Some(edit)
+        });
+        if added && role == PageRole::SubPage {
+            cx.emit(EditorEvent::OpenPage(PageLink::page(page)));
+        }
+    }
+
+    /// The database block that a menu was opened for, if it lives here.
+    pub(super) fn chosen_database(&self, cx: &Context<Self>) -> Option<(BlockId, PageRole)> {
+        let host = self.host.as_ref()?;
+        let [block] = self.targets()[..] else {
+            return None;
+        };
+        let block = &self.document.blocks()[block];
+        match block.kind {
+            BlockKind::Page {
+                page,
+                role: role @ (PageRole::SubPage | PageRole::Inline),
+                ..
+            } if host.is_database(page, cx) => Some((block.id, role)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn show_database_as(
+        &mut self,
+        block: BlockId,
+        role: PageRole,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(window, cx, |document, selection| {
+            let index = document.index_of(block)?;
+            document.change_kind(index, selection, |kind| {
+                if let BlockKind::Page { role: old, .. } = kind {
+                    *old = role;
+                }
+            })
+        });
+    }
+
+    /// Replaces a table with a database that has its text.
+    pub(crate) fn table_to_database(
+        &mut self,
+        table: BlockId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.host.clone().filter(|_| self.can_edit()) else {
+            return;
+        };
+        let Some(index) = self.document.index_of(table) else {
+            return;
+        };
+        let (Some(size), Some(looks)) = (self.document.table_at(index), self.document.table(index))
+        else {
+            return;
+        };
+        let line = |row: usize| -> Vec<String> {
+            (0..size.columns)
+                .map(|column| {
+                    let cell = size.cell(Place { row, column });
+                    let text = self.document.text(cell);
+                    text.map(|text| text.to_text().trim().to_owned())
+                        .unwrap_or_default()
+                })
+                .collect()
+        };
+        let mut lines: Vec<_> = (0..size.rows).map(line).collect();
+        let names = if looks.header_row && !lines.is_empty() {
+            lines.remove(0)
+        } else {
+            vec![String::new(); size.columns]
+        };
+        lines.retain(|line| line.iter().any(|text| !text.is_empty()));
+        let page = PageId::new();
+        host.create_database(page, NewDatabase::Filled { names, lines }, cx);
+        self.edit(window, cx, |document, selection| {
+            document.turn_into_database(table, page, selection)
+        });
     }
 
     pub(super) fn turn_into_page(
@@ -440,7 +549,12 @@ impl Editor {
 
 fn page_in(block: &Block) -> Option<PageLink> {
     match &block.kind {
-        BlockKind::Page { page, .. } => Some(PageLink::page(*page)),
+        BlockKind::Page {
+            page,
+            role: PageRole::SubPage | PageRole::Link,
+            ..
+        } => Some(PageLink::page(*page)),
+        BlockKind::Page { .. } => None,
         BlockKind::Text { .. }
         | BlockKind::Divider
         | BlockKind::Columns

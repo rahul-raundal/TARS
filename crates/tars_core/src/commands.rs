@@ -667,6 +667,34 @@ impl Document {
         self.finish(progress, selection, after, EditKind::Other)
     }
 
+    /// Replaces a table with a database that is shown whole. The owner makes the
+    /// page with the text of the table.
+    pub fn turn_into_database(
+        &mut self,
+        table: BlockId,
+        page: PageId,
+        selection: Selection,
+    ) -> Option<Edit> {
+        if !self.is_editable() {
+            return None;
+        }
+        let start = self.index_of(table)?;
+        self.table(start)?;
+        let whole = self.whole_blocks(&[start]).pop()?;
+        let block = Block::page(page, "New database", PageRole::Inline);
+        let mut progress = Progress::default();
+        self.apply(
+            &mut progress,
+            Operation::Blocks {
+                start: whole.start,
+                remove: whole.len(),
+                insert: vec![block.at_depth(self.blocks[start].depth)],
+            },
+        );
+        let after = Selection::cursor(Position::new(start, 0));
+        self.finish(progress, selection, after, EditKind::Other)
+    }
+
     // Changing whole blocks
 
     fn change_blocks(

@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 tars_core = { path = "crates/tars_core" }
+tars_data = { path = "crates/tars_data" }
 tars_editor = { path = "crates/tars_editor" }
 tars_graph = { path = "crates/tars_graph" }
 tars_media = { path = "crates/tars_media" }
@@ -140,6 +141,7 @@ resvg = { opt-level = 3 }
 regex-automata = { opt-level = 3 }
 syntect = { opt-level = 3 }
 taffy = { opt-level = 3 }
+tars_data = { opt-level = 3 }
 tars_graph = { opt-level = 3 }
 tars_media = { opt-level = 3 }
 tiny-skia = { opt-level = 3 }

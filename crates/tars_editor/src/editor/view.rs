@@ -298,7 +298,10 @@ impl Editor {
                     .into_any_element(),
             ),
             BlockKind::Page { page, title, role } => {
-                Some(self.render_page(*page, title, *role, cx))
+                let whole = (*role == PageRole::Inline)
+                    .then(|| self.render_inline(*page, window, cx))
+                    .flatten();
+                Some(whole.unwrap_or_else(|| self.render_page(*page, title, *role, cx)))
             }
             BlockKind::Columns => Some(self.render_columns(row, window, cx)),
             BlockKind::Table(table) => Some(self.render_table(row, table, window, cx)),
@@ -421,6 +424,24 @@ impl Editor {
             .placeholder(block)
             .or_else(|| self.source(block, window))?;
         Some(BlockText::new(cx.entity(), block, source).into_any_element())
+    }
+
+    /// A database that is shown whole. It handles its own mouse and keys.
+    fn render_inline(
+        &self,
+        page: PageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let view = self.host.clone()?.inline_view(page, window, cx)?;
+        let inside = div()
+            .id("inline-view")
+            .w_full()
+            .cursor(CursorStyle::Arrow)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(view);
+        Some(inside.into_any_element())
     }
 
     /// Another page, as a line that opens it.
@@ -953,7 +974,6 @@ impl Render for Editor {
             .id("editor")
             .relative()
             .size_full()
-            .key_context(self.key_context())
             .track_focus(&self.focus)
             .cursor(cursor)
             .line_height(relative(self.style.line_height))
@@ -963,8 +983,15 @@ impl Render for Editor {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_files(paths, window, cx);
             }));
-        add_actions(page, cx)
-            .child(self.input_area(cx))
+        // A database inside the page has its own keys.
+        let is_elsewhere =
+            self.focus.contains_focused(window, cx) && !self.focus.is_focused(window);
+        let page = if is_elsewhere {
+            page
+        } else {
+            add_actions(page.key_context(self.key_context()), cx)
+        };
+        page.child(self.input_area(cx))
             .child(
                 list(
                     self.list.clone(),

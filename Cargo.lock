@@ -8786,6 +8786,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tars_data"
+version = "0.1.0"
+dependencies = [
+ "jiff 1.1.1",
+ "serde",
+ "serde_json",
+ "tars_core",
+]
+
+[[package]]
 name = "tars_editor"
 version = "0.1.0"
 dependencies = [
@@ -8797,6 +8807,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tars_core",
+ "tars_data",
  "tars_media",
  "tracing",
  "unicode-segmentation",
@@ -8843,6 +8854,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tars_core",
+ "tars_data",
  "tempfile",
  "thiserror 2.0.24",
  "tracing",
@@ -8862,6 +8874,7 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "tars_core",
+ "tars_data",
  "tars_editor",
  "tars_graph",
  "tars_media",

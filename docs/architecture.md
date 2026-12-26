@@ -45,14 +45,14 @@ Tars/
     tars_store/   SQLite, migrations, search, attachments         (no GPUI)
     tars_media/   equations, diagrams, code colours, PDF, video,
                   small pictures, downloads                       (no GPUI)
-    tars_data/    properties, filters, sorts, formulas            (no GPUI, Phase 7)
+    tars_data/    properties, filters, sorts, formulas            (no GPUI)
   docs/
 ```
 
 - `tars_core`, `tars_store`, `tars_media` and `tars_data` must never depend on GPUI. They are tested without a window.
 - In `tars_graph`, the data, layout and camera modules don't import GPUI. Only the view and the drawing do.
 - `tars_core` depends on no other Tars crate.
-- Create a crate when its phase starts, not before. All but `tars_data` exist so far.
+- Create a crate when its phase starts, not before. All of these exist now.
 - `deny.toml` lists the crates allowed to use GPUI. Never add `tars_core`, `tars_store`, `tars_media` or `tars_data`.
 - `tars_media` turns a source or a file into plain pixels. The editor turns those into pictures for the screen.
 
@@ -90,7 +90,7 @@ Permanent IDs and operations also leave the door open for sync later. Sync itsel
 
 ## Storage
 
-`pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. `0004_files_and_synced_blocks.sql` added icons, covers, files and synced blocks. Columns below that it lacks come with the phase that needs them.
+`pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. `0004_files_and_synced_blocks.sql` added icons, covers, files and synced blocks. `0005_databases.sql` added databases. Columns below that it lacks come with the phase that needs them.
 
 One database in the user's local app data folder, plus an `attachments` folder with files named by content hash.
 
@@ -98,7 +98,7 @@ One database in the user's local app data folder, plus an `attachments` folder w
 |---|---|
 | `pages` | Title, icon, cover, folder or parent page, created, edited, deleted, last opened, pinned, place among the favourites, checklist state, font, small text, full width, edit lock (P05), encrypted flag (L25) |
 | `folders` | Name, parent, sort settings, and rules when it is a smart folder |
-| `blocks` | Page, position, depth, type, JSON body with a version number. Bodies are version 5, which added tables, columns, files, web pages, equations and synced blocks. Older versions still open |
+| `blocks` | Page, position, depth, type, JSON body with a version number. Bodies are version 6, which added databases inside a page. Older versions still open |
 | `settings` | One JSON value for each key |
 | `links` | From page and block, to page (may be empty) and block, typed title, kind. A copy of what is in the blocks |
 | `page_tags` | The tags of each page, also a copy. A tag exists while a page has it, so there is no `tags` table |
@@ -107,7 +107,11 @@ One database in the user's local app data folder, plus an `attachments` folder w
 | `page_files` | The files and websites of each page with their names, also a copy |
 | `synced`, `synced_blocks` | Content shown in more than one place |
 | `synced_places` | Which pages show it, also a copy |
-| `databases`, `properties`, `property_values`, `views` | Added in Phase 7. Rows are entries in `pages` |
+| `databases` | Marks a page as a database: its two locks and the next unique ID |
+| `properties` | Name, kind, order, whether pages show it, settings such as the options of a select as JSON, and when it was deleted |
+| `views` | Name, layout and order, with its columns, filters, sorts, groups and totals as JSON |
+| `database_rows` | Unique ID and place of each row. The row itself is an entry in `pages`, with the database as its parent |
+| `property_values` | One JSON value for each cell that is not empty |
 | `page_versions` | Snapshots, added in Phase 9 |
 | `search` | FTS5 index of `page_text`, kept up to date by triggers |
 
@@ -115,6 +119,10 @@ Rules:
 
 - A link to a page that doesn't exist is saved with its typed title and no target. That is what the graph's "existing files only" switch hides.
 - `links`, `page_tags`, `page_text`, `page_files`, `synced_places` and the checklist state are rewritten in the same transaction as the blocks they come from.
+- A page is a row while its parent is a database. If it moves away, its values stay and come back with it. Rows are left out of the lists of notes, except in search and the graph.
+- A deleted property keeps its values until the database is deleted, so it can be restored.
+- Filtering, sorting and grouping happen in `tars_data`, in memory. A database loads its rows when it is first shown. SQL never looks inside a cell.
+- Every change to a database is one `Edit` with an opposite, which undo applies. A change is saved in one transaction.
 - All windows share one `Library`. A window that saves a note tells the others, which reload it unless the user is typing there.
 - A file that no note has used for 30 days is deleted at the next start, before a note opens. Until then undo and Recently Deleted can bring it back.
 - Use WAL mode with foreign keys on. One background writer owns all writes.

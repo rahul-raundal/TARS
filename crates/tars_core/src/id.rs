@@ -83,6 +83,21 @@ define_id!(
     SyncId,
     "sync"
 );
+define_id!(
+    /// Permanent ID of a property of a database.
+    PropertyId,
+    "property"
+);
+define_id!(
+    /// Permanent ID of a view of a database.
+    ViewId,
+    "view"
+);
+define_id!(
+    /// Permanent ID of an option of a select, multi-select or status.
+    OptionId,
+    "option"
+);
 
 #[cfg(test)]
 mod tests {

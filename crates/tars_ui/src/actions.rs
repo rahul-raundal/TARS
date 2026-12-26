@@ -9,6 +9,11 @@ pub(crate) const PAGE_PICKER: &str = "PagePicker";
 pub(crate) const PICTURE_VIEW: &str = "PictureView";
 pub(crate) const FIND_BAR: &str = "FindBar";
 pub(crate) const SEARCH_BOX: &str = "SearchBox";
+pub(crate) const DATABASE: &str = "Database";
+pub(crate) const CELL_EDITOR: &str = "CellEditor";
+/// A cell editor with a list of options.
+pub(crate) const CELL_OPTIONS: &str = "CellEditor CellOptions";
+pub(crate) const PEEK: &str = "Peek";
 
 actions!(
     tars,
@@ -40,10 +45,35 @@ actions!(page_picker, [ClosePicker]);
 actions!(picture_view, [ClosePicture]);
 actions!(find_bar, [CloseFind]);
 actions!(search_box, [NextResult, PreviousResult, CloseSearch]);
+actions!(
+    database,
+    [
+        SelectUp,
+        SelectDown,
+        SelectLeft,
+        SelectRight,
+        SelectNext,
+        SelectPrevious,
+        EditCell,
+        ClearCell,
+        CopyCell,
+        Unselect,
+        UndoEdit,
+        RedoEdit,
+        ClosePopup,
+        CellClose,
+        CellNextField,
+        CellPreviousField,
+        CellUp,
+        CellDown
+    ]
+);
+actions!(peek, [ClosePeek, NextRow, PreviousRow]);
 
 pub(crate) fn init(cx: &mut App) {
     let window = Some(MAIN_WINDOW);
     let list = Some(NOTES_LIST);
+    let database = Some(DATABASE);
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewNote, window),
         KeyBinding::new("ctrl-\\", ToggleSidebar, window),
@@ -79,5 +109,30 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("escape", CloseSearch, Some("SearchBox > Input")),
         KeyBinding::new("down", NextResult, Some("SearchBox > Input")),
         KeyBinding::new("up", PreviousResult, Some("SearchBox > Input")),
+        KeyBinding::new("up", SelectUp, database),
+        KeyBinding::new("down", SelectDown, database),
+        KeyBinding::new("left", SelectLeft, database),
+        KeyBinding::new("right", SelectRight, database),
+        KeyBinding::new("tab", SelectNext, database),
+        KeyBinding::new("shift-tab", SelectPrevious, database),
+        KeyBinding::new("enter", EditCell, database),
+        KeyBinding::new("delete", ClearCell, database),
+        KeyBinding::new("backspace", ClearCell, database),
+        KeyBinding::new("ctrl-c", CopyCell, database),
+        KeyBinding::new("escape", Unselect, database),
+        KeyBinding::new("ctrl-z", UndoEdit, database),
+        KeyBinding::new("ctrl-y", RedoEdit, database),
+        KeyBinding::new("ctrl-shift-z", RedoEdit, database),
+        KeyBinding::new("escape", ClosePopup, Some("DatabasePanel")),
+        KeyBinding::new("escape", ClosePopup, Some("DatabasePanel > Input")),
+        KeyBinding::new("escape", CellClose, Some(CELL_EDITOR)),
+        KeyBinding::new("escape", CellClose, Some("CellEditor > Input")),
+        KeyBinding::new("tab", CellNextField, Some("CellEditor > Input")),
+        KeyBinding::new("shift-tab", CellPreviousField, Some("CellEditor > Input")),
+        KeyBinding::new("up", CellUp, Some("CellOptions > Input")),
+        KeyBinding::new("down", CellDown, Some("CellOptions > Input")),
+        KeyBinding::new("escape", ClosePeek, Some(PEEK)),
+        KeyBinding::new("ctrl-shift-j", NextRow, Some(PEEK)),
+        KeyBinding::new("ctrl-shift-k", PreviousRow, Some(PEEK)),
     ]);
 }

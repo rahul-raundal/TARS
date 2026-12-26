@@ -46,7 +46,7 @@ pub use facts::{
 };
 pub use find::find_all;
 pub use html::from_html;
-pub use id::{BlockId, FolderId, PageId, ParseIdError, SyncId};
+pub use id::{BlockId, FolderId, OptionId, PageId, ParseIdError, PropertyId, SyncId, ViewId};
 pub use link::{is_safe_link, normalize_link};
 pub use markdown::{from_markdown, looks_like_markdown};
 pub use media::{

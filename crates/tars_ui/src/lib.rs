@@ -6,6 +6,7 @@
 mod actions;
 mod ask_prompt;
 mod attachments;
+mod database;
 mod dates;
 mod drag;
 mod find_bar;

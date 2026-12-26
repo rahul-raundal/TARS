@@ -191,7 +191,7 @@ impl PageFacts {
             BlockKind::Text { kind, text } => (kind, text),
             BlockKind::Page { page, title, role } => {
                 let kind = match role {
-                    PageRole::SubPage => LinkKind::SubPage,
+                    PageRole::SubPage | PageRole::Inline => LinkKind::SubPage,
                     PageRole::Link => LinkKind::Block,
                 };
                 return link(Some(PageLink::page(*page)), title, kind);

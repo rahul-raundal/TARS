@@ -7,6 +7,7 @@ use jiff::civil::Date;
 use tars_core::{
     Block, BlockId, Bookmark, FileHash, PageIcon, PageId, PageLink, StoredFile, SyncId, Tag,
 };
+use tars_data::Layout;
 
 /// A page that a menu offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +40,17 @@ pub struct WebPage {
     /// Windows draws web pages over everything else, so they are hidden while a
     /// menu is open.
     pub show: Show,
+}
+
+/// What a new database starts with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewDatabase {
+    Blank(Layout),
+    /// The text of a table: the names of its columns, and its lines.
+    Filled {
+        names: Vec<String>,
+        lines: Vec<Vec<String>>,
+    },
 }
 
 /// What went wrong, in words for the user.
@@ -95,6 +107,20 @@ pub trait PageHost {
     /// How many other pages show a synced block.
     fn synced_elsewhere(&self, _: SyncId, _: &App) -> usize {
         0
+    }
+
+    // Databases
+
+    fn is_database(&self, _: PageId, _: &App) -> bool {
+        false
+    }
+
+    /// Makes a database with this ID inside the open page.
+    fn create_database(&self, _: PageId, _: NewDatabase, _: &mut App) {}
+
+    /// Shows a whole database inside the open page.
+    fn inline_view(&self, _: PageId, _: &mut Window, _: &mut App) -> Option<AnyView> {
+        None
     }
 
     // Files

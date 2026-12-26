@@ -1,6 +1,9 @@
 //! What the graph shows, and the pages that its searches find.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use gpui::Context;
 use tars_core::{
@@ -64,6 +67,15 @@ impl Library {
                         .any(|hidden| is_inside(&self.folders, folder, *hidden))
                 })
         };
+        // Rows belong to their database like pages inside a page.
+        let mut rows: HashMap<PageId, Vec<PageId>> = HashMap::new();
+        for note in self.notes.values() {
+            if let Some(database) = note.parent.filter(|parent| self.is_database(*parent))
+                && note.deleted_at.is_none()
+            {
+                rows.entry(database).or_default().push(note.id);
+            }
+        }
         self.notes
             .values()
             .filter(|note| note.deleted_at.is_none())
@@ -92,6 +104,12 @@ impl Library {
                         // Only mentions know the title of a page that is gone.
                         (LinkKind::SubPage | LinkKind::Text | LinkKind::Block, None) => None,
                     })
+                    .chain(
+                        rows.get(&note.id)
+                            .into_iter()
+                            .flatten()
+                            .map(|row| GraphTarget::SubPage(*row)),
+                    )
                     .collect(),
                 hidden: is_hidden(note),
             })

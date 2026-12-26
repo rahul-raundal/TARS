@@ -1,0 +1,18 @@
+[package]
+name = "tars_data"
+description = "Tars databases: properties, values, filters, sorts, groups and totals."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+serde.workspace = true
+tars_core.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

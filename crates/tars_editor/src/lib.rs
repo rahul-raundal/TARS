@@ -30,6 +30,6 @@ pub use editor::{
     size_label, to_image,
 };
 pub use emoji::search_emojis;
-pub use host::{Failure, FoundPage, NewFile, PageHost, Show, WebPage};
+pub use host::{Failure, FoundPage, NewDatabase, NewFile, PageHost, Show, WebPage};
 pub use icon::{SYMBOLS, render_page_icon};
 pub use style::{CodeColors, EditorStyle};

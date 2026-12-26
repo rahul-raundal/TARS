@@ -13,6 +13,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_blocks_and_page_look.sql"),
     include_str!("../migrations/0003_links_tags_and_search.sql"),
     include_str!("../migrations/0004_files_and_synced_blocks.sql"),
+    include_str!("../migrations/0005_databases.sql"),
 ];
 
 const BACKUPS_TO_KEEP: usize = 3;
@@ -300,6 +301,47 @@ mod tests {
             r#"b1|p1|0|callout|{"v":4,"text":"x"}|2"#
         );
         assert_eq!(row("SELECT concat_ws('|', id, body) FROM page_text"), "7|x");
+    }
+
+    /// Real rows from version 4 in the tables that databases build on.
+    #[test]
+    fn files_and_pages_from_the_fourth_version_are_all_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_list(&mut connection, Path::new("unused"), &MIGRATIONS[..4]).unwrap();
+        connection
+            .execute_batch(
+                r#"INSERT INTO pages VALUES
+                    ('p1', NULL, 'नोट', '', 1, 2, NULL, 0, 'mono', 0, 0, NULL, 0, NULL, 5, 'none',
+                     '{"emoji":"🙂"}', '{"picture":{"gradient":1}}');
+                INSERT INTO pages VALUES
+                    ('p2', NULL, '', '', 1, 2, 9, 0, 'default', 0, 0, 'p1', 1, 3, NULL, 'none',
+                     NULL, NULL);
+                INSERT INTO blocks VALUES ('b1', 'p1', 0, 'page', '{"v":5,"page":"p2"}', 0);
+                INSERT INTO attachments VALUES (printf('%064d', 7), 10, 1, NULL);
+                INSERT INTO page_files
+                    VALUES (1, 'p1', 'b1', 'image', 'a.png', printf('%064d', 7), 10, NULL);"#,
+            )
+            .unwrap();
+        run(&mut connection, folder.path()).unwrap();
+        let row =
+            |sql: &str| -> String { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            row(
+                "SELECT group_concat(concat_ws('|', id, title, ifnull(parent_id, '-'),
+                     ifnull(deleted_at, '-'), locked, ifnull(icon, '-'), ifnull(cover, '-')), ';')
+                 FROM (SELECT * FROM pages ORDER BY id)"
+            ),
+            r#"p1|नोट|-|-|0|{"emoji":"🙂"}|{"picture":{"gradient":1}};p2||p1|9|1|-|-"#
+        );
+        assert_eq!(
+            row(
+                "SELECT concat_ws('|', title, attachments.size) FROM page_files
+                 JOIN attachments USING (hash) JOIN blocks ON blocks.id = block_id"
+            ),
+            "a.png|10"
+        );
+        assert_eq!(row("SELECT CAST(count(*) AS TEXT) FROM databases"), "0");
     }
 
     #[test]

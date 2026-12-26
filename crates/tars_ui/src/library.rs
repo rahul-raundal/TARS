@@ -1,9 +1,10 @@
+pub(crate) mod databases;
 pub(crate) mod files;
 mod graph;
 mod pages;
 mod tags;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use gpui::{Context, EntityId, EventEmitter, SharedString, Task};
 use tars_core::{
@@ -12,6 +13,7 @@ use tars_core::{
 };
 use tars_store::{Database, LibraryData, Result, Saved, Store, StoreError};
 
+use self::databases::DatabaseState;
 pub(crate) use self::pages::{NoteKind, SearchFilter};
 use self::tags::{fits_rules, line_of_tags};
 use crate::{
@@ -96,6 +98,7 @@ pub struct Library {
     files: HashMap<PageId, Vec<PageFile>>,
     /// The places on each page that show synced blocks.
     synced: HashMap<PageId, Vec<(SyncId, SyncRole)>>,
+    databases: HashMap<PageId, DatabaseState>,
     settings: Settings,
 }
 
@@ -130,6 +133,7 @@ impl Library {
             links,
             files,
             synced,
+            databases,
         } = data;
         let mut links_from: HashMap<_, Vec<_>> = HashMap::new();
         for (page, link) in links {
@@ -151,6 +155,10 @@ impl Library {
             linked_from: HashMap::new(),
             files: files_on,
             synced: synced_on,
+            databases: databases
+                .into_iter()
+                .map(|database| (database.page, DatabaseState::new(database)))
+                .collect(),
             settings,
         };
         for (page, links) in links_from {
@@ -207,15 +215,25 @@ impl Library {
     pub(crate) fn contains(&self, source: &Source, note: &NoteSummary) -> bool {
         let is_deleted = note.deleted_at.is_some();
         match source {
-            Source::AllNotes => !is_deleted,
+            // Rows are only listed in their database.
+            Source::AllNotes => !is_deleted && !self.is_row(note),
             Source::Notes => !is_deleted && note.folder.is_none() && note.parent.is_none(),
             Source::Folder(id) => match self.folder(*id).and_then(|folder| folder.rules.as_ref()) {
                 Some(rules) => fits_rules(rules, note),
                 None => !is_deleted && note.folder == Some(*id),
             },
             Source::Tags(filter) => !is_deleted && filter.fits(&note.tags),
-            Source::RecentlyDeleted => is_deleted,
+            Source::RecentlyDeleted => is_deleted && !self.went_with_database(note),
         }
+    }
+
+    /// Whether a row was deleted together with its database, which stands for it.
+    fn went_with_database(&self, note: &NoteSummary) -> bool {
+        self.is_row(note)
+            && note
+                .parent
+                .and_then(|parent| self.note(parent))
+                .is_some_and(|database| database.deleted_at.is_some())
     }
 
     pub(crate) fn sort(&self, source: &Source) -> NoteSort {
@@ -253,9 +271,9 @@ impl Library {
             .collect();
         for note in self.notes.values() {
             if note.deleted_at.is_some() {
-                counts.deleted += 1;
+                counts.deleted += usize::from(!self.went_with_database(note));
             } else {
-                counts.all += 1;
+                counts.all += usize::from(!self.is_row(note));
                 if note.parent.is_none() {
                     *counts.folders.entry(note.folder).or_default() += 1;
                 }
@@ -299,19 +317,37 @@ impl Library {
     /// Copies a note with its content. Save the open note first, or the copy
     /// misses its latest text.
     pub(crate) fn duplicate_note(&mut self, id: PageId, cx: &mut Context<Self>) -> Option<PageId> {
+        if self.database_of(id).is_some() {
+            return self.duplicate_row(id, cx);
+        }
         let original = self.notes.get(&id)?;
         let mut copy = NoteSummary::new(original.folder);
-        copy.preview.clone_from(&original.preview);
-        copy.look = original.look;
         if !original.title.is_empty() {
             copy.title = format!("{} copy", original.title);
         }
+        let copy_id = copy.id;
+        self.notes.insert(copy_id, copy);
+        self.copy_page(id, copy_id, cx);
+        if self.is_database(id) {
+            self.copy_database(id, copy_id, cx);
+        }
+        Some(copy_id)
+    }
+
+    /// Fills a page with the content and looks of another. Its title, folder and
+    /// parent stay.
+    fn copy_page(&mut self, id: PageId, copy_id: PageId, cx: &mut Context<Self>) {
+        let (Some(original), Some(copy)) = (self.notes.get(&id), self.notes.get(&copy_id)) else {
+            return;
+        };
+        let mut copy = copy.clone();
+        copy.preview.clone_from(&original.preview);
+        copy.look = original.look;
         copy.tags.clone_from(&original.tags);
         copy.checklist = original.checklist;
         copy.icon.clone_from(&original.icon);
         copy.cover.clone_from(&original.cover);
         copy.thumbnail.clone_from(&original.thumbnail);
-        let copy_id = copy.id;
         self.notes.insert(copy_id, copy.clone());
         let saved = self.store.run(move |database| {
             let blocks = Self::copied(database.blocks(id)?);
@@ -334,7 +370,6 @@ impl Library {
         let links = self.links.get(&id).cloned().unwrap_or_default();
         self.set_links(copy_id, links);
         cx.notify();
-        Some(copy_id)
     }
 
     /// Shows new text in the list at once. [`Self::save_content`] stores it.
@@ -349,6 +384,7 @@ impl Library {
             note.title = title;
             note.preview = preview;
             note.edited_at = now();
+            self.touch_database_of(id);
             cx.notify();
         }
     }
@@ -437,9 +473,14 @@ impl Library {
         let Some(note) = self.notes.get_mut(&id) else {
             return;
         };
+        let before = note.parent;
         change(note);
         let note = note.clone();
         self.write(cx, move |database| database.save_note_details(&note));
+        self.touch_database_of(id);
+        if let Some(database) = before.and_then(|parent| self.databases.get_mut(&parent)) {
+            database.changed();
+        }
         cx.notify();
     }
 
@@ -486,6 +527,7 @@ impl Library {
     ) {
         let mut changed = Vec::with_capacity(ids.len());
         for id in ids {
+            self.touch_database_of(*id);
             if let Some(note) = self.notes.get_mut(id) {
                 change(note);
                 changed.push(note.clone());
@@ -497,10 +539,24 @@ impl Library {
 
     /// Moves a note, and the pages inside it, to Recently Deleted.
     pub(crate) fn trash_note(&mut self, id: PageId, cx: &mut Context<Self>) {
+        self.trash_notes(&[id], cx);
+    }
+
+    fn trash_notes(&mut self, ids: &[PageId], cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
         let time = now();
-        self.change_notes(&self.with_descendants(id), cx, |note| {
+        self.change_notes(&self.with_descendants_of(ids), cx, |note| {
             note.deleted_at.get_or_insert(time);
         });
+    }
+
+    /// Like [`Self::restore_note`], for several.
+    fn restore_notes(&mut self, ids: &[PageId], cx: &mut Context<Self>) {
+        for id in ids {
+            self.restore_note(*id, cx);
+        }
     }
 
     /// Brings back a note, and the pages inside it that were deleted with it.
@@ -516,7 +572,7 @@ impl Library {
             let is_there = self
                 .note(parent)
                 .is_some_and(|parent| parent.deleted_at.is_none());
-            is_there && self.holds(parent, id)
+            is_there && (self.is_database(parent) || self.holds(parent, id))
         });
         let mut together = self.with_descendants(id);
         together.retain(|page| {
@@ -550,16 +606,19 @@ impl Library {
                     .note(*page)
                     .is_some_and(|note| note.deleted_at.is_some())
         });
+        self.touch_database_of(id);
         for page in &gone {
             self.set_links(*page, Vec::new());
             self.links.remove(page);
             self.files.remove(page);
             self.synced.remove(page);
+            self.databases.remove(page);
             self.notes.remove(page);
         }
+        let removed: HashSet<_> = gone.iter().copied().collect();
         // The database does the same with `ON DELETE SET NULL`.
         for note in self.notes.values_mut() {
-            if note.parent.is_some_and(|parent| gone.contains(&parent)) {
+            if note.parent.is_some_and(|parent| removed.contains(&parent)) {
                 note.parent = None;
             }
         }
@@ -676,16 +735,16 @@ impl Library {
     pub(crate) fn delete_folder(&mut self, id: FolderId, cx: &mut Context<Self>) {
         let time = now();
         // The database does the same in `Database::delete_folder`.
-        let gone: BTreeSet<_> = self
+        let gone: Vec<_> = self
             .notes
             .values()
             .filter(|note| {
                 note.folder
                     .is_some_and(|folder| is_inside(&self.folders, folder, id))
             })
-            .flat_map(|note| self.with_descendants(note.id))
+            .map(|note| note.id)
             .collect();
-        for page in gone {
+        for page in self.with_descendants_of(&gone) {
             if let Some(note) = self.notes.get_mut(&page) {
                 note.folder = None;
                 note.deleted_at.get_or_insert(time);

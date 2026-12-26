@@ -170,6 +170,24 @@ Still to try by hand: hearing sound, real websites such as YouTube and Figma, an
 - A table with 10,000 rows scrolls, filters and sorts smoothly.
 - Changing a property's type warns before losing data.
 
+**Status, 2026-12-26:** built. In an unoptimised build, sorting, filtering or grouping 10,000 rows and drawing the result takes about 40 ms, and one step of scrolling about 10 ms. This was timed in tests, without a graphics card. Still to do: watch it scroll in a release build.
+
+Tests cover making databases, typing in cells, new options, undo, filters, sorts, groups, totals, dragging rows and cards, the warning before a type change, opening rows beside the table and moving between them, frozen columns, locks, restoring a property, and turning a table into a database. The new screens have been looked at in the real window, light and dark.
+
+Notion's help confirms percent (D18). It doesn't say how these work, so Tars follows general knowledge: the exact conditions of each filter, whether a new row takes the value of its group or filter, that empty cells are sorted last, and the shortcuts for the next and previous row (Ctrl+Shift+J and Ctrl+Shift+K).
+
+Known limits:
+- Text cells hold plain text, without bold or links.
+- Typing 50 in a percent property means 50%.
+- Search finds rows by their title and page, but not by their other properties.
+- The attachments browser doesn't list files that are only in a property.
+- A copied page still shows the same database, not a copy of it.
+- Where a synced block shows a database, only one of its places shows the rows. The others show a link.
+- Undo inside a database is forgotten when Tars closes.
+- On the page of a row, long lists of properties scroll separately from the text.
+
+Still to try by hand: dragging rows, cards and column edges with a real mouse, and opening links, mail and phone numbers.
+
 ## Phase 8: Databases, part 2
 
 **Build**

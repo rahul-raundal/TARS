@@ -13,7 +13,9 @@ use tars_core::{
 };
 
 use crate::{
-    Files, Result, StoreError, migrations,
+    Files, Result, StoreError,
+    data::{self, StoredDatabase},
+    migrations,
     search::{self, SearchHit, SearchQuery},
     synced::{self, Saved},
 };
@@ -23,7 +25,7 @@ const DAYS_TO_KEEP_FILES: i64 = 30;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 /// Everything the window needs before any note is opened.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LibraryData {
     pub folders: Vec<Folder>,
     pub notes: Vec<NoteSummary>,
@@ -33,6 +35,8 @@ pub struct LibraryData {
     pub files: Vec<(PageId, PageFile)>,
     /// Every place that shows synced blocks.
     pub synced: Vec<(PageId, SyncId, SyncRole)>,
+    /// Every database without its rows.
+    pub databases: Vec<StoredDatabase>,
 }
 
 /// The open database. [`crate::Store`] keeps it on its own thread.
@@ -135,6 +139,7 @@ impl Database {
             links,
             files,
             synced,
+            databases: data::read_all(&self.connection)?,
         })
     }
 
@@ -324,6 +329,10 @@ impl Database {
                      WHERE json_extract(icon, '$.image') IS NOT NULL
                  UNION SELECT json_extract(cover, '$.picture.image') FROM pages
                      WHERE json_extract(cover, '$.picture.image') IS NOT NULL
+                 UNION SELECT json_extract(file.value, '$.stored.hash')
+                     FROM properties JOIN property_values ON property_id = properties.id,
+                         json_each(property_values.value, '$.files') AS file
+                     WHERE kind = 'files'
              )
              UPDATE attachments SET unused_since =
                  CASE WHEN hash IN (SELECT hash FROM used) THEN NULL
@@ -435,7 +444,7 @@ impl Database {
     }
 }
 
-fn write_note(connection: &Connection, note: &NoteSummary) -> Result<()> {
+pub(crate) fn write_note(connection: &Connection, note: &NoteSummary) -> Result<()> {
     // Not INSERT OR REPLACE: that would cascade and delete the note's blocks.
     connection
         .prepare_cached(
@@ -724,7 +733,7 @@ where
     })
 }
 
-fn read_time(row: &Row<'_>, column: usize) -> rusqlite::Result<Timestamp> {
+pub(crate) fn read_time(row: &Row<'_>, column: usize) -> rusqlite::Result<Timestamp> {
     Timestamp::from_millisecond(row.get(column)?).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(column, SqlType::Integer, Box::new(error))
     })

@@ -6,11 +6,11 @@ use gpui::{App, ClipboardItem, Modifiers, MouseButton, Task, TestAppContext, poi
 use jiff::civil::{Date, date};
 use tars_core::{
     Block, BlockId, BlockKind, Bookmark, Mention, PageId, PageLink, PageRole, Position, RichText,
-    Selection, StoredFile, Style, SyncId, Tag, TextKind, plain_text,
+    Selection, Span, StoredFile, Style, SyncId, Table, Tag, TextKind, plain_text,
 };
 
 use crate::{
-    EditorEvent, Failure, FoundPage, NewFile, PageHost,
+    EditorEvent, Failure, FoundPage, NewDatabase, NewFile, PageHost,
     tests::{Harness, at},
 };
 
@@ -25,6 +25,7 @@ pub(crate) struct Pages {
     pub(crate) opened: RefCell<Vec<Arc<str>>>,
     /// How many other pages show every synced block.
     pub(crate) synced: std::cell::Cell<usize>,
+    databases: RefCell<Vec<(PageId, NewDatabase)>>,
 }
 
 impl PageHost for Pages {
@@ -81,6 +82,14 @@ impl PageHost for Pages {
         let made = (page, String::new(), plain_text(&blocks));
         self.made.borrow_mut().push(made);
         true
+    }
+
+    fn is_database(&self, page: PageId, _: &App) -> bool {
+        self.databases.borrow().iter().any(|(one, _)| *one == page)
+    }
+
+    fn create_database(&self, page: PageId, new: NewDatabase, _: &mut App) {
+        self.databases.borrow_mut().push((page, new));
     }
 
     fn link_to(&self, block: BlockId) -> Option<PageLink> {
@@ -439,4 +448,43 @@ fn text_from_outside_cannot_fake_a_mention(cx: &mut TestAppContext) {
     page.keys("ctrl-v");
     assert_eq!(page.block(0).as_str(), "ab");
     assert_eq!(page.selection().head, Position::new(0, 2));
+}
+
+#[gpui::test]
+fn a_table_becomes_a_database_with_its_text(cx: &mut TestAppContext) {
+    let mut looks = Table::new(2);
+    looks.header_row = true;
+    let mut blocks = vec![
+        Block::paragraph("before"),
+        Block::new(BlockKind::Table(looks)),
+    ];
+    for row in [["Job", "Price"], ["Shed", "12"], ["", ""], ["Pond", ""]] {
+        blocks.push(Block::new(BlockKind::Row).at_depth(1));
+        blocks
+            .extend(row.map(|text| Block::text_block(TextKind::Cell(Span::ONE), text).at_depth(2)));
+    }
+    blocks.push(Block::paragraph("after"));
+    let (mut page, pages) = open_blocks(blocks.clone(), cx);
+    let shown = |page: &Harness| {
+        page.editor
+            .read_with(&page.cx, |editor, _| editor.blocks().to_vec())
+    };
+    let is_table = |block: &&Block| matches!(block.kind, BlockKind::Table(_));
+    let table = blocks.iter().find(is_table).unwrap().id;
+    page.cx.update(|window, cx| {
+        page.editor
+            .update(cx, |editor, cx| editor.table_to_database(table, window, cx));
+    });
+    let made = pages.databases.borrow();
+    let [(database, NewDatabase::Filled { names, lines })] = made.as_slice() else {
+        panic!("expected one filled database");
+    };
+    assert_eq!(names, &["Job", "Price"]);
+    assert_eq!(lines, &[["Shed", "12"], ["Pond", ""]]);
+    let kinds: Vec<_> = shown(&page).into_iter().map(|block| block.kind).collect();
+    let is_shown = |kind: &BlockKind| matches!(kind, BlockKind::Page { page, role: PageRole::Inline, .. } if page == database);
+    assert_eq!(kinds.iter().filter(|kind| is_shown(kind)).count(), 1);
+    assert!(!kinds.iter().any(|kind| matches!(kind, BlockKind::Table(_))));
+    page.keys("ctrl-z");
+    assert_eq!(shown(&page), blocks);
 }

@@ -2,7 +2,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -113,25 +113,27 @@ impl Library {
 
     // Pages inside pages
 
-    fn children(&self, page: PageId) -> impl Iterator<Item = &NoteSummary> {
-        self.notes
-            .values()
-            .filter(move |note| note.parent == Some(page))
-    }
-
     /// A page and every page inside it, at any depth.
     pub(super) fn with_descendants(&self, page: PageId) -> Vec<PageId> {
-        let mut found = vec![page];
-        let mut next = 0;
-        while let Some(page) = found.get(next).copied() {
-            next += 1;
-            for child in self.children(page) {
-                // Damaged data could have a page inside itself.
-                if !found.contains(&child.id) {
-                    found.push(child.id);
-                }
+        self.with_descendants_of(&[page])
+    }
+
+    pub(super) fn with_descendants_of(&self, pages: &[PageId]) -> Vec<PageId> {
+        let mut children: HashMap<PageId, Vec<PageId>> = HashMap::new();
+        for note in self.notes.values() {
+            if let Some(parent) = note.parent {
+                children.entry(parent).or_default().push(note.id);
             }
         }
+        let mut found = Vec::new();
+        let mut next = pages.to_vec();
+        while let Some(page) = next.pop() {
+            found.push(page);
+            // Taken out, as damaged data could have a page inside itself.
+            next.extend(children.remove(&page).unwrap_or_default());
+        }
+        found.sort_unstable();
+        found.dedup();
         found
     }
 
@@ -217,7 +219,11 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> bool {
         let inside: Vec<_> = blocks.iter().filter_map(Block::sub_page).collect();
-        if self.note(page).is_none() || inside.iter().any(|child| self.is_inside(page, *child)) {
+        // What is inside a database are its rows.
+        if self.note(page).is_none()
+            || self.is_database(page)
+            || inside.iter().any(|child| self.is_inside(page, *child))
+        {
             return false;
         }
         for child in inside {
@@ -300,11 +306,15 @@ impl Library {
     }
 
     fn fits(&self, note: &NoteSummary, filter: &SearchFilter) -> bool {
-        let source = filter.place.as_ref().unwrap_or(&Source::AllNotes);
+        let is_there = match &filter.place {
+            Some(source) => self.contains(source, note),
+            // Rows of databases are found too.
+            None => note.deleted_at.is_none(),
+        };
         let in_range = |range: Option<DateRange>, time| {
             range.is_none_or(|range| range.contains(dates::local_date(time), dates::today()))
         };
-        self.contains(source, note)
+        is_there
             && in_range(filter.created, note.created_at)
             && in_range(filter.edited, note.edited_at)
             && filter.kind.is_none_or(|kind| match kind {

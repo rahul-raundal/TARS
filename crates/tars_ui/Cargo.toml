@@ -16,6 +16,7 @@ gpui-kit-assets.workspace = true
 jiff.workspace = true
 serde.workspace = true
 tars_core.workspace = true
+tars_data.workspace = true
 tars_editor.workspace = true
 tars_graph.workspace = true
 tars_media.workspace = true

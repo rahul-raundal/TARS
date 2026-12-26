@@ -9,10 +9,10 @@ use std::{
 use gpui::{
     Anchor, AnyElement, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, Focusable as _,
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rems, SharedString, Subscription,
-    Task, Window, anchored, canvas, deferred, div, prelude::*, px, rems,
+    Task, WeakEntity, Window, anchored, canvas, deferred, div, prelude::*, px, relative, rems,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, Sizable as _, Theme, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -25,11 +25,14 @@ use tars_core::{
     Block, BlockId, Cover, CoverPicture, Document, PageIcon, PageId, PageLink, PageLook, SyncId,
     Tag, count_text, find_missing_page, preview, relabel, replace_tag,
 };
+use tars_data::OpenIn;
 use tars_editor::{Editor, EditorEvent, LinkRequest, Question};
 use tars_store::Copies;
 
 use crate::{
+    actions::{self, ClosePeek, NextRow, PreviousRow},
     ask_prompt::{AskClosed, AskPrompt},
+    database::{DatabaseView, OpenRow, Opener, Place},
     dates,
     find_bar::{FindBar, FindClosed},
     icons::page_icon,
@@ -37,7 +40,7 @@ use crate::{
     link_prompt::{LinkPrompt, LinkPromptEvent},
     outline::Outline,
     page_head::{PagePicker, PickerClosed, PickerKind, render_cover},
-    page_host::LibraryHost,
+    page_host::{Databases, LibraryHost},
     page_options::page_menu,
     picture_view::{PictureClosed, PictureView},
     settings::NoteDate,
@@ -107,6 +110,15 @@ enum SaveState {
     Failed,
 }
 
+/// A row that is open over the database it is in.
+struct Peek {
+    pane: Entity<NotePane>,
+    how: OpenIn,
+    /// Knows the rows before and after it.
+    from: WeakEntity<DatabaseView>,
+    _events: Subscription,
+}
+
 /// The open note.
 pub(crate) struct NotePane {
     library: Entity<Library>,
@@ -134,6 +146,16 @@ pub(crate) struct NotePane {
     page_menu: Option<(Entity<PopupMenu>, Subscription)>,
     /// Where the page menu opens: the bottom right of its button.
     page_menu_place: Point<Pixels>,
+    /// The rows, if the open page is a database.
+    database: Option<Entity<DatabaseView>>,
+    /// The properties, if the open page is a row of a database.
+    properties: Option<Entity<DatabaseView>>,
+    /// The databases between the blocks.
+    inline_databases: Databases,
+    opener: Opener,
+    peek: Option<Peek>,
+    /// Whether this pane is itself a peek over another page.
+    is_peek: bool,
     _subscriptions: [Subscription; 10],
 }
 
@@ -149,10 +171,19 @@ impl NotePane {
         let style = theme::editor(text_size(&library, cx), PageLook::default(), cx);
         let editor = cx.new(|cx| Editor::new(style, "Start writing", window, cx));
         let host_page = Rc::new(Cell::new(None));
+        let pane = cx.weak_entity();
+        let opener: Opener = Rc::new(move |row, window, cx| {
+            // An error here only means the window is closing.
+            pane.update(cx, |pane, cx| pane.open_row(row, window, cx))
+                .ok();
+        });
+        let inline_databases = Databases::default();
         let host = Rc::new(LibraryHost {
             library: library.clone(),
             page: host_page.clone(),
             files: library.read(cx).files(),
+            databases: inline_databases.clone(),
+            opener: opener.clone(),
         });
         editor.update(cx, |editor, _| editor.set_host(host));
         let editor_focus = editor.focus_handle(cx);
@@ -160,6 +191,7 @@ impl NotePane {
         let subscriptions = [
             cx.observe_in(&library, window, |this, _, window, cx| {
                 this.update_title(window, cx);
+                this.update_databases(window, cx);
                 this.update_editor(cx);
                 cx.notify();
             }),
@@ -183,10 +215,12 @@ impl NotePane {
             cx.observe_global::<Theme>(|this, cx| this.update_editor(cx)),
             cx.subscribe_in(&title, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.edited(cx),
-                InputEvent::PressEnter { .. } => {
-                    this.editor
-                        .update(cx, |editor, cx| editor.focus_start(window, cx));
-                }
+                InputEvent::PressEnter { .. } => match &this.database {
+                    Some(database) => database.focus_handle(cx).focus(window, cx),
+                    None => this
+                        .editor
+                        .update(cx, |editor, cx| editor.focus_start(window, cx)),
+                },
                 InputEvent::Focus | InputEvent::Blur => {}
             }),
             cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
@@ -238,6 +272,12 @@ impl NotePane {
             find: None,
             page_menu: None,
             page_menu_place: Point::default(),
+            database: None,
+            properties: None,
+            inline_databases,
+            opener,
+            peek: None,
+            is_peek: false,
             _subscriptions: subscriptions,
         }
     }
@@ -311,6 +351,10 @@ impl NotePane {
         self.picture = None;
         self.cover_move = None;
         self.page_menu = None;
+        self.database = None;
+        self.properties = None;
+        self.peek = None;
+        self.inline_databases.borrow_mut().clear();
         let blank = Document::new(Vec::new());
         let old = self.editor.update(cx, |editor, cx| editor.open(blank, cx));
         if let OpenNote::Ready { page } = self.note
@@ -531,6 +575,7 @@ impl NotePane {
             .update(cx, |editor, cx| editor.open(document, cx));
         self.note = OpenNote::Ready { page };
         self.host_page.set(Some(page));
+        self.update_databases(window, cx);
         self.update_editor(cx);
         self.sub_pages = self.sub_pages_now(cx);
         self.focus_on(focus, window, cx);
@@ -585,6 +630,7 @@ impl NotePane {
 
     /// Queues the open note for saving if it has changed.
     pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
+        self.save_databases(cx);
         if matches!(self.save_state, SaveState::Saved) {
             return;
         }
@@ -620,6 +666,237 @@ impl NotePane {
             }
         })
         .detach();
+    }
+
+    // Databases
+
+    /// Shows the open page as a database or a row, if it is one.
+    fn update_databases(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let OpenNote::Ready { page } = self.note else {
+            return;
+        };
+        let library = self.library.read(cx);
+        let is_database = library.is_database(page);
+        let parent = library.database_of(page);
+        if !is_database {
+            self.database = None;
+        } else if self.database.is_none() {
+            self.database = Some(self.database_view(page, Place::Page, window, cx));
+        }
+        let now = self.properties.as_ref().map(|view| view.read(cx).page());
+        if now != parent {
+            self.properties =
+                parent.map(|parent| self.database_view(parent, Place::Row(page), window, cx));
+        }
+    }
+
+    fn database_view(
+        &self,
+        page: PageId,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<DatabaseView> {
+        let (library, opener) = (self.library.clone(), self.opener.clone());
+        cx.new(|cx| DatabaseView::new(library, page, place, opener, window, cx))
+    }
+
+    /// Saves the cells that are being typed in, and the row in the peek.
+    fn save_databases(&self, cx: &mut Context<Self>) {
+        let inline: Vec<_> = self.inline_databases.borrow().values().cloned().collect();
+        let own = [&self.database, &self.properties].into_iter().flatten();
+        for view in own.cloned().chain(inline) {
+            view.update(cx, |view, cx| view.save(cx));
+        }
+        if let Some(peek) = &self.peek {
+            peek.pane.update(cx, |pane, cx| pane.save(cx));
+        }
+    }
+
+    fn open_row(&mut self, row: OpenRow, window: &mut Window, cx: &mut Context<Self>) {
+        let OpenRow { row, how, from } = row;
+        // There is no second peek over a peek.
+        if how == OpenIn::Full || self.is_peek {
+            cx.emit(NotePaneEvent::OpenPage(PageLink::page(row)));
+            return;
+        }
+        let library = self.library.clone();
+        let is_untitled = library
+            .read(cx)
+            .note(row)
+            .is_some_and(|note| note.title.is_empty());
+        let focus = if is_untitled {
+            FocusOnOpen::Title
+        } else {
+            FocusOnOpen::Text
+        };
+        let pane = match &self.peek {
+            Some(peek) => peek.pane.clone(),
+            None => cx.new(|cx| {
+                let mut pane = Self::new(library, window, cx);
+                pane.is_peek = true;
+                pane
+            }),
+        };
+        let events = cx.subscribe(&pane, |_, _, event: &NotePaneEvent, cx| match event {
+            NotePaneEvent::OpenPage(link) => cx.emit(NotePaneEvent::OpenPage(*link)),
+            NotePaneEvent::OpenTag(tag) => cx.emit(NotePaneEvent::OpenTag(tag.clone())),
+        });
+        pane.update(cx, |pane, cx| pane.open(Some(row), focus, window, cx));
+        self.peek = Some(Peek {
+            pane,
+            how,
+            from,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn close_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(peek) = self.peek.take() else {
+            return;
+        };
+        peek.pane.update(cx, |pane, cx| pane.save(cx));
+        if let Some(from) = peek.from.upgrade() {
+            from.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows the row before or after the one in the peek.
+    fn peek_neighbour(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(peek) = &self.peek else {
+            return;
+        };
+        let next = self.neighbour_of(peek, forward, cx);
+        if let Some(next) = next {
+            let pane = peek.pane.clone();
+            pane.update(cx, |pane, cx| {
+                pane.open(Some(next), FocusOnOpen::Text, window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    fn neighbour_of(&self, peek: &Peek, forward: bool, cx: &Context<Self>) -> Option<PageId> {
+        let row = peek.pane.read(cx).page()?;
+        peek.from.upgrade()?.read(cx).neighbour(row, forward)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn peek(&self) -> Option<&Entity<Self>> {
+        self.peek.as_ref().map(|peek| &peek.pane)
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn database(&self) -> Option<&Entity<DatabaseView>> {
+        self.database.as_ref()
+    }
+
+    fn render_peek(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let peek = self.peek.as_ref()?;
+        let button = |id: &'static str, icon: IconName, hint: &'static str| {
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .tooltip(hint)
+        };
+        let move_to = |id: &'static str, icon: IconName, hint: &'static str, forward: bool| {
+            let has_row = self.neighbour_of(peek, forward, cx).is_some();
+            button(id, icon, hint).disabled(!has_row)
+        };
+        let previous = move_to(
+            "previous-row",
+            IconName::ChevronUp,
+            "Previous (Ctrl+Shift+K)",
+            false,
+        );
+        let next = move_to(
+            "next-row",
+            IconName::ChevronDown,
+            "Next (Ctrl+Shift+J)",
+            true,
+        );
+        let bar = h_flex()
+            .flex_none()
+            .gap_0p5()
+            .px_2()
+            .pt_1p5()
+            .child(
+                button("close-peek", IconName::ChevronsRight, "Close (Esc)")
+                    .on_click(cx.listener(|this, _, window, cx| this.close_peek(window, cx))),
+            )
+            .child(
+                button("peek-full", IconName::Maximize2, "Open as a full page").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        let row = this
+                            .peek
+                            .as_ref()
+                            .and_then(|peek| peek.pane.read(cx).page());
+                        if let Some(row) = row {
+                            cx.emit(NotePaneEvent::OpenPage(PageLink::page(row)));
+                        }
+                    }),
+                ),
+            )
+            .child(previous.on_click(
+                cx.listener(|this, _, window, cx| this.peek_neighbour(false, window, cx)),
+            ))
+            .child(next.on_click(
+                cx.listener(|this, _, window, cx| this.peek_neighbour(true, window, cx)),
+            ));
+        let theme = cx.theme();
+        let content = v_flex()
+            .debug_selector(|| "peek".into())
+            .key_context(actions::PEEK)
+            .on_action(cx.listener(|this, _: &ClosePeek, window, cx| this.close_peek(window, cx)))
+            .on_action(cx.listener(|this, _: &NextRow, window, cx| {
+                this.peek_neighbour(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousRow, window, cx| {
+                this.peek_neighbour(false, window, cx);
+            }))
+            .occlude()
+            .bg(theme.background)
+            .border_color(theme.border)
+            .shadow_lg()
+            .child(bar)
+            .child(div().flex_1().min_h_0().child(peek.pane.clone()));
+        let layer = match peek.how {
+            OpenIn::Side | OpenIn::Full => div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .h_full()
+                .w(relative(0.6))
+                .min_w(rems(22.))
+                .max_w_full()
+                .child(content.size_full().border_l_1()),
+            OpenIn::Center => div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .bg(gpui::black().opacity(0.35))
+                .px(relative(0.08))
+                .py_6()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_peek(window, cx)),
+                )
+                .child(
+                    content
+                        .size_full()
+                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                        .border_1()
+                        .rounded(theme.radius_lg)
+                        .overflow_hidden(),
+                ),
+        };
+        Some(layer.into_any_element())
     }
 
     fn ask_for_link(&mut self, request: LinkRequest, window: &mut Window, cx: &mut Context<Self>) {
@@ -680,6 +957,7 @@ impl NotePane {
             || self.picker.is_some()
             || self.picture.is_some()
             || self.page_menu.is_some()
+            || self.peek.is_some()
             || self.find.is_some();
         self.editor
             .update(cx, |editor, cx| editor.cover_web_pages(covered, cx));
@@ -1025,10 +1303,12 @@ impl NotePane {
         let OpenNote::Ready { page } = self.note else {
             return;
         };
-        let size = count_text(self.editor.read(cx).blocks());
+        let document = self.editor.read(cx);
+        let size = count_text(document.blocks());
+        let is_blank = document.document().is_blank();
         let library = self.library.clone();
         let menu = PopupMenu::build(window, cx, |menu, _, cx| {
-            page_menu(menu, &library, page, size, cx)
+            page_menu(menu, &library, page, size, is_blank, cx)
         });
         let before = window.focused(cx);
         window.focus(&menu.focus_handle(cx), cx);
@@ -1292,7 +1572,10 @@ impl Render for NotePane {
                     .mx_auto()
                     // In line with the text under it.
                     .px(Rems(style.margin.0 - TITLE_PADDING))
-                    .when_some(style.column_width(), |title, width| title.max_w(width))
+                    .when_some(
+                        style.column_width().filter(|_| self.database.is_none()),
+                        |title, width| title.max_w(width),
+                    )
                     .when_some(style.font, |title, font| title.font_family(font))
                     .child(self.icon_row(icon.as_ref(), has_cover, read_only, cx))
                     .child(
@@ -1308,18 +1591,34 @@ impl Render for NotePane {
                     .children(
                         self.backlinks(page, cx)
                             .map(|button| h_flex().px(Rems(0.25)).child(button)),
-                    ),
+                    )
+                    .children(self.properties.clone().map(|properties| {
+                        div()
+                            .id("properties")
+                            // Room is left for the text of the page.
+                            .max_h(window.viewport_size().height * 0.4)
+                            .overflow_y_scroll()
+                            .child(properties)
+                    })),
             )
-            .child(
-                div()
+            .child(match &self.database {
+                Some(database) => div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(database.clone())
+                    .into_any_element(),
+                None => div()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .pb_2()
                     .child(self.editor.clone())
                     .when(shows_outline, |area| area.child(self.outline.clone()))
-                    .vertical_scrollbar(&scroll),
-            )
+                    .vertical_scrollbar(&scroll)
+                    .into_any_element(),
+            })
             .child(self.page_options_button(cx))
             .children(
                 self.find
@@ -1339,6 +1638,7 @@ impl Render for NotePane {
                         .child(menu.clone()),
                 )
             }))
+            .children(self.render_peek(cx))
     }
 }
 

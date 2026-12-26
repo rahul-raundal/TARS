@@ -9,10 +9,11 @@ use crate::{
 /// kind of block except paragraphs, and colours. Version 4 added mentions and
 /// blocks that are pages. Version 5 added tables, columns, synced blocks, code,
 /// captions, pictures, files, bookmarks, contents and breadcrumbs.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const DIVIDER: &str = "divider";
 const SUB_PAGE: &str = "page";
 const PAGE_LINK: &str = "page_link";
+const DATABASE: &str = "database";
 const COLUMNS: &str = "columns";
 const COLUMN: &str = "column";
 const TABLE: &str = "table";
@@ -167,6 +168,7 @@ impl StoredBlock {
                 body.title = Some(title.to_string());
                 match role {
                     PageRole::SubPage => SUB_PAGE,
+                    PageRole::Inline => DATABASE,
                     PageRole::Link => PAGE_LINK,
                 }
             }
@@ -281,6 +283,7 @@ fn read(kind: &str, body: Body) -> Option<BlockKind> {
     }
     let role = match kind {
         SUB_PAGE => Some(PageRole::SubPage),
+        DATABASE => Some(PageRole::Inline),
         PAGE_LINK => Some(PageRole::Link),
         _ => None,
     };
@@ -377,7 +380,7 @@ mod tests {
         }
         let divider = Block::divider().at_depth(1);
         assert_eq!(read_back(&divider), divider);
-        for role in [PageRole::SubPage, PageRole::Link] {
+        for role in [PageRole::SubPage, PageRole::Inline, PageRole::Link] {
             let page = Block::page(PageId::new(), "नोट", role).at_depth(1);
             assert_eq!(read_back(&page), page);
         }
@@ -414,7 +417,7 @@ mod tests {
     fn what_cannot_be_read_is_kept_unchanged() {
         for (kind, body) in [
             ("hologram", r#"{"v":3,"text":"a"}"#),
-            ("paragraph", r#"{"v":6,"text":"a"}"#),
+            ("paragraph", r#"{"v":7,"text":"a"}"#),
             ("page", r#"{"v":4,"page":"x","title":"a"}"#),
             (
                 "paragraph",

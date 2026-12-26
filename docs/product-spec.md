@@ -340,7 +340,7 @@ Some Ctrl+Shift+number keys can clash with Windows keyboard-layout switching, so
 |---|---|---|---|
 | D01 | Title and text | 7 | Same |
 | D02 | Number, with currency and progress bar | 7 | Same |
-| D18 | Number shown as a percent † | 7 | Same |
+| D18 | Number shown as a percent | 7 | Same |
 | D03 | Select, multi-select | 7 | Same |
 | D04 | Status (To-do, In progress, Complete groups) | 7 | Same |
 | D05 | Date, with range and time | 7 | Same |

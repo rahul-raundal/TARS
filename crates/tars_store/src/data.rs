@@ -1,0 +1,686 @@
+//! Databases: their properties, views, rows and values.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
+
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tars_core::{NoteSummary, PageId, PropertyId};
+use tars_data::{
+    CellChange, Edit, Layout, OnPage, Property, PropertyKind, RowValues, Schema, Value, View,
+};
+
+use crate::{
+    Database, Result,
+    database::{read_id, read_time, write_content, write_note},
+};
+
+/// Of the JSON in this file. Anything that this version can't read needs a new
+/// migration too, so that older apps refuse the whole database.
+const VERSION: u32 = 1;
+
+/// A database without its rows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredDatabase {
+    pub page: PageId,
+    pub schema: Schema,
+    /// The unique ID of the next row.
+    pub next_number: u64,
+}
+
+#[derive(Serialize)]
+struct Versioned<'a, T> {
+    v: u32,
+    #[serde(flatten)]
+    data: &'a T,
+}
+
+#[derive(Deserialize)]
+struct ReadVersioned<T> {
+    #[serde(flatten)]
+    data: T,
+}
+
+fn to_json<T: Serialize>(data: &T) -> Result<String> {
+    Ok(serde_json::to_string(&Versioned { v: VERSION, data })?)
+}
+
+/// `None` if it is damaged, which must not keep the other notes from opening.
+fn from_json<T: DeserializeOwned>(json: &str, what: &'static str) -> Option<T> {
+    match serde_json::from_str::<ReadVersioned<T>>(json) {
+        Ok(read) => Some(read.data),
+        Err(error) => {
+            // The message can have a value in it, so only its place is logged.
+            tracing::warn!(what, column = error.column(), "skipped damaged data");
+            None
+        }
+    }
+}
+
+const fn on_page_name(on_page: OnPage) -> &'static str {
+    match on_page {
+        OnPage::Always => "always",
+        OnPage::HideWhenEmpty => "hide_when_empty",
+        OnPage::Never => "never",
+    }
+}
+
+const fn integer(number: u64) -> i64 {
+    if number > i64::MAX as u64 {
+        i64::MAX
+    } else {
+        number as i64
+    }
+}
+
+pub(crate) fn read_all(connection: &Connection) -> Result<Vec<StoredDatabase>> {
+    let mut databases: BTreeMap<PageId, StoredDatabase> = connection
+        .prepare("SELECT page_id, next_number, locked, views_locked FROM databases")?
+        .query_map([], |row| {
+            let page = read_id(row, 0)?;
+            let database = StoredDatabase {
+                page,
+                next_number: row.get::<_, i64>(1)?.unsigned_abs(),
+                schema: Schema {
+                    locked: row.get(2)?,
+                    views_locked: row.get(3)?,
+                    ..Schema::default()
+                },
+            };
+            Ok((page, database))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut statement = connection.prepare(
+        "SELECT database_id, id, name, settings, on_page, deleted_at, kind
+         FROM properties ORDER BY position",
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let on_page: String = row.get(4)?;
+        let property = Property {
+            id: read_id(row, 1)?,
+            name: row.get(2)?,
+            // As text it can still be read, and nothing is saved over it.
+            kind: from_json(&row.get::<_, String>(3)?, "property").unwrap_or(PropertyKind::Text),
+            on_page: OnPage::ALL
+                .into_iter()
+                .find(|one| on_page_name(*one) == on_page)
+                .unwrap_or_default(),
+            deleted_at: match row.get::<_, Option<i64>>(5)? {
+                Some(_) => Some(read_time(row, 5)?),
+                None => None,
+            },
+        };
+        if let Some(database) = databases.get_mut(&read_id(row, 0)?) {
+            database.schema.properties.push(property);
+        }
+    }
+    let mut statement = connection
+        .prepare("SELECT database_id, id, name, layout, settings FROM views ORDER BY position")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let layout: String = row.get(3)?;
+        let layout = Layout::ALL
+            .into_iter()
+            .find(|one| one.name() == layout)
+            .unwrap_or_default();
+        let settings: Option<View> = from_json(&row.get::<_, String>(4)?, "view");
+        let view = View {
+            id: read_id(row, 1)?,
+            name: row.get(2)?,
+            layout,
+            ..settings.unwrap_or_else(|| View::new("", layout))
+        };
+        if let Some(database) = databases.get_mut(&read_id(row, 0)?) {
+            database.schema.views.push(view);
+        }
+    }
+    let databases = databases.into_values().map(|database| StoredDatabase {
+        schema: database.schema.repaired(),
+        ..database
+    });
+    Ok(databases.collect())
+}
+
+/// Saves the properties and views that are not the same as `before`.
+fn write_schema(
+    connection: &Connection,
+    page: PageId,
+    before: &Schema,
+    schema: &Schema,
+) -> Result<()> {
+    let page = page.to_string();
+    if (before.locked, before.views_locked) != (schema.locked, schema.views_locked) {
+        connection.execute(
+            "UPDATE databases SET locked = ?2, views_locked = ?3 WHERE page_id = ?1",
+            params![page, schema.locked, schema.views_locked],
+        )?;
+    }
+    for old in &before.properties {
+        if !schema.properties.iter().any(|new| new.id == old.id) {
+            connection.execute("DELETE FROM properties WHERE id = ?1", [old.id.to_string()])?;
+        }
+    }
+    for (index, property) in schema.properties.iter().enumerate() {
+        if before.properties.get(index) == Some(property) {
+            continue;
+        }
+        connection
+            .prepare_cached(
+                "INSERT INTO properties
+                     (id, database_id, position, name, kind, settings, on_page, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (id) DO UPDATE SET
+                     position = excluded.position,
+                     name = excluded.name,
+                     kind = excluded.kind,
+                     settings = excluded.settings,
+                     on_page = excluded.on_page,
+                     deleted_at = excluded.deleted_at",
+            )?
+            .execute(params![
+                property.id.to_string(),
+                page,
+                integer(index as u64),
+                &*property.name,
+                property.kind.kind().name(),
+                to_json(&property.kind)?,
+                on_page_name(property.on_page),
+                property.deleted_at.map(|time| time.as_millisecond()),
+            ])?;
+    }
+    for old in &before.views {
+        if !schema.views.iter().any(|new| new.id == old.id) {
+            connection.execute("DELETE FROM views WHERE id = ?1", [old.id.to_string()])?;
+        }
+    }
+    for (index, view) in schema.views.iter().enumerate() {
+        if before.views.get(index) == Some(view) {
+            continue;
+        }
+        connection
+            .prepare_cached(
+                "INSERT INTO views (id, database_id, position, name, layout, settings)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET
+                     position = excluded.position,
+                     name = excluded.name,
+                     layout = excluded.layout,
+                     settings = excluded.settings",
+            )?
+            .execute(params![
+                view.id.to_string(),
+                page,
+                integer(index as u64),
+                &*view.name,
+                view.layout.name(),
+                to_json(view)?,
+            ])?;
+    }
+    Ok(())
+}
+
+fn write_cells(connection: &Connection, cells: &[CellChange]) -> Result<()> {
+    // The row or property may have been deleted for good meanwhile.
+    let mut save = connection.prepare_cached(
+        "INSERT INTO property_values (page_id, property_id, value)
+         SELECT page_id, id, ?3 FROM database_rows, properties
+         WHERE page_id = ?1 AND id = ?2
+         ON CONFLICT (page_id, property_id) DO UPDATE SET value = excluded.value",
+    )?;
+    let mut remove = connection
+        .prepare_cached("DELETE FROM property_values WHERE page_id = ?1 AND property_id = ?2")?;
+    for cell in cells {
+        let row = cell.row.to_string();
+        let property = cell.property.to_string();
+        match &cell.value {
+            Some(value) => save.execute(params![row, property, to_json(value)?])?,
+            None => remove.execute([row, property])?,
+        };
+    }
+    Ok(())
+}
+
+impl Database {
+    /// Turns a page into a database.
+    pub fn create_database(&mut self, page: PageId, schema: &Schema) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO databases (page_id, next_number) VALUES (?1, 1)
+             ON CONFLICT (page_id) DO NOTHING",
+            [page.to_string()],
+        )?;
+        write_schema(&transaction, page, &Schema::default(), schema)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Every row of a database with its values, also deleted ones.
+    pub fn rows(&self, database: PageId) -> Result<HashMap<PageId, Arc<RowValues>>> {
+        let database = database.to_string();
+        let mut found: HashMap<PageId, RowValues> = self
+            .connection
+            .prepare_cached(
+                "SELECT page_id, number, position FROM database_rows WHERE database_id = ?1",
+            )?
+            .query_map([&database], |row| {
+                let values = RowValues {
+                    number: row.get::<_, i64>(1)?.unsigned_abs(),
+                    position: row.get(2)?,
+                    cells: BTreeMap::new(),
+                };
+                Ok((read_id(row, 0)?, values))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT page_id, property_id, value
+             FROM database_rows JOIN property_values USING (page_id)
+             WHERE database_id = ?1",
+        )?;
+        let mut rows = statement.query([&database])?;
+        while let Some(row) = rows.next()? {
+            let json = row.get_ref(2)?;
+            let json = json.as_str().map_err(rusqlite::Error::from)?;
+            let value: Option<Value> = from_json(json, "value");
+            let property: PropertyId = read_id(row, 1)?;
+            if let (Some(values), Some(value)) = (found.get_mut(&read_id(row, 0)?), value) {
+                values.cells.insert(property, value);
+            }
+        }
+        let rows = found.into_iter();
+        Ok(rows.map(|(page, row)| (page, Arc::new(row))).collect())
+    }
+
+    /// Adds empty pages as rows. Either all are added or none.
+    pub fn add_rows(&mut self, database: PageId, rows: &[(NoteSummary, RowValues)]) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for (note, values) in rows {
+            write_note(&transaction, note)?;
+            write_content(&transaction, note.id, &note.title, &[])?;
+            write_row(&transaction, database, note.id, values)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Makes a page that is already stored a row.
+    pub fn add_row(&mut self, database: PageId, page: PageId, values: &RowValues) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        write_row(&transaction, database, page, values)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Saves a change. `before` is what the properties and views were, and
+    /// `notes` are the pages of rows with a new title or date.
+    pub fn save_edit(
+        &mut self,
+        database: PageId,
+        before: &Schema,
+        edit: &Edit,
+        notes: &[NoteSummary],
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        if let Some(schema) = &edit.schema {
+            write_schema(&transaction, database, before, schema)?;
+        }
+        write_cells(&transaction, &edit.cells)?;
+        for (row, position) in &edit.positions {
+            transaction
+                .prepare_cached("UPDATE database_rows SET position = ?2 WHERE page_id = ?1")?
+                .execute(params![row.to_string(), position])?;
+        }
+        for note in notes {
+            write_note(&transaction, note)?;
+            transaction
+                .prepare_cached(
+                    "UPDATE page_text SET title = ?2 WHERE page_id = ?1 AND title <> ?2",
+                )?
+                .execute([&note.id.to_string(), &note.title])?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+fn write_row(
+    connection: &Connection,
+    database: PageId,
+    page: PageId,
+    values: &RowValues,
+) -> Result<()> {
+    let number = integer(values.number);
+    connection
+        .prepare_cached(
+            "INSERT INTO database_rows (page_id, database_id, number, position)
+             VALUES (?1, ?2, ?3, ?4)",
+        )?
+        .execute(params![
+            page.to_string(),
+            database.to_string(),
+            number,
+            values.position
+        ])?;
+    connection
+        .prepare_cached(
+            "UPDATE databases SET next_number = max(next_number, ?2 + 1) WHERE page_id = ?1",
+        )?
+        .execute(params![database.to_string(), number])?;
+    let cells: Vec<_> = values
+        .cells
+        .iter()
+        .map(|(property, value)| CellChange {
+            row: page,
+            property: *property,
+            value: Some(value.clone()),
+        })
+        .collect();
+    write_cells(connection, &cells)
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+    use tars_core::{Block, FileHash, StoredFile};
+    use tars_data::{CellFile, DateValue, Moment, PropertyType, Total};
+
+    use super::*;
+    use crate::Files;
+
+    struct Fixture {
+        database: Database,
+        page: PageId,
+        schema: Schema,
+    }
+
+    fn fixture() -> Fixture {
+        let mut database = Database::in_memory();
+        let note = NoteSummary::new(None);
+        database.save_note(&note, &[]).unwrap();
+        let mut schema = Schema::new(Layout::Table);
+        for kind in PropertyType::NEW {
+            schema.add_property(kind);
+        }
+        database.create_database(note.id, &schema).unwrap();
+        Fixture {
+            database,
+            page: note.id,
+            schema,
+        }
+    }
+
+    impl Fixture {
+        fn id(&self, kind: PropertyType) -> PropertyId {
+            let mut live = self.schema.live();
+            live.find(|property| property.kind.kind() == kind)
+                .unwrap()
+                .id
+        }
+
+        fn row(&mut self, number: u64, cells: &[(PropertyType, Value)]) -> NoteSummary {
+            let note = NoteSummary {
+                title: format!("Row {number}"),
+                parent: Some(self.page),
+                ..NoteSummary::new(None)
+            };
+            let values = RowValues {
+                number,
+                position: number as f64 + 0.5,
+                cells: cells
+                    .iter()
+                    .map(|(kind, value)| (self.id(*kind), value.clone()))
+                    .collect(),
+            };
+            let row = (note.clone(), values);
+            self.database.add_rows(self.page, &[row]).unwrap();
+            note
+        }
+
+        fn stored(&self) -> StoredDatabase {
+            read_all(&self.database.connection).unwrap().remove(0)
+        }
+    }
+
+    fn file() -> StoredFile {
+        StoredFile {
+            hash: "a".repeat(64).parse::<FileHash>().unwrap(),
+            name: "नोट.png".into(),
+            size: 3,
+        }
+    }
+
+    #[test]
+    fn every_kind_of_value_survives_saving() {
+        let mut fixture = fixture();
+        let status = fixture.id(PropertyType::Status);
+        let choice = fixture.schema.property(status).unwrap().kind.choices()[1].id;
+        let moment = Moment {
+            date: jiff::civil::date(2026, 12, 26),
+            time: Some(jiff::civil::time(9, 30, 0, 0)),
+        };
+        let cells = [
+            (PropertyType::Text, Value::Text("नोट 🙂\n\"x\"".into())),
+            (PropertyType::Number, Value::Number(-0.1)),
+            (PropertyType::Status, Value::Choice(choice)),
+            (PropertyType::MultiSelect, Value::Choices(vec![choice])),
+            (
+                PropertyType::Date,
+                Value::Date(DateValue {
+                    start: moment,
+                    end: Some(moment.date.into()),
+                }),
+            ),
+            (PropertyType::Checkbox, Value::Checked),
+            (
+                PropertyType::Files,
+                Value::Files(vec![
+                    CellFile::Stored(file()),
+                    CellFile::Link("https://example.com".into()),
+                ]),
+            ),
+        ];
+        let row = fixture.row(4, &cells);
+        let rows = fixture.database.rows(fixture.page).unwrap();
+        let values = &rows[&row.id];
+        assert_eq!((values.number, values.cells.len()), (4, cells.len()));
+        for (kind, value) in &cells {
+            assert_eq!(values.cells.get(&fixture.id(*kind)), Some(value));
+        }
+        let stored = fixture.stored();
+        assert_eq!(stored.next_number, 5);
+        assert_eq!(stored.schema, fixture.schema);
+    }
+
+    #[test]
+    fn edits_change_properties_views_values_and_titles_together() {
+        let mut fixture = fixture();
+        let number = fixture.id(PropertyType::Number);
+        let row = fixture.row(1, &[(PropertyType::Number, Value::Number(1.))]);
+        let mut schema = fixture.schema.clone();
+        schema.views_locked = true;
+        schema.delete_property(number, Timestamp::UNIX_EPOCH);
+        let new = schema.add_property(PropertyType::Text);
+        schema.views[0].totals.insert(new, Total::CountAll);
+        schema.duplicate_view(schema.views[0].id);
+        let edit = Edit {
+            schema: Some(Arc::new(schema.clone())),
+            cells: vec![CellChange {
+                row: row.id,
+                property: new,
+                value: Some(Value::Text("x".into())),
+            }],
+            positions: vec![(row.id, 0.25)],
+            ..Edit::default()
+        };
+        let renamed = NoteSummary {
+            title: "Renamed".into(),
+            ..row.clone()
+        };
+        let before = fixture.schema.clone();
+        fixture
+            .database
+            .save_edit(fixture.page, &before, &edit, &[renamed])
+            .unwrap();
+        assert_eq!(fixture.stored().schema, schema);
+        let rows = fixture.database.rows(fixture.page).unwrap();
+        let values = &rows[&row.id];
+        assert!((values.position - 0.25).abs() < f64::EPSILON);
+        // A deleted property keeps its values.
+        assert_eq!(values.cells.len(), 2);
+        assert_eq!(fixture.database.pages_with("renamed").unwrap(), [row.id]);
+
+        // Back again: the new property is gone with its values, and the view.
+        let undo = Edit {
+            schema: Some(Arc::new(before.clone())),
+            ..Edit::default()
+        };
+        fixture
+            .database
+            .save_edit(fixture.page, &schema, &undo, &[])
+            .unwrap();
+        assert_eq!(fixture.stored().schema, before);
+        assert_eq!(
+            fixture.database.rows(fixture.page).unwrap()[&row.id]
+                .cells
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn values_for_rows_that_are_gone_are_skipped() {
+        let mut fixture = fixture();
+        let edit = Edit::cell(
+            PageId::new(),
+            fixture.id(PropertyType::Number),
+            Some(Value::Number(1.)),
+        );
+        let before = fixture.schema.clone();
+        let saved = fixture
+            .database
+            .save_edit(fixture.page, &before, &edit, &[]);
+        assert!(saved.is_ok());
+    }
+
+    #[test]
+    fn deleting_a_database_or_a_row_for_good_leaves_nothing_behind() {
+        let mut fixture = fixture();
+        let first = fixture.row(1, &[(PropertyType::Checkbox, Value::Checked)]);
+        fixture.row(2, &[(PropertyType::Checkbox, Value::Checked)]);
+        fixture.database.delete_note(first.id).unwrap();
+        assert_eq!(fixture.database.rows(fixture.page).unwrap().len(), 1);
+        // Its number is not used again.
+        assert_eq!(fixture.stored().next_number, 3);
+        fixture.database.delete_note(fixture.page).unwrap();
+        for table in [
+            "databases",
+            "properties",
+            "views",
+            "database_rows",
+            "property_values",
+        ] {
+            let count: i64 = fixture
+                .database
+                .connection
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+    }
+
+    #[test]
+    fn damaged_settings_do_not_stop_the_database_from_opening() {
+        let mut fixture = fixture();
+        let row = fixture.row(1, &[(PropertyType::Number, Value::Number(1.))]);
+        fixture
+            .database
+            .connection
+            .execute_batch(
+                r#"UPDATE properties SET settings = '{"v":1,"hologram":{}}' WHERE kind = 'number';
+                UPDATE views SET settings = '[]';
+                UPDATE property_values SET value = '{"v":1,"number":"x"}';"#,
+            )
+            .unwrap();
+        let stored = fixture.stored();
+        assert_eq!(stored.schema.views.len(), 1);
+        assert_eq!(
+            stored.schema.properties.len(),
+            fixture.schema.properties.len()
+        );
+        let rows = fixture.database.rows(fixture.page).unwrap();
+        assert!(rows[&row.id].cells.is_empty());
+    }
+
+    #[test]
+    fn files_in_cells_are_not_removed_as_unused() {
+        let folder = tempfile::tempdir().unwrap();
+        let files = Files::new(folder.path());
+        let mut fixture = fixture();
+        fixture.database.add_attachment(&file()).unwrap();
+        let row = fixture.row(
+            1,
+            &[(
+                PropertyType::Files,
+                Value::Files(vec![
+                    CellFile::Link("https://example.com".into()),
+                    CellFile::Stored(file()),
+                ]),
+            )],
+        );
+        let unused = |fixture: &mut Fixture| -> i64 {
+            fixture
+                .database
+                .remove_unused_files(&files, Timestamp::now())
+                .unwrap();
+            fixture
+                .database
+                .connection
+                .query_row(
+                    "SELECT count(*) FROM attachments WHERE unused_since IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(unused(&mut fixture), 0);
+        fixture.database.delete_note(row.id).unwrap();
+        assert_eq!(unused(&mut fixture), 1);
+    }
+
+    /// The exit check of Phase 7 for the disk.
+    #[test]
+    fn ten_thousand_rows_are_added_and_read_in_a_moment() {
+        let mut fixture = fixture();
+        let number = fixture.id(PropertyType::Number);
+        let text = fixture.id(PropertyType::Text);
+        let rows: Vec<_> = (1..=10_000_u64)
+            .map(|index| {
+                let note = NoteSummary {
+                    parent: Some(fixture.page),
+                    ..NoteSummary::new(None)
+                };
+                let cells = [
+                    (number, Value::Number(index as f64)),
+                    (text, Value::Text("some text".into())),
+                ];
+                let values = RowValues {
+                    number: index,
+                    position: index as f64,
+                    cells: cells.into(),
+                };
+                (note, values)
+            })
+            .collect();
+        fixture.database.add_rows(fixture.page, &rows).unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(fixture.database.rows(fixture.page).unwrap().len(), 10_000);
+        // Around 60 ms in a debug build.
+        assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+        let blocks = fixture.database.blocks(rows[0].0.id).unwrap();
+        assert_eq!(blocks, Vec::<Block>::new());
+    }
+}

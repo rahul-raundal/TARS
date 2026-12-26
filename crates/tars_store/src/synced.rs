@@ -85,7 +85,9 @@ pub(crate) fn fill(
             } = &mut block.kind
             {
                 let lives_here = is_inside(connection, *inner, page)? && living.insert(*inner);
-                *role = if lives_here {
+                *role = if lives_here && *role == PageRole::Inline {
+                    PageRole::Inline
+                } else if lives_here {
                     PageRole::SubPage
                 } else {
                     PageRole::Link

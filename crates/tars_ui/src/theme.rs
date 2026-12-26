@@ -69,6 +69,16 @@ pub(crate) fn tint(color: Color, cx: &App) -> Hsla {
     rgb(tints[color as usize]).into()
 }
 
+/// The blue of links. The theme's own link colour is the same as normal text.
+pub(crate) fn link(cx: &App) -> Hsla {
+    let light = if cx.theme().mode.is_dark() {
+        0.68
+    } else {
+        0.45
+    };
+    hsla(212. / 360., 0.85, light, 1.)
+}
+
 /// The colours of code, which stay readable on the grey of a code block.
 fn code_colors(cx: &App) -> CodeColors {
     let dark = cx.theme().mode.is_dark();
@@ -119,8 +129,7 @@ pub(crate) fn page_font(font: PageFont, cx: &App) -> Option<SharedString> {
 pub(crate) fn editor(text_size: f32, look: PageLook, cx: &App) -> EditorStyle {
     let theme = cx.theme();
     let dark = theme.mode.is_dark();
-    // The theme's own link colour is the same as normal text.
-    let blue = hsla(212. / 360., 0.85, if dark { 0.68 } else { 0.45 }, 1.);
+    let blue = link(cx);
     let (text_tints, background_tints) = if dark {
         (DARK_TEXT, DARK_BACKGROUND)
     } else {

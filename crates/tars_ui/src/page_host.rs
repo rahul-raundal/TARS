@@ -1,15 +1,23 @@
-use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+};
 
-use gpui::{App, Entity, Task, Window};
+use gpui::{AnyView, App, AppContext as _, Entity, Task, Window};
 use jiff::civil::Date;
 use tars_core::{
     Block, BlockId, Bookmark, FileHash, NoteSummary, PageIcon, PageId, PageLink, StoredFile,
     SyncId, Tag,
 };
-use tars_editor::{Failure, FoundPage, NewFile, PageHost, WebPage};
+use tars_data::Schema;
+use tars_editor::{Failure, FoundPage, NewDatabase, NewFile, PageHost, WebPage};
 use tars_store::Files;
 
 use crate::{
+    database::{DatabaseView, Opener, Place},
     dates,
     library::{Library, files},
     web_view,
@@ -25,7 +33,13 @@ pub(crate) struct LibraryHost {
     pub page: Rc<Cell<Option<PageId>>>,
     /// Kept here too, as the editor asks for paths while the library is busy.
     pub files: Files,
+    pub databases: Databases,
+    /// Opens the rows of the databases inside the page.
+    pub opener: Opener,
 }
+
+/// The databases between the blocks of a page, kept while it is open.
+pub(crate) type Databases = Rc<RefCell<HashMap<PageId, Entity<DatabaseView>>>>;
 
 fn found(library: &Library, note: &NoteSummary) -> FoundPage {
     FoundPage {
@@ -96,6 +110,43 @@ impl PageHost for LibraryHost {
     fn append_blocks(&self, page: PageId, blocks: Vec<Block>, cx: &mut App) -> bool {
         self.library
             .update(cx, |library, cx| library.append_blocks(page, blocks, cx))
+    }
+
+    fn is_database(&self, page: PageId, cx: &App) -> bool {
+        self.library.read(cx).is_database(page)
+    }
+
+    fn create_database(&self, page: PageId, new: NewDatabase, cx: &mut App) {
+        let note = NoteSummary {
+            id: page,
+            parent: self.page.get(),
+            ..NoteSummary::new(None)
+        };
+        self.library.update(cx, |library, cx| {
+            library.create_page(note, Vec::new(), cx);
+            match new {
+                NewDatabase::Blank(layout) => {
+                    library.turn_into_database(page, Schema::new(layout), cx);
+                }
+                NewDatabase::Filled { names, lines } => {
+                    library.fill_database(page, &names, lines, cx);
+                }
+            }
+        });
+    }
+
+    fn inline_view(&self, page: PageId, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+        let known = self.databases.borrow().get(&page).cloned();
+        if let Some(view) = known {
+            return Some(view.into());
+        }
+        if !self.library.read(cx).is_database(page) {
+            return None;
+        }
+        let (library, opener) = (self.library.clone(), self.opener.clone());
+        let view = cx.new(|cx| DatabaseView::new(library, page, Place::Inline, opener, window, cx));
+        self.databases.borrow_mut().insert(page, view.clone());
+        Some(view.into())
     }
 
     fn link_to(&self, block: BlockId) -> Option<PageLink> {
