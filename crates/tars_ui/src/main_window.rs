@@ -1,0 +1,1436 @@
+use anyhow::Result;
+use gpui::{
+    App, Bounds, Context, Entity, FocusHandle, MouseButton, NavigationDirection, Subscription,
+    Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px,
+    rems, size,
+};
+use gpui_base::Root;
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    notification::Notification,
+    resizable::{ResizableState, h_resizable, resizable_panel},
+    v_flex,
+};
+use gpui_kit_assets::IconName;
+use tars_core::{PageId, PageLink, Tag, TagFilter};
+
+use crate::{
+    actions::{
+        self, CopyPageLink, FindInPage, GoBack, GoForward, GoUp, NewNote, NewWindow,
+        OpenPageOptions, OpenSearch, ResetZoom, ToggleSidebar, ToggleTheme, ZoomIn, ZoomOut,
+    },
+    gallery::{CardOpened, Gallery},
+    history::History,
+    library::{Library, LibraryEvent, Source},
+    note_pane::{FocusOnOpen, NotePane, NotePaneEvent},
+    note_window::{focus_for, save_when_closed},
+    notes_list::{NotesList, NotesListEvent},
+    search_box::{SearchBox, SearchBoxEvent},
+    settings::{NotesView, Settings, ThemeChoice},
+    sidebar::{FavoriteOpened, Place, PlaceChanged, Sidebar},
+    theme,
+};
+
+const TITLE: &str = "Tars";
+
+/// The main Tars window: sidebar, notes list and note.
+pub struct MainWindow {
+    library: Entity<Library>,
+    sidebar: Entity<Sidebar>,
+    list: Entity<NotesList>,
+    note: Entity<NotePane>,
+    gallery: Entity<Gallery>,
+    /// Whether the gallery is hidden behind a note that was opened from it.
+    note_covers_gallery: bool,
+    history: History,
+    search: Option<(Entity<SearchBox>, Subscription)>,
+    sidebar_columns: Entity<ResizableState>,
+    note_columns: Entity<ResizableState>,
+    /// The settings the theme was last set from.
+    applied: Settings,
+    focus: FocusHandle,
+    _subscriptions: [Subscription; 9],
+}
+
+impl MainWindow {
+    fn new(library: Entity<Library>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = library.read(cx).settings().clone();
+        theme::apply(&settings, cx);
+
+        let sidebar = cx.new(|cx| Sidebar::new(library.clone(), cx));
+        let list = cx.new(|cx| NotesList::new(library.clone(), Source::AllNotes, window, cx));
+        let note = cx.new(|cx| NotePane::new(library.clone(), window, cx));
+        let gallery = cx.new(|cx| Gallery::new(library.clone(), Source::AllNotes, cx));
+        let first = list.read(cx).selected();
+        note.update(cx, |note, cx| {
+            note.open(first, FocusOnOpen::Unchanged, window, cx);
+        });
+
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let mut history = History::default();
+        if let Some(first) = first {
+            history.visit(first);
+        }
+        let subscriptions = [
+            cx.subscribe_in(&note, window, |this, _, event, window, cx| match event {
+                NotePaneEvent::OpenPage(link) => this.open_page(*link, window, cx),
+                NotePaneEvent::OpenTag(tag) => this.open_tag(tag, cx),
+            }),
+            cx.subscribe_in(&gallery, window, |this, _, CardOpened(page), window, cx| {
+                this.open_page(PageLink::page(*page), window, cx);
+            }),
+            cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| {
+                let FavoriteOpened(page) = event;
+                this.open_page(PageLink::page(*page), window, cx);
+            }),
+            cx.observe(&library, Self::library_changed),
+            cx.subscribe_in(&library, window, |_, _, event, window, cx| match event {
+                LibraryEvent::SaveFailed => window.push_notification(
+                    Notification::error(
+                        "Your last change could not be saved. Check that the disk isn't full.",
+                    )
+                    .id::<LibraryEvent>(),
+                    cx,
+                ),
+                LibraryEvent::ContentChanged { .. } | LibraryEvent::TagReplaced { .. } => {}
+            }),
+            cx.subscribe(&sidebar, |this, _, PlaceChanged(place), cx| {
+                this.note_covers_gallery = false;
+                if let Place::Notes(source) = place {
+                    this.show(source, cx);
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(&list, window, Self::list_event),
+            cx.observe_window_appearance(window, |this, _, cx| theme::apply(&this.applied, cx)),
+            // Without a focused element, shortcuts would not reach this window.
+            cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
+        ];
+
+        save_when_closed(&note, window, cx);
+
+        Self {
+            library,
+            sidebar,
+            list,
+            note,
+            gallery,
+            note_covers_gallery: false,
+            history,
+            search: None,
+            sidebar_columns: cx.new(|_| ResizableState::default()),
+            note_columns: cx.new(|_| ResizableState::default()),
+            applied: settings,
+            focus,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn library_changed(&mut self, library: Entity<Library>, cx: &mut Context<Self>) {
+        let settings = library.read(cx).settings().clone();
+        if settings == self.applied {
+            return;
+        }
+        if settings.theme != self.applied.theme || settings.zoom != self.applied.zoom {
+            theme::apply(&settings, cx);
+        }
+        if settings.zoom != self.applied.zoom {
+            self.list.read(cx).zoom_changed(cx);
+        }
+        self.applied = settings;
+        cx.notify();
+    }
+
+    fn list_event(
+        &mut self,
+        _: &Entity<NotesList>,
+        event: &NotesListEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            NotesListEvent::Selected(page) => {
+                // Another note may have been selected since.
+                if *page != self.list.read(cx).selected() {
+                    return;
+                }
+                if let Some(page) = page {
+                    self.history.visit(*page);
+                }
+                self.note.update(cx, |note, cx| {
+                    note.open(*page, FocusOnOpen::Unchanged, window, cx);
+                });
+                cx.notify();
+            }
+            NotesListEvent::Duplicate(page) => {
+                self.note.update(cx, |note, cx| note.save(cx));
+                let copy = self
+                    .library
+                    .update(cx, |library, cx| library.duplicate_note(*page, cx));
+                if copy.is_some() {
+                    self.list.update(cx, |list, cx| list.select(copy, cx));
+                }
+            }
+        }
+    }
+
+    /// Shows the notes of a place in the list and the gallery.
+    fn show(&self, source: &Source, cx: &mut Context<Self>) {
+        self.list
+            .update(cx, |list, cx| list.show(source.clone(), cx));
+        self.gallery
+            .update(cx, |gallery, cx| gallery.show(source.clone(), cx));
+    }
+
+    fn go_to_place(&self, source: &Source, cx: &mut Context<Self>) {
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.open(Place::Notes(source.clone()), cx);
+        });
+        self.show(source, cx);
+    }
+
+    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let source = match self.sidebar.read(cx).place() {
+            // New notes don't show up in these places.
+            Place::Notes(Source::RecentlyDeleted) | Place::Graph => Source::AllNotes,
+            Place::Notes(source) => source.clone(),
+        };
+        let page = self
+            .library
+            .update(cx, |library, cx| library.create_note(&source, cx));
+        let library = self.library.read(cx);
+        // A smart folder can ask for more than a new note has.
+        let is_there = library
+            .note(page)
+            .is_some_and(|note| library.contains(&source, note));
+        let source = if is_there { source } else { Source::AllNotes };
+        self.go_to_place(&source, cx);
+        self.open_page(PageLink::page(page), window, cx);
+    }
+
+    /// Opens a page, wherever it is, without leaving the current list.
+    fn open_page(&mut self, link: PageLink, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.read(cx);
+        let Some(note) = library.note(link.page) else {
+            window.push_notification(
+                Notification::warning("This page was deleted for good.").id::<PageLink>(),
+                cx,
+            );
+            return;
+        };
+        let focus = focus_for(link, note.title.is_empty());
+        if *self.sidebar.read(cx).place() == Place::Graph {
+            self.go_to_place(&Source::AllNotes, cx);
+        }
+        self.note_covers_gallery = true;
+        self.history.visit(link.page);
+        self.note.update(cx, |note, cx| {
+            note.open(Some(link.page), focus, window, cx);
+        });
+        self.list
+            .update(cx, |list, cx| list.select(Some(link.page), cx));
+        cx.notify();
+    }
+
+    fn open_tag(&self, tag: &Tag, cx: &mut Context<Self>) {
+        let filter = TagFilter {
+            with: vec![tag.clone()],
+            ..TagFilter::default()
+        };
+        self.go_to_place(&Source::Tags(filter), cx);
+    }
+
+    fn go(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.read(cx);
+        let page = self
+            .history
+            .go(forward, |page| library.note(page).is_some());
+        if let Some(page) = page {
+            self.open_page(PageLink::page(page), window, cx);
+        }
+    }
+
+    fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.note.read(cx).page();
+        let parent = page.and_then(|page| self.library.read(cx).note(page)?.parent);
+        if let Some(parent) = parent {
+            self.open_page(PageLink::page(parent), window, cx);
+        }
+    }
+
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What is being typed can be found too.
+        self.note.update(cx, |note, cx| note.save(cx));
+        let before = window.focused(cx);
+        let search = cx.new(|cx| SearchBox::new(self.library.clone(), window, cx));
+        let subscription = cx.subscribe_in(&search, window, move |this, _, event, window, cx| {
+            this.search = None;
+            if let Some(before) = &before {
+                window.focus(before, cx);
+            }
+            if let SearchBoxEvent::Opened(page) = event {
+                this.open_page(PageLink::page(*page), window, cx);
+            }
+            cx.notify();
+        });
+        self.search = Some((search, subscription));
+        cx.notify();
+    }
+
+    fn exists(&self, page: PageId, cx: &Context<Self>) -> bool {
+        self.library.read(cx).note(page).is_some()
+    }
+
+    fn change_settings(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+        self.library
+            .update(cx, |library, cx| library.update_settings(cx, change));
+    }
+
+    fn toggle_sidebar(&self, cx: &mut Context<Self>) {
+        self.change_settings(cx, |settings| {
+            settings.sidebar_open = !settings.sidebar_open;
+        });
+    }
+
+    fn toggle_view(&mut self, cx: &mut Context<Self>) {
+        if self.applied.notes_view == NotesView::Gallery && self.note_covers_gallery {
+            self.note.update(cx, |note, cx| note.save(cx));
+        } else {
+            self.change_settings(cx, |settings| {
+                settings.notes_view = settings.notes_view.other();
+            });
+        }
+        self.note_covers_gallery = false;
+        cx.notify();
+    }
+
+    fn toggle_theme(&self, cx: &mut Context<Self>) {
+        let next = if cx.theme().mode.is_dark() {
+            ThemeChoice::Light
+        } else {
+            ThemeChoice::Dark
+        };
+        self.change_settings(cx, |settings| settings.theme = next);
+    }
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Stops a click on a button from also dragging the window.
+        let buttons = || h_flex().occlude();
+        let button = |id, icon, tooltip| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(Icon::new(icon))
+                .tooltip(tooltip)
+        };
+        let can_go = |forward| self.history.can_go(forward, |page| self.exists(page, cx));
+        // Over the gallery, an open note needs a way back.
+        let (view_icon, view_tooltip) = match self.applied.notes_view {
+            NotesView::Gallery if self.note_covers_gallery => {
+                (IconName::LayoutGrid, "Back to the gallery")
+            }
+            NotesView::Gallery => (IconName::List, "Show as a list"),
+            NotesView::List => (IconName::LayoutGrid, "Show as a gallery"),
+        };
+        TitleBar::new().child(
+            h_flex()
+                .flex_1()
+                .justify_between()
+                .pr_2()
+                .child(
+                    buttons()
+                        .child(
+                            button(
+                                "toggle-sidebar",
+                                IconName::PanelLeft,
+                                "Show or hide the sidebar (Ctrl+\\)",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                        )
+                        .child(
+                            button("back", IconName::ChevronLeft, "Back (Ctrl+[)")
+                                .disabled(!can_go(false))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.go(false, window, cx)),
+                                ),
+                        )
+                        .child(
+                            button("forward", IconName::ChevronRight, "Forward (Ctrl+])")
+                                .disabled(!can_go(true))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.go(true, window, cx)),
+                                ),
+                        ),
+                )
+                .child(
+                    buttons()
+                        .child(
+                            button("notes-view", view_icon, view_tooltip)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_view(cx))),
+                        )
+                        .child(
+                            button("search", IconName::Search, "Search (Ctrl+P)").on_click(
+                                cx.listener(|this, _, window, cx| this.open_search(window, cx)),
+                            ),
+                        )
+                        .child(
+                            button("new-note", IconName::SquarePen, "New note (Ctrl+N)").on_click(
+                                cx.listener(|this, _, window, cx| this.new_note(window, cx)),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    fn notes_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_resizable("note-columns")
+            .with_state(&self.note_columns)
+            .child(
+                resizable_panel()
+                    .size(px(self.applied.list_width))
+                    .size_range(px(200.)..px(480.))
+                    .fixed()
+                    .child(self.list.clone()),
+            )
+            .child(
+                resizable_panel()
+                    .size_range(px(280.)..gpui::Pixels::MAX)
+                    .child(self.note.clone()),
+            )
+            .on_resize(Self::remember_width(cx, |settings, width| {
+                settings.list_width = width;
+            }))
+    }
+
+    /// Saves the width of the first column after it is dragged.
+    fn remember_width(
+        cx: &Context<Self>,
+        store: fn(&mut Settings, f32),
+    ) -> impl Fn(&Entity<ResizableState>, &mut Window, &mut App) + 'static {
+        let library = cx.weak_entity();
+        move |columns, _, cx| {
+            let Some(width) = columns.read(cx).sizes().first().copied() else {
+                return;
+            };
+            library
+                .update(cx, |this, cx| {
+                    this.change_settings(cx, |settings| store(settings, f32::from(width)));
+                })
+                // An error here only means the window is closing.
+                .ok();
+        }
+    }
+}
+
+impl Render for MainWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = match self.sidebar.read(cx).place() {
+            Place::Notes(_) => match self.applied.notes_view {
+                NotesView::List => self.notes_area(cx).into_any_element(),
+                NotesView::Gallery if self.note_covers_gallery => {
+                    self.note.clone().into_any_element()
+                }
+                NotesView::Gallery => self.gallery.clone().into_any_element(),
+            },
+            Place::Graph => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(IconName::Waypoints).large())
+                .child("Your graph will appear here once notes can link to each other.")
+                .into_any_element(),
+        };
+        let search = self.search.as_ref().map(|(search, _)| {
+            h_flex()
+                .id("search-background")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .items_start()
+                .justify_center()
+                .px_4()
+                .pt(rems(5.))
+                .bg(gpui::black().opacity(0.25))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.search = None;
+                        this.focus.focus(window, cx);
+                        cx.notify();
+                    }),
+                )
+                // A click inside the box must not close it.
+                .child(
+                    div()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(search.clone()),
+                )
+        });
+        let columns = h_resizable("sidebar-columns")
+            .with_state(&self.sidebar_columns)
+            .child(
+                resizable_panel()
+                    .size(px(self.applied.sidebar_width))
+                    .size_range(px(160.)..px(400.))
+                    .fixed()
+                    .visible(self.applied.sidebar_open)
+                    .child(self.sidebar.clone()),
+            )
+            .child(resizable_panel().child(content))
+            .on_resize(Self::remember_width(cx, |settings, width| {
+                settings.sidebar_width = width;
+            }));
+
+        v_flex()
+            .size_full()
+            .key_context(actions::MAIN_WINDOW)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &NewNote, window, cx| this.new_note(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                this.change_settings(cx, Settings::zoom_in);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                this.change_settings(cx, Settings::zoom_out);
+            }))
+            .on_action(cx.listener(|this, _: &ResetZoom, _, cx| {
+                this.change_settings(cx, Settings::reset_zoom);
+            }))
+            .on_action(cx.listener(|this, _: &OpenPageOptions, window, cx| {
+                this.note
+                    .update(cx, |note, cx| note.open_page_options(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FindInPage, window, cx| {
+                this.note
+                    .update(cx, |note, cx| note.find_in_page(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &CopyPageLink, _, cx| {
+                this.note.update(cx, |note, cx| note.copy_link(cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
+                this.open_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewWindow, _, cx| {
+                this.note.update(cx, |note, cx| note.save(cx));
+                open_another_window(this.library.clone(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go(false, window, cx)))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go(true, window, cx)))
+            .on_action(cx.listener(|this, _: &GoUp, window, cx| this.go_up(window, cx)))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| this.go(false, window, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, window, cx| this.go(true, window, cx)),
+            )
+            .relative()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.title_bar(cx))
+            .child(div().flex_1().min_h_0().child(columns))
+            .children(search)
+    }
+}
+
+/// Opens the main window. Dropping the task before it finishes cancels the request.
+pub fn open_main_window(library: Library, cx: &mut App) -> Task<Result<WindowHandle<Root>>> {
+    let library = cx.new(|_| library);
+    open_window(library, cx)
+}
+
+/// Opens one more main window on the same notes.
+fn open_another_window(library: Entity<Library>, cx: &mut App) {
+    let window = open_window(library, cx);
+    cx.spawn(async move |_| {
+        if let Err(error) = window.await {
+            tracing::error!("could not open another window: {error:#}");
+        }
+    })
+    .detach();
+}
+
+fn open_window(library: Entity<Library>, cx: &mut App) -> Task<Result<WindowHandle<Root>>> {
+    let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(720.), px(480.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(TITLE.into()),
+            ..TitleBar::title_bar_options()
+        }),
+        ..TitleBar::window_options()
+    };
+    cx.open_window(options, |window, cx| {
+        window.set_window_title(TITLE);
+        let view = cx.new(|cx| MainWindow::new(library, window, cx));
+        cx.new(|cx| Root::new(view, window, cx))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+    use tars_core::{Level, NoteSummary, PageFont, TextKind, plain_text, text_for_other_apps};
+    use tars_store::{LibraryData, Store};
+
+    use super::*;
+    use crate::settings::NewNoteStyle;
+
+    /// A window on a database in a temporary folder.
+    struct Harness {
+        store: Store,
+        folder: tempfile::TempDir,
+        view: Entity<MainWindow>,
+        cx: VisualTestContext,
+    }
+
+    impl Harness {
+        async fn new(cx: &mut TestAppContext) -> Self {
+            Self::open(tempfile::tempdir().unwrap(), cx).await
+        }
+
+        async fn open(folder: tempfile::TempDir, cx: &mut TestAppContext) -> Self {
+            // The database runs on a real thread.
+            cx.executor().allow_parking();
+            let store = Store::open(folder.path().to_owned()).unwrap();
+            let library = Library::load(store.clone()).unwrap();
+            let window = cx
+                .update(|cx| {
+                    crate::init(cx);
+                    open_main_window(library, cx)
+                })
+                .await
+                .unwrap();
+            let view = window
+                .read_with(cx, |root, _| {
+                    root.view().clone().downcast::<MainWindow>().unwrap()
+                })
+                .unwrap();
+            let mut harness = Self {
+                store,
+                folder,
+                view,
+                cx: VisualTestContext::from_window(window.into(), cx),
+            };
+            harness.settle();
+            harness
+        }
+
+        /// Runs the window and the database until neither has work left.
+        fn settle(&mut self) {
+            for _ in 0..3 {
+                self.cx.run_until_parked();
+                self.store.finish().unwrap();
+            }
+            self.cx.run_until_parked();
+        }
+
+        fn keys(&mut self, keys: &str) {
+            self.cx.simulate_keystrokes(keys);
+            self.settle();
+        }
+
+        fn write_note(&mut self, title: &str, body: &str) {
+            self.keys("ctrl-n");
+            self.cx.simulate_input(title);
+            self.keys("enter");
+            self.cx.simulate_input(body);
+            self.settle();
+        }
+
+        fn wait_for_autosave(&mut self) {
+            self.cx
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            self.settle();
+        }
+
+        fn saved(&self) -> LibraryData {
+            self.store
+                .run_blocking(|database| database.library())
+                .unwrap()
+        }
+
+        fn saved_note(&self, title: &str) -> NoteSummary {
+            let notes = self.saved().notes;
+            notes.into_iter().find(|note| note.title == title).unwrap()
+        }
+
+        fn saved_text(&self, title: &str) -> String {
+            let id = self.saved_note(title).id;
+            let blocks = self
+                .store
+                .run_blocking(move |database| database.blocks(id))
+                .unwrap();
+            plain_text(&blocks)
+        }
+
+        /// What the open note shows now.
+        fn blocks(&self) -> Vec<tars_core::Block> {
+            self.view.read_with(&self.cx, |view, cx| {
+                view.note.read(cx).editor().read(cx).blocks().to_vec()
+            })
+        }
+
+        fn update_library<R>(
+            &mut self,
+            change: impl FnOnce(&mut Library, &mut Context<Library>) -> R,
+        ) -> R {
+            let library = self
+                .view
+                .read_with(&self.cx, |view, _| view.library.clone());
+            let result = library.update(&mut self.cx, change);
+            self.settle();
+            result
+        }
+
+        fn selected_title(&self) -> Option<String> {
+            self.view.read_with(&self.cx, |view, cx| {
+                let id = view.list.read(cx).selected()?;
+                Some(view.library.read(cx).note(id)?.title.clone())
+            })
+        }
+
+        fn open_note(&mut self, title: &str) {
+            let page = self.saved_note(title).id;
+            let view = self.view.clone();
+            self.cx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    view.open_page(PageLink::page(page), window, cx);
+                });
+            });
+            self.settle();
+        }
+
+        /// Clicks into the text of the open note.
+        fn focus_text(&mut self) {
+            let editor = self
+                .view
+                .read_with(&self.cx, |view, cx| view.note.read(cx).editor().clone());
+            self.cx.update(|window, cx| {
+                editor.update(cx, |editor, cx| editor.focus(window, cx));
+            });
+            self.settle();
+        }
+
+        /// The titles of the pages that link to a page.
+        fn backlinks(&self, title: &str) -> Vec<String> {
+            let page = self.saved_note(title).id;
+            self.view.read_with(&self.cx, |view, cx| {
+                let notes = view.library.read(cx).backlinks(page);
+                notes.into_iter().map(|note| note.title.clone()).collect()
+            })
+        }
+
+        fn found(&self) -> Vec<String> {
+            self.view.read_with(&self.cx, |view, cx| {
+                let (search, _) = view.search.as_ref().unwrap();
+                search.read(cx).titles(cx)
+            })
+        }
+
+        fn show(&mut self, source: Source) {
+            let sidebar = self
+                .view
+                .read_with(&self.cx, |view, _| view.sidebar.clone());
+            sidebar.update(&mut self.cx, |sidebar, cx| {
+                sidebar.open(Place::Notes(source), cx);
+            });
+            self.settle();
+        }
+    }
+
+    #[gpui::test]
+    async fn window_opens_with_its_title(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        assert_eq!(window.cx.window_title().as_deref(), Some(TITLE));
+    }
+
+    #[gpui::test]
+    async fn typed_text_saves_itself_and_opens_again(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Shopping", "milk");
+        window.keys("enter");
+        window.cx.simulate_input("eggs");
+        window.wait_for_autosave();
+        assert_eq!(window.saved_text("Shopping"), "milk\neggs");
+        assert_eq!(window.saved_note("Shopping").preview, "milk");
+
+        // A second window on the same folder stands in for a restart.
+        let Harness { folder, .. } = window;
+        let window = Harness::open(folder, cx).await;
+        assert_eq!(window.selected_title().as_deref(), Some("Shopping"));
+        let text = window
+            .view
+            .read_with(&window.cx, |view, cx| view.note.read(cx).text(cx));
+        assert_eq!(text, "milk\neggs");
+    }
+
+    #[gpui::test]
+    async fn formatting_is_saved_and_opens_again(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "one two");
+        window.keys("ctrl-shift-left ctrl-b shift-left ctrl-k");
+        window.cx.simulate_input("example.com");
+        window.keys("enter");
+        window.wait_for_autosave();
+        let before = window.blocks();
+        let text = before[0].text().unwrap();
+        assert_eq!(text.runs().count(), 3);
+        let (_, link) = text.link_at(4).unwrap();
+        assert_eq!(&*link, "https://example.com");
+
+        let Harness { folder, .. } = window;
+        let window = Harness::open(folder, cx).await;
+        assert_eq!(window.blocks(), before);
+    }
+
+    #[gpui::test]
+    async fn blocks_and_folding_are_saved_without_a_new_date(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "# Goals");
+        window.keys("enter");
+        window.cx.simulate_input("> more");
+        window.keys("enter");
+        window.cx.simulate_input("inside");
+        window.wait_for_autosave();
+        let edited = window.saved_note("Plan").edited_at;
+        window.keys("ctrl-alt-t");
+        window.wait_for_autosave();
+        assert_eq!(window.saved_note("Plan").edited_at, edited);
+        let before = window.blocks();
+        let kinds: Vec<_> = before.iter().map(|block| block.text_kind()).collect();
+        assert_eq!(
+            kinds,
+            [
+                Some(&TextKind::Heading(Level::One)),
+                Some(&TextKind::Toggle { open: false }),
+                Some(&TextKind::Paragraph),
+            ]
+        );
+        assert_eq!(before[2].depth, 1);
+
+        let Harness { folder, .. } = window;
+        let window = Harness::open(folder, cx).await;
+        assert_eq!(window.blocks(), before);
+    }
+
+    #[gpui::test]
+    async fn new_notes_start_with_the_chosen_style(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.update_library(|library, cx| {
+            library.update_settings(cx, |settings| {
+                settings.new_note_style = NewNoteStyle::ToDoList;
+                settings.sort_checked = true;
+            });
+        });
+        window.write_note("Tasks", "one");
+        window.keys("enter");
+        window.cx.simulate_input("two");
+        window.keys("up ctrl-enter");
+        assert_eq!(
+            text_for_other_apps(&window.blocks()),
+            "- [ ] two\n- [x] one"
+        );
+    }
+
+    #[gpui::test]
+    async fn page_options_work_with_the_keyboard_and_are_saved(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "two words");
+        // The first item is the default font, so the second is Serif.
+        window.keys("ctrl-shift-o down down enter");
+        // Below full width are lock, favourite, copy link and new window.
+        window.keys("ctrl-shift-o up up up up up enter");
+        let look = window.saved_note("Plan").look;
+        assert_eq!(look.font, PageFont::Serif);
+        assert!(look.full_width && !look.small_text);
+        // The cursor is back in the note.
+        window.cx.simulate_input("!");
+        assert_eq!(plain_text(&window.blocks()), "two words!");
+    }
+
+    #[gpui::test]
+    async fn a_refused_link_keeps_the_box_open(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "word");
+        window.keys("ctrl-a ctrl-k");
+        window.cx.simulate_input("file:///C:/x.exe");
+        window.keys("enter");
+        assert_eq!(window.blocks()[0].text().unwrap().link_at(0), None);
+        // Still typing in the box, not in the note.
+        window.cx.simulate_input("zzz");
+        assert_eq!(plain_text(&window.blocks()), "word");
+        window.keys("escape");
+        window.cx.simulate_input("new");
+        assert_eq!(plain_text(&window.blocks()), "new");
+    }
+
+    #[gpui::test]
+    async fn undo_still_works_after_visiting_another_note(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("One", "first");
+        window.write_note("Two", "second");
+        let first = window.saved_note("One").id;
+        let list = window
+            .view
+            .read_with(&window.cx, |view, _| view.list.clone());
+        list.update(&mut window.cx, |list, cx| list.select(Some(first), cx));
+        window.settle();
+        assert_eq!(plain_text(&window.blocks()), "first");
+        let editor = window
+            .view
+            .read_with(&window.cx, |view, cx| view.note.read(cx).editor().clone());
+        window.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        });
+        window.keys("ctrl-z");
+        assert_eq!(plain_text(&window.blocks()), "");
+        window.keys("ctrl-y");
+        window.wait_for_autosave();
+        assert_eq!(window.saved_text("One"), "first");
+        assert_eq!(window.saved_text("Two"), "second");
+    }
+
+    #[gpui::test]
+    async fn up_from_the_first_line_goes_to_the_title(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "text");
+        window.keys("up end");
+        window.cx.simulate_input("s");
+        window.wait_for_autosave();
+        assert_eq!(window.saved_text("Plans"), "text");
+    }
+
+    #[gpui::test]
+    async fn a_deleted_note_cannot_be_edited(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Gone", "text");
+        window.wait_for_autosave();
+        let id = window.saved_note("Gone").id;
+        window.update_library(|library, cx| library.trash_note(id, cx));
+        window.show(Source::RecentlyDeleted);
+        let editor = window
+            .view
+            .read_with(&window.cx, |view, cx| view.note.read(cx).editor().clone());
+        window.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        });
+        window.cx.simulate_input("x");
+        assert_eq!(plain_text(&window.blocks()), "text");
+        window.update_library(|library, cx| library.restore_note(id, cx));
+        window.show(Source::AllNotes);
+        window.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        });
+        window.cx.simulate_input("x");
+        assert_eq!(plain_text(&window.blocks()), "xtext");
+    }
+
+    #[gpui::test]
+    async fn switching_notes_saves_without_waiting(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("One", "first");
+        window.write_note("Two", "second");
+        assert_eq!(window.saved_text("One"), "first");
+    }
+
+    #[gpui::test]
+    async fn opening_a_note_does_not_change_its_date(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("One", "first");
+        window.write_note("Two", "second");
+        window.wait_for_autosave();
+        let before = window.saved_note("One").edited_at;
+        let id = window.saved_note("One").id;
+        let list = window
+            .view
+            .read_with(&window.cx, |view, _| view.list.clone());
+        list.update(&mut window.cx, |list, cx| list.select(Some(id), cx));
+        window.settle();
+        window.wait_for_autosave();
+        assert_eq!(window.selected_title().as_deref(), Some("One"));
+        assert_eq!(window.saved_note("One").edited_at, before);
+    }
+
+    #[gpui::test]
+    async fn deleting_and_restoring_a_note(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Keep", "a");
+        window.write_note("Drop", "b");
+        window.wait_for_autosave();
+        let id = window.saved_note("Drop").id;
+
+        window.update_library(|library, cx| library.trash_note(id, cx));
+        assert_eq!(window.selected_title().as_deref(), Some("Keep"));
+        assert!(window.saved_note("Drop").deleted_at.is_some());
+
+        window.show(Source::RecentlyDeleted);
+        assert_eq!(window.selected_title().as_deref(), Some("Drop"));
+        window.update_library(|library, cx| library.restore_note(id, cx));
+        assert_eq!(window.selected_title(), None);
+        assert_eq!(window.saved_note("Drop").deleted_at, None);
+    }
+
+    #[gpui::test]
+    async fn a_late_save_does_not_bring_back_a_deleted_note(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Gone", "text");
+        window.wait_for_autosave();
+        let id = window.saved_note("Gone").id;
+        window.cx.simulate_input("more");
+        window.update_library(|library, cx| library.delete_note_forever(id, cx));
+        window.wait_for_autosave();
+        assert!(window.saved().notes.is_empty());
+    }
+
+    #[gpui::test]
+    async fn duplicating_copies_text_that_is_not_saved_yet(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "step");
+        let list = window
+            .view
+            .read_with(&window.cx, |view, _| view.list.clone());
+        list.update(&mut window.cx, |list, cx| {
+            let id = list.selected().unwrap();
+            cx.emit(NotesListEvent::Duplicate(id));
+        });
+        window.settle();
+        assert_eq!(window.saved_text("Plan copy"), "step");
+        assert_eq!(window.selected_title().as_deref(), Some("Plan copy"));
+    }
+
+    #[gpui::test]
+    async fn new_notes_go_in_the_open_folder(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        let folder = window.update_library(|library, cx| library.create_folder(None, cx));
+        window.show(Source::Folder(folder));
+        window.write_note("Inside", "x");
+        window.wait_for_autosave();
+        assert_eq!(window.saved_note("Inside").folder, Some(folder));
+
+        // Deleting the folder leaves the window on a place that exists.
+        window.update_library(|library, cx| library.delete_folder(folder, cx));
+        let place = window
+            .view
+            .read_with(&window.cx, |view, cx| view.sidebar.read(cx).place().clone());
+        assert_eq!(place, Place::Notes(Source::AllNotes));
+        // The window and the database must agree on what happened.
+        let shown = window.update_library(|library, _| {
+            let notes = library.notes_in(&Source::RecentlyDeleted);
+            notes.into_iter().cloned().collect::<Vec<_>>()
+        });
+        assert_eq!(shown, window.saved().notes);
+    }
+
+    #[gpui::test]
+    async fn a_folder_cannot_move_inside_itself(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        let outer = window.update_library(|library, cx| library.create_folder(None, cx));
+        let inner = window.update_library(|library, cx| library.create_folder(Some(outer), cx));
+        window.update_library(|library, cx| library.move_folder(outer, Some(inner), cx));
+        let folders = window.saved().folders;
+        let outer = folders.iter().find(|folder| folder.id == outer).unwrap();
+        assert_eq!(outer.parent, None);
+    }
+
+    #[gpui::test]
+    async fn shortcuts_change_and_keep_settings(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.keys("ctrl-\\ ctrl-= ctrl-shift-l");
+        let settings: Settings = window
+            .store
+            .run_blocking(|database| database.setting(crate::settings::KEY))
+            .unwrap()
+            .unwrap();
+        assert!(!settings.sidebar_open);
+        assert_eq!(settings.zoom, 110);
+        assert_ne!(settings.theme, ThemeChoice::System);
+    }
+
+    /// Positions in the test window, which is 1200 by 800.
+    const FIRST_FOLDER: (f32, f32) = (90., 114.);
+    const FIRST_NOTE: (f32, f32) = (360., 162.);
+    const GRAPH_ICON: (f32, f32) = (20., 778.);
+
+    fn at((x, y): (f32, f32)) -> gpui::Point<gpui::Pixels> {
+        gpui::point(px(x), px(y))
+    }
+
+    #[gpui::test]
+    async fn renaming_a_folder_from_its_menu(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.update_library(|library, cx| library.create_folder(None, cx));
+        let button = gpui::MouseButton::Right;
+        let none = gpui::Modifiers::default();
+        window
+            .cx
+            .simulate_mouse_down(at(FIRST_FOLDER), button, none);
+        window.cx.simulate_mouse_up(at(FIRST_FOLDER), button, none);
+        window.settle();
+        window.keys("down enter");
+        window.cx.simulate_input("Trips");
+        window.keys("enter");
+        assert_eq!(window.saved().folders[0].name, "Trips");
+    }
+
+    #[gpui::test]
+    async fn escape_keeps_the_old_folder_name(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        let sidebar = window
+            .view
+            .read_with(&window.cx, |view, _| view.sidebar.clone());
+        window.cx.update(|window, cx| {
+            sidebar.update(cx, |sidebar, cx| sidebar.create_folder(None, window, cx));
+        });
+        window.settle();
+        window.cx.simulate_input("Wrong");
+        let typed = window
+            .view
+            .read_with(&window.cx, |view, cx| view.sidebar.read(cx).new_name(cx));
+        assert_eq!(typed.as_deref(), Some("Wrong"));
+        window.keys("escape");
+        assert_eq!(window.saved().folders[0].name, "New Folder");
+    }
+
+    #[gpui::test]
+    async fn dragging_a_note_into_a_folder(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        let folder = window.update_library(|library, cx| library.create_folder(None, cx));
+        window.write_note("Lisbon", "flights");
+        window.wait_for_autosave();
+        let button = gpui::MouseButton::Left;
+        let none = gpui::Modifiers::default();
+        window.cx.simulate_mouse_down(at(FIRST_NOTE), button, none);
+        for position in [(340., 160.), (200., 130.), FIRST_FOLDER] {
+            window.cx.simulate_mouse_move(at(position), button, none);
+        }
+        window.cx.simulate_mouse_up(at(FIRST_FOLDER), button, none);
+        window.settle();
+        assert_eq!(window.saved_note("Lisbon").folder, Some(folder));
+    }
+
+    #[gpui::test]
+    async fn the_graph_icon_opens_the_graph(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window
+            .cx
+            .simulate_click(at(GRAPH_ICON), gpui::Modifiers::default());
+        window.settle();
+        let place = |window: &Harness| {
+            window
+                .view
+                .read_with(&window.cx, |view, cx| view.sidebar.read(cx).place().clone())
+        };
+        assert_eq!(place(&window), Place::Graph);
+        window.keys("ctrl-n");
+        assert_eq!(place(&window), Place::Notes(Source::AllNotes));
+    }
+
+    #[gpui::test]
+    async fn the_scrollbar_counts_rows_that_are_not_drawn_yet(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.update_library(|library, cx| {
+            for _ in 0..500 {
+                library.create_note(&Source::AllNotes, cx);
+            }
+        });
+        let length = window
+            .view
+            .read_with(&window.cx, |view, cx| view.list.read(cx).scroll_length());
+        // 500 rows of about 60 pixels, less the height of the window.
+        assert!(length > px(27_000.) && length < px(33_000.), "{length:?}");
+    }
+
+    #[gpui::test]
+    async fn links_survive_renaming_deleting_and_restoring(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Lisbon", "flights");
+        window.write_note("Plan", "see [[lis");
+        window.keys("enter");
+        window.wait_for_autosave();
+        assert_eq!(window.backlinks("Lisbon"), ["Plan"]);
+        assert_eq!(plain_text(&window.blocks()).trim_end(), "see Lisbon");
+
+        let page = window.saved_note("Lisbon").id;
+        window.open_note("Lisbon");
+        window.keys("up end");
+        window.cx.simulate_input("s");
+        window.wait_for_autosave();
+        window.open_note("Plan");
+        assert_eq!(plain_text(&window.blocks()).trim_end(), "see Lisbons");
+        assert_eq!(window.saved_note("Lisbons").id, page);
+        assert_eq!(window.backlinks("Lisbons"), ["Plan"]);
+
+        // Moving it changes nothing for the link.
+        let folder = window.update_library(|library, cx| library.create_folder(None, cx));
+        window.update_library(|library, cx| library.move_note(page, Some(folder), cx));
+        assert_eq!(window.backlinks("Lisbons"), ["Plan"]);
+
+        let plan = window.saved_note("Plan").id;
+        window.update_library(|library, cx| library.trash_note(plan, cx));
+        assert_eq!(window.backlinks("Lisbons"), [""; 0]);
+        window.update_library(|library, cx| library.restore_note(plan, cx));
+        assert_eq!(window.backlinks("Lisbons"), ["Plan"]);
+
+        // The links are there after a restart too.
+        let Harness { folder, .. } = window;
+        let window = Harness::open(folder, cx).await;
+        assert_eq!(window.backlinks("Lisbons"), ["Plan"]);
+    }
+
+    #[gpui::test]
+    async fn a_page_block_takes_its_page_along(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Trip", "/page");
+        window.keys("enter");
+        // The new page is open, with the cursor in its title.
+        window.cx.simulate_input("Hotels");
+        window.wait_for_autosave();
+        let trip = window.saved_note("Trip").id;
+        assert_eq!(window.saved_note("Hotels").parent, Some(trip));
+        window.keys("ctrl-shift-u");
+        assert_eq!(window.selected_title().as_deref(), Some("Trip"));
+        assert_eq!(
+            window.blocks()[0].sub_page(),
+            Some(window.saved_note("Hotels").id)
+        );
+
+        window.focus_text();
+        window.keys("ctrl-a ctrl-a delete");
+        window.wait_for_autosave();
+        assert!(window.saved_note("Hotels").deleted_at.is_some());
+        window.keys("ctrl-z");
+        window.wait_for_autosave();
+        assert_eq!(window.saved_note("Hotels").deleted_at, None);
+        assert_eq!(window.saved_note("Hotels").parent, Some(trip));
+    }
+
+    #[gpui::test]
+    async fn going_back_and_forward(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("One", "1");
+        window.write_note("Two", "2");
+        window.write_note("Three", "3");
+        window.keys("ctrl-[ ctrl-[");
+        assert_eq!(window.selected_title().as_deref(), Some("One"));
+        assert_eq!(plain_text(&window.blocks()), "1");
+        window.keys("ctrl-]");
+        assert_eq!(window.selected_title().as_deref(), Some("Two"));
+    }
+
+    #[gpui::test]
+    async fn renaming_and_deleting_a_tag_changes_every_note(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("One", "#work now");
+        window.write_note("Two", "do #work ");
+        window.wait_for_autosave();
+        let tag = |name: &str| name.parse::<Tag>().unwrap();
+        window.update_library(|library, cx| library.rename_tag(&tag("work"), tag("job"), cx));
+        assert_eq!(window.saved_text("One"), "#job now");
+        assert_eq!(window.saved_text("Two").trim_end(), "do #job");
+        assert_eq!(plain_text(&window.blocks()).trim_end(), "do #job");
+
+        window.show(Source::Tags(TagFilter {
+            with: vec![tag("job")],
+            ..TagFilter::default()
+        }));
+        let shown = |window: &mut Harness| {
+            window.update_library(|library, _| {
+                let filter = TagFilter {
+                    with: vec![tag("job")],
+                    ..TagFilter::default()
+                };
+                library.notes_in(&Source::Tags(filter)).len()
+            })
+        };
+        assert_eq!(shown(&mut window), 2);
+        window.update_library(|library, cx| library.delete_tag(&tag("job"), cx));
+        assert_eq!(shown(&mut window), 0);
+        assert_eq!(window.saved_text("Two").trim_end(), "do job");
+        let place = window
+            .view
+            .read_with(&window.cx, |view, cx| view.sidebar.read(cx).place().clone());
+        assert_eq!(place, Place::Notes(Source::AllNotes));
+    }
+
+    #[gpui::test]
+    async fn search_finds_text_and_opens_the_note(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Lisbon", "book the flights");
+        window.write_note("Shopping", "milk");
+        window.keys("ctrl-p");
+        // With nothing typed, the last used notes.
+        assert_eq!(window.found(), ["Shopping", "Lisbon"]);
+        window.cx.simulate_input("flig");
+        window.settle();
+        assert_eq!(window.found(), ["Lisbon"]);
+        window.keys("enter");
+        assert_eq!(window.selected_title().as_deref(), Some("Lisbon"));
+        assert!(
+            window
+                .view
+                .read_with(&window.cx, |view, _| view.search.is_none())
+        );
+
+        window.keys("ctrl-p");
+        window.cx.simulate_input("nothing like this");
+        window.settle();
+        assert_eq!(window.found(), [""; 0]);
+        window.keys("escape");
+        assert!(
+            window
+                .view
+                .read_with(&window.cx, |view, _| view.search.is_none())
+        );
+    }
+
+    #[gpui::test]
+    async fn find_in_page_counts_and_steps(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "one two one");
+        window.keys("ctrl-f");
+        window.cx.simulate_input("one");
+        window.settle();
+        let found = |window: &Harness| {
+            window.view.read_with(&window.cx, |view, cx| {
+                view.note.read(cx).editor().read(cx).found()
+            })
+        };
+        let (first, count) = found(&window);
+        assert_eq!(count, 2);
+        window.keys("enter");
+        assert_ne!(found(&window).0, first);
+        window.keys("escape");
+        assert_eq!(found(&window).1, 0);
+        // The cursor is back in the note, not in the box.
+        let text = plain_text(&window.blocks());
+        window.cx.simulate_input("x");
+        assert_ne!(plain_text(&window.blocks()), text);
+    }
+
+    #[gpui::test]
+    async fn a_locked_page_cannot_be_edited(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Rules", "text");
+        window.wait_for_autosave();
+        let page = window.saved_note("Rules").id;
+        window.update_library(|library, cx| library.toggle_lock(page, cx));
+        window.focus_text();
+        window.cx.simulate_input("x");
+        assert_eq!(plain_text(&window.blocks()), "text");
+        window.keys("up end");
+        window.cx.simulate_input("x");
+        window.wait_for_autosave();
+        assert!(window.saved_note("Rules").locked);
+        window.update_library(|library, cx| library.toggle_lock(page, cx));
+        window.focus_text();
+        window.cx.simulate_input("x");
+        assert_eq!(plain_text(&window.blocks()).len(), 5);
+    }
+
+    #[gpui::test]
+    async fn two_windows_show_the_same_note(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "one");
+        window.wait_for_autosave();
+        let before = window.cx.windows().len();
+        window.keys("ctrl-shift-n");
+        let windows = window.cx.windows();
+        assert_eq!(windows.len(), before + 1);
+        let other = windows
+            .into_iter()
+            .find(|other| *other != window.cx.window_handle())
+            .unwrap()
+            .downcast::<Root>()
+            .unwrap();
+        let other = other
+            .read_with(&window.cx, |root, _| {
+                root.view().clone().downcast::<MainWindow>().unwrap()
+            })
+            .unwrap();
+        window.focus_text();
+        window.keys("ctrl-end");
+        window.cx.simulate_input(" two");
+        window.wait_for_autosave();
+        let text = other.read_with(&window.cx, |view, cx| view.note.read(cx).text(cx));
+        assert_eq!(text, "one two");
+    }
+
+    #[gpui::test]
+    async fn a_folder_becomes_a_smart_folder(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        let folder = window.update_library(|library, cx| library.create_folder(None, cx));
+        window.show(Source::Folder(folder));
+        window.write_note("Inside", "x");
+        window.wait_for_autosave();
+        window.update_library(|library, cx| library.make_smart(folder, cx));
+        assert_eq!(window.saved_note("Inside").folder, None);
+        assert_eq!(window.saved_note("Inside").tags.len(), 1);
+        let count =
+            window.update_library(|library, _| library.notes_in(&Source::Folder(folder)).len());
+        assert_eq!(count, 1);
+
+        // A new note there fits its rules.
+        window.keys("ctrl-n");
+        let count =
+            window.update_library(|library, _| library.notes_in(&Source::Folder(folder)).len());
+        assert_eq!(count, 2);
+    }
+
+    #[gpui::test]
+    async fn the_gallery_shows_text_and_opens_notes(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "one");
+        window.wait_for_autosave();
+        window
+            .view
+            .clone()
+            .update(&mut window.cx, |view, cx| view.toggle_view(cx));
+        window.settle();
+        let texts = window
+            .view
+            .read_with(&window.cx, |view, cx| view.gallery.read(cx).texts());
+        assert_eq!(texts, ["one"]);
+        window.open_note("Plan");
+        assert!(
+            window
+                .view
+                .read_with(&window.cx, |view, _| view.note_covers_gallery)
+        );
+    }
+
+    #[gpui::test]
+    async fn a_note_in_its_own_window_follows_edits(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Plan", "one");
+        window.wait_for_autosave();
+        let page = window.saved_note("Plan").id;
+        let library = window
+            .view
+            .read_with(&window.cx, |view, _| view.library.clone());
+        window
+            .cx
+            .update(|_, cx| crate::note_window::open(library, page, cx));
+        window.settle();
+        let handles = window.cx.windows();
+        let main = window.cx.window_handle();
+        let own = handles.into_iter().find(|other| *other != main).unwrap();
+        // Its title and text can be edited, and the main window follows.
+        let mut other = VisualTestContext::from_window(own, &window.cx);
+        assert_eq!(other.window_title().as_deref(), Some("Plan"));
+        other.simulate_input("x");
+        window.wait_for_autosave();
+        assert_eq!(window.saved_text("Plan"), "xone");
+        assert_eq!(plain_text(&window.blocks()), "xone");
+    }
+}

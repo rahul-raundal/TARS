@@ -1,0 +1,199 @@
+use serde::{Deserialize, Serialize};
+use tars_core::{Level, NoteSort, TextKind};
+
+/// Where the settings are kept in the database.
+pub(crate) const KEY: &str = "app";
+
+pub(crate) const TEXT_SIZES: [u16; 7] = [12, 14, 15, 16, 18, 20, 24];
+const ZOOM_LEVELS: [u16; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
+const DEFAULT_ZOOM: u16 = 100;
+
+/// Everything the user can change that is not part of a note.
+///
+/// Missing fields use their default, so older settings still load.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Settings {
+    pub theme: ThemeChoice,
+    pub sort: NoteSort,
+    pub group_by_date: bool,
+    pub show_counts: bool,
+    pub note_date: NoteDate,
+    pub new_note_style: NewNoteStyle,
+    /// Move ticked to-dos below the others.
+    pub sort_checked: bool,
+    /// Size of note text in pixels, before zoom.
+    pub text_size: u16,
+    /// Size of the whole window, in percent.
+    pub zoom: u16,
+    pub notes_view: NotesView,
+    pub sidebar_open: bool,
+    pub sidebar_width: f32,
+    pub list_width: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::default(),
+            sort: NoteSort::default(),
+            group_by_date: true,
+            show_counts: true,
+            note_date: NoteDate::default(),
+            new_note_style: NewNoteStyle::default(),
+            sort_checked: false,
+            text_size: 15,
+            zoom: DEFAULT_ZOOM,
+            notes_view: NotesView::default(),
+            sidebar_open: true,
+            sidebar_width: 220.,
+            list_width: 280.,
+        }
+    }
+}
+
+impl Settings {
+    pub(crate) fn zoom_in(&mut self) {
+        if let Some(next) = ZOOM_LEVELS.into_iter().find(|level| *level > self.zoom) {
+            self.zoom = next;
+        }
+    }
+
+    pub(crate) fn zoom_out(&mut self) {
+        if let Some(next) = ZOOM_LEVELS.into_iter().rfind(|level| *level < self.zoom) {
+            self.zoom = next;
+        }
+    }
+
+    pub(crate) fn reset_zoom(&mut self) {
+        self.zoom = DEFAULT_ZOOM;
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ThemeChoice {
+    /// Follow Windows.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    pub(crate) const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::System => "Same as Windows",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+}
+
+/// How the notes of a place are shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NotesView {
+    #[default]
+    List,
+    Gallery,
+}
+
+impl NotesView {
+    pub(crate) fn other(self) -> Self {
+        match self {
+            Self::List => Self::Gallery,
+            Self::Gallery => Self::List,
+        }
+    }
+}
+
+/// What the first line of a new note is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NewNoteStyle {
+    #[default]
+    Text,
+    LargeHeading,
+    MediumHeading,
+    SmallHeading,
+    ToDoList,
+    BulletedList,
+    NumberedList,
+}
+
+impl NewNoteStyle {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Text,
+        Self::LargeHeading,
+        Self::MediumHeading,
+        Self::SmallHeading,
+        Self::ToDoList,
+        Self::BulletedList,
+        Self::NumberedList,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Text => "Text",
+            Self::LargeHeading => "Heading 1",
+            Self::MediumHeading => "Heading 2",
+            Self::SmallHeading => "Heading 3",
+            Self::ToDoList => "To-do list",
+            Self::BulletedList => "Bulleted list",
+            Self::NumberedList => "Numbered list",
+        }
+    }
+
+    pub(crate) fn kind(self) -> TextKind {
+        match self {
+            Self::Text => TextKind::Paragraph,
+            Self::LargeHeading => TextKind::Heading(Level::One),
+            Self::MediumHeading => TextKind::Heading(Level::Two),
+            Self::SmallHeading => TextKind::Heading(Level::Three),
+            Self::ToDoList => TextKind::ToDo { checked: false },
+            Self::BulletedList => TextKind::Bullet,
+            Self::NumberedList => TextKind::Number,
+        }
+    }
+}
+
+/// Which date appears at the top of a note.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NoteDate {
+    #[default]
+    Edited,
+    Created,
+}
+
+impl NoteDate {
+    pub(crate) fn other(self) -> Self {
+        match self {
+            Self::Edited => Self::Created,
+            Self::Created => Self::Edited,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_stops_at_both_ends() {
+        let mut settings = Settings::default();
+        for _ in 0..20 {
+            settings.zoom_in();
+        }
+        assert_eq!(settings.zoom, 200);
+        for _ in 0..20 {
+            settings.zoom_out();
+        }
+        assert_eq!(settings.zoom, 70);
+        settings.reset_zoom();
+        assert_eq!(settings.zoom, 100);
+    }
+}

@@ -1,0 +1,23 @@
+use std::{io, path::PathBuf};
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("the database could not be read or written")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("could not create {path}")]
+    CreateFolder { path: PathBuf, source: io::Error },
+    #[error("these notes were saved by a newer version of Tars. Update Tars to open them")]
+    NewerDatabase { found: usize, supported: usize },
+    #[error("the backup made before updating the database is damaged, so nothing was changed")]
+    BackupDamaged,
+    #[error("updating the database would have broken links between notes, so nothing was changed")]
+    BrokenReferences,
+    #[error("a stored setting is not valid")]
+    Setting(#[from] serde_json::Error),
+    #[error("could not start the storage thread")]
+    Thread(#[source] io::Error),
+    #[error("storage has stopped")]
+    Stopped,
+}

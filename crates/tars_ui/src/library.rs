@@ -1,0 +1,601 @@
+mod pages;
+mod tags;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use gpui::{Context, EntityId, EventEmitter};
+use tars_core::{
+    Block, Folder, FolderId, Matching, NoteSort, NoteSummary, OutgoingLink, PageFacts, PageId,
+    PageLook, Tag, TagFilter, is_inside, now,
+};
+use tars_store::{Database, LibraryData, Result, Store, StoreError};
+
+pub(crate) use self::pages::{NoteKind, SearchFilter};
+use self::tags::{fits_rules, line_of_tags};
+use crate::{
+    dates,
+    settings::{self, Settings},
+};
+
+/// A place in the sidebar that lists notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Source {
+    AllNotes,
+    /// Notes that are not in any folder.
+    Notes,
+    Folder(FolderId),
+    /// Notes with some tags.
+    Tags(TagFilter),
+    RecentlyDeleted,
+}
+
+/// Number of notes in each place.
+#[derive(Debug, Default)]
+pub(crate) struct Counts {
+    all: usize,
+    deleted: usize,
+    folders: HashMap<Option<FolderId>, usize>,
+}
+
+impl Counts {
+    pub(crate) fn get(&self, source: &Source) -> usize {
+        let folder = |id| self.folders.get(&id).copied().unwrap_or_default();
+        match source {
+            Source::AllNotes => self.all,
+            Source::Notes => folder(None),
+            Source::Folder(id) => folder(Some(*id)),
+            // The sidebar shows no count for these.
+            Source::Tags(_) => 0,
+            Source::RecentlyDeleted => self.deleted,
+        }
+    }
+}
+
+pub(crate) enum LibraryEvent {
+    SaveFailed,
+    /// The stored content of a page is new. `by` is the view that saved it.
+    ContentChanged {
+        page: PageId,
+        by: Option<EntityId>,
+    },
+    /// A tag was renamed, or turned into text if `to` is `None`.
+    TagReplaced {
+        from: Tag,
+        to: Option<Tag>,
+    },
+}
+
+/// Every folder, note summary and setting.
+///
+/// This is what the window shows. Each change is made here first and then
+/// queued for the database, so the window never waits for the disk.
+pub struct Library {
+    store: Store,
+    folders: Vec<Folder>,
+    // Ordered by ID, so notes that sort equally keep a steady order.
+    notes: BTreeMap<PageId, NoteSummary>,
+    /// The links on each page.
+    links: HashMap<PageId, Vec<OutgoingLink>>,
+    /// The same links the other way round, without pages inside pages.
+    linked_from: HashMap<PageId, BTreeSet<PageId>>,
+    settings: Settings,
+}
+
+impl EventEmitter<LibraryEvent> for Library {}
+
+impl Library {
+    /// Reads the library and removes notes that were deleted over 30 days ago.
+    /// Blocks, so call it before opening a window.
+    pub fn load(store: Store) -> Result<Self> {
+        let limit = dates::trash_limit(now());
+        let (data, settings) = store.run_blocking(move |database| {
+            if let Some(limit) = limit {
+                let purged = database.purge_deleted_before(limit)?;
+                tracing::info!(purged, "removed expired notes");
+            }
+            let settings = match database.setting(settings::KEY) {
+                Ok(settings) => settings.unwrap_or_default(),
+                Err(StoreError::Setting(error)) => {
+                    tracing::warn!("using default settings, the saved ones are damaged: {error}");
+                    Settings::default()
+                }
+                Err(error) => return Err(error),
+            };
+            Ok((database.library()?, settings))
+        })?;
+        let LibraryData {
+            folders,
+            notes,
+            links,
+        } = data;
+        let mut links_from: HashMap<_, Vec<_>> = HashMap::new();
+        for (page, link) in links {
+            links_from.entry(page).or_default().push(link);
+        }
+        let mut library = Self {
+            store,
+            folders,
+            notes: notes.into_iter().map(|note| (note.id, note)).collect(),
+            links: HashMap::new(),
+            linked_from: HashMap::new(),
+            settings,
+        };
+        for (page, links) in links_from {
+            library.set_links(page, links);
+        }
+        Ok(library)
+    }
+
+    /// Queues a write. The window hears about it only if it fails.
+    fn write(
+        &self,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&mut Database) -> Result<()> + Send + 'static,
+    ) {
+        let saved = self.store.run(job);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = saved.await {
+                tracing::error!(error = &error as &dyn std::error::Error, "could not save");
+                // An error here only means the app is closing.
+                this.update(cx, |_, cx| cx.emit(LibraryEvent::SaveFailed))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    // Settings
+
+    pub(crate) fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub(crate) fn update_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Settings),
+    ) {
+        let before = self.settings.clone();
+        change(&mut self.settings);
+        if self.settings == before {
+            return;
+        }
+        let settings = self.settings.clone();
+        self.write(cx, move |database| {
+            database.save_setting(settings::KEY, &settings)
+        });
+        cx.notify();
+    }
+
+    // Notes
+
+    pub(crate) fn note(&self, id: PageId) -> Option<&NoteSummary> {
+        self.notes.get(&id)
+    }
+
+    pub(crate) fn contains(&self, source: &Source, note: &NoteSummary) -> bool {
+        let is_deleted = note.deleted_at.is_some();
+        match source {
+            Source::AllNotes => !is_deleted,
+            Source::Notes => !is_deleted && note.folder.is_none() && note.parent.is_none(),
+            Source::Folder(id) => match self.folder(*id).and_then(|folder| folder.rules.as_ref()) {
+                Some(rules) => fits_rules(rules, note),
+                None => !is_deleted && note.folder == Some(*id),
+            },
+            Source::Tags(filter) => !is_deleted && filter.fits(&note.tags),
+            Source::RecentlyDeleted => is_deleted,
+        }
+    }
+
+    pub(crate) fn sort(&self, source: &Source) -> NoteSort {
+        let own = match source {
+            Source::Folder(id) => self.folder(*id).and_then(|folder| folder.sort),
+            Source::AllNotes | Source::Notes | Source::Tags(_) | Source::RecentlyDeleted => None,
+        };
+        own.unwrap_or(self.settings.sort)
+    }
+
+    /// The notes in `source`, in the order the list shows them.
+    pub(crate) fn notes_in(&self, source: &Source) -> Vec<&NoteSummary> {
+        let mut notes: Vec<_> = self
+            .notes
+            .values()
+            .filter(|note| self.contains(source, note))
+            .collect();
+        match source {
+            Source::RecentlyDeleted => {
+                notes.sort_by_key(|note| std::cmp::Reverse(note.deleted_at));
+            }
+            Source::AllNotes | Source::Notes | Source::Folder(_) | Source::Tags(_) => {
+                self.sort(source).apply(&mut notes);
+            }
+        }
+        notes
+    }
+
+    pub(crate) fn counts(&self) -> Counts {
+        let mut counts = Counts::default();
+        let smart: Vec<_> = self
+            .folders
+            .iter()
+            .filter_map(|folder| Some((folder.id, folder.rules.as_ref()?)))
+            .collect();
+        for note in self.notes.values() {
+            if note.deleted_at.is_some() {
+                counts.deleted += 1;
+            } else {
+                counts.all += 1;
+                if note.parent.is_none() {
+                    *counts.folders.entry(note.folder).or_default() += 1;
+                }
+                for (folder, rules) in &smart {
+                    if fits_rules(rules, note) {
+                        *counts.folders.entry(Some(*folder)).or_default() += 1;
+                    }
+                }
+            }
+        }
+        counts
+    }
+
+    /// Makes a note that belongs in `source`, with the tags it needs there.
+    pub(crate) fn create_note(&mut self, source: &Source, cx: &mut Context<Self>) -> PageId {
+        let (folder, tags) = match source {
+            Source::Folder(id) => match self.folder(*id).and_then(|folder| folder.rules.as_ref()) {
+                Some(rules) => (None, Self::tags_of_rules(rules)),
+                None => (Some(*id), Vec::new()),
+            },
+            Source::Tags(filter) => {
+                let tags = match filter.matching {
+                    Matching::All => filter.with.clone(),
+                    Matching::Any => filter.with.first().cloned().into_iter().collect(),
+                };
+                (None, tags)
+            }
+            Source::AllNotes | Source::Notes | Source::RecentlyDeleted => (None, Vec::new()),
+        };
+        let note = NoteSummary::new(folder);
+        let id = note.id;
+        let blocks = if tags.is_empty() {
+            Vec::new()
+        } else {
+            vec![line_of_tags(&tags), Block::paragraph("")]
+        };
+        self.create_page(note, blocks, cx);
+        id
+    }
+
+    /// Copies a note with its content. Save the open note first, or the copy
+    /// misses its latest text.
+    pub(crate) fn duplicate_note(&mut self, id: PageId, cx: &mut Context<Self>) -> Option<PageId> {
+        let original = self.notes.get(&id)?;
+        let mut copy = NoteSummary::new(original.folder);
+        copy.preview.clone_from(&original.preview);
+        copy.look = original.look;
+        if !original.title.is_empty() {
+            copy.title = format!("{} copy", original.title);
+        }
+        copy.tags.clone_from(&original.tags);
+        copy.checklist = original.checklist;
+        let copy_id = copy.id;
+        self.notes.insert(copy_id, copy.clone());
+        self.write(cx, move |database| {
+            let blocks = Self::copied(database.blocks(id)?);
+            database.save_note(&copy, &blocks)
+        });
+        let links = self.links.get(&id).cloned().unwrap_or_default();
+        self.set_links(copy_id, links);
+        cx.notify();
+        Some(copy_id)
+    }
+
+    /// Shows new text in the list at once. [`Self::save_content`] stores it.
+    pub(crate) fn note_edited(
+        &mut self,
+        id: PageId,
+        title: String,
+        preview: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(note) = self.notes.get_mut(&id) {
+            note.title = title;
+            note.preview = preview;
+            note.edited_at = now();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn load_content(
+        &self,
+        id: PageId,
+    ) -> impl Future<Output = Result<Vec<Block>>> + Send + use<> {
+        self.store.run(move |database| database.blocks(id))
+    }
+
+    /// Queues a note and its content. Does nothing if the note is gone, so a
+    /// late save can't bring back a note that was deleted for good.
+    pub(crate) fn save_content(
+        &mut self,
+        id: PageId,
+        blocks: Vec<Block>,
+        by: EntityId,
+        cx: &mut Context<Self>,
+    ) -> Option<impl Future<Output = Result<()>> + Send + use<>> {
+        if self.set_facts(id, PageFacts::new(&blocks)) {
+            cx.notify();
+        }
+        let note = self.notes.get(&id)?.clone();
+        cx.emit(LibraryEvent::ContentChanged {
+            page: id,
+            by: Some(by),
+        });
+        Some(
+            self.store
+                .run(move |database| database.save_note(&note, &blocks)),
+        )
+    }
+
+    fn change_note(
+        &mut self,
+        id: PageId,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut NoteSummary),
+    ) {
+        let Some(note) = self.notes.get_mut(&id) else {
+            return;
+        };
+        change(note);
+        let note = note.clone();
+        self.write(cx, move |database| database.save_note_details(&note));
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_pin(&mut self, id: PageId, cx: &mut Context<Self>) {
+        self.change_note(id, cx, |note| note.pinned = !note.pinned);
+    }
+
+    pub(crate) fn change_look(
+        &mut self,
+        id: PageId,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut PageLook),
+    ) {
+        self.change_note(id, cx, |note| change(&mut note.look));
+    }
+
+    /// Moves a note to a folder, and out of Recently Deleted if it was there.
+    pub(crate) fn move_note(
+        &mut self,
+        id: PageId,
+        folder: Option<FolderId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.restore_note(id, cx);
+        self.change_note(id, cx, |note| {
+            note.folder = folder;
+            note.parent = None;
+        });
+    }
+
+    fn change_notes(
+        &mut self,
+        ids: &[PageId],
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut NoteSummary),
+    ) {
+        let mut changed = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(note) = self.notes.get_mut(id) {
+                change(note);
+                changed.push(note.clone());
+            }
+        }
+        self.write(cx, move |database| database.save_details_of(&changed));
+        cx.notify();
+    }
+
+    /// Moves a note, and the pages inside it, to Recently Deleted.
+    pub(crate) fn trash_note(&mut self, id: PageId, cx: &mut Context<Self>) {
+        let time = now();
+        self.change_notes(&self.with_descendants(id), cx, |note| {
+            note.deleted_at.get_or_insert(time);
+        });
+    }
+
+    /// Brings back a note, and the pages inside it that were deleted with it.
+    pub(crate) fn restore_note(&mut self, id: PageId, cx: &mut Context<Self>) {
+        let Some(note) = self.notes.get(&id) else {
+            return;
+        };
+        let Some(time) = note.deleted_at else {
+            return;
+        };
+        // It goes back to its page only if that page still shows it.
+        let has_home = note.parent.is_some_and(|parent| {
+            let is_there = self
+                .note(parent)
+                .is_some_and(|parent| parent.deleted_at.is_none());
+            is_there && self.holds(parent, id)
+        });
+        let mut together = self.with_descendants(id);
+        together.retain(|page| {
+            self.note(*page)
+                .is_some_and(|note| note.deleted_at == Some(time))
+        });
+        self.change_notes(&together, cx, |note| {
+            note.deleted_at = None;
+            if note.id == id && !has_home {
+                note.parent = None;
+            }
+        });
+    }
+
+    /// Whether a page lives in a block of `parent`.
+    fn holds(&self, parent: PageId, page: PageId) -> bool {
+        self.links.get(&parent).is_some_and(|links| {
+            links.iter().any(|link| {
+                link.kind == tars_core::LinkKind::SubPage
+                    && link.to.is_some_and(|to| to.page == page)
+            })
+        })
+    }
+
+    /// Removes a note for good, with the deleted pages inside it.
+    pub(crate) fn delete_note_forever(&mut self, id: PageId, cx: &mut Context<Self>) {
+        let mut gone = self.with_descendants(id);
+        gone.retain(|page| {
+            *page == id
+                || self
+                    .note(*page)
+                    .is_some_and(|note| note.deleted_at.is_some())
+        });
+        for page in &gone {
+            self.set_links(*page, Vec::new());
+            self.links.remove(page);
+            self.notes.remove(page);
+        }
+        // The database does the same with `ON DELETE SET NULL`.
+        for note in self.notes.values_mut() {
+            if note.parent.is_some_and(|parent| gone.contains(&parent)) {
+                note.parent = None;
+            }
+        }
+        self.write(cx, move |database| {
+            gone.into_iter()
+                .try_for_each(|page| database.delete_note(page))
+        });
+        cx.notify();
+    }
+
+    // Folders
+
+    pub(crate) fn folder(&self, id: FolderId) -> Option<&Folder> {
+        self.folders.iter().find(|folder| folder.id == id)
+    }
+
+    pub(crate) fn all_folders(&self) -> impl Iterator<Item = &Folder> {
+        self.folders.iter()
+    }
+
+    /// The folders directly inside `parent`, in order.
+    pub(crate) fn folders_in(&self, parent: Option<FolderId>) -> Vec<&Folder> {
+        let mut folders: Vec<_> = self
+            .folders
+            .iter()
+            .filter(|folder| folder.parent == parent)
+            .collect();
+        folders.sort_by_key(|folder| folder.position);
+        folders
+    }
+
+    fn next_position(&self, parent: Option<FolderId>) -> i64 {
+        self.folders_in(parent)
+            .last()
+            .map_or(0, |folder| folder.position.saturating_add(1))
+    }
+
+    pub(crate) fn create_folder(
+        &mut self,
+        parent: Option<FolderId>,
+        cx: &mut Context<Self>,
+    ) -> FolderId {
+        let folder = Folder {
+            id: FolderId::new(),
+            parent,
+            name: "New Folder".into(),
+            position: self.next_position(parent),
+            sort: None,
+            rules: None,
+        };
+        let id = folder.id;
+        self.folders.push(folder.clone());
+        self.write(cx, move |database| database.save_folder(&folder));
+        cx.notify();
+        id
+    }
+
+    fn change_folder(
+        &mut self,
+        id: FolderId,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Folder),
+    ) {
+        let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id) else {
+            return;
+        };
+        change(folder);
+        let folder = folder.clone();
+        self.write(cx, move |database| database.save_folder(&folder));
+        cx.notify();
+    }
+
+    pub(crate) fn rename_folder(&mut self, id: FolderId, name: String, cx: &mut Context<Self>) {
+        self.change_folder(id, cx, |folder| folder.name = name);
+    }
+
+    pub(crate) fn set_folder_sort(
+        &mut self,
+        id: FolderId,
+        sort: Option<NoteSort>,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_folder(id, cx, |folder| folder.sort = sort);
+    }
+
+    /// Whether a folder can go inside `parent`. It can't go inside itself.
+    pub(crate) fn can_move_folder(&self, id: FolderId, parent: Option<FolderId>) -> bool {
+        self.folder(id)
+            .is_some_and(|folder| folder.parent != parent)
+            && parent.is_none_or(|parent| {
+                let is_smart = |id| self.folder(id).is_some_and(|folder| folder.rules.is_some());
+                !is_smart(parent) && !is_smart(id) && !is_inside(&self.folders, parent, id)
+            })
+    }
+
+    pub(crate) fn move_folder(
+        &mut self,
+        id: FolderId,
+        parent: Option<FolderId>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_move_folder(id, parent) {
+            return;
+        }
+        let position = self.next_position(parent);
+        self.change_folder(id, cx, |folder| {
+            folder.parent = parent;
+            folder.position = position;
+        });
+    }
+
+    /// Removes a folder and everything inside it. The notes go to Recently
+    /// Deleted. A smart folder has no notes of its own, so they all stay.
+    pub(crate) fn delete_folder(&mut self, id: FolderId, cx: &mut Context<Self>) {
+        let time = now();
+        // The database does the same in `Database::delete_folder`.
+        let gone: BTreeSet<_> = self
+            .notes
+            .values()
+            .filter(|note| {
+                note.folder
+                    .is_some_and(|folder| is_inside(&self.folders, folder, id))
+            })
+            .flat_map(|note| self.with_descendants(note.id))
+            .collect();
+        for page in gone {
+            if let Some(note) = self.notes.get_mut(&page) {
+                note.folder = None;
+                note.deleted_at.get_or_insert(time);
+            }
+        }
+        let removed: Vec<_> = self
+            .folders
+            .iter()
+            .map(|folder| folder.id)
+            .filter(|folder| is_inside(&self.folders, *folder, id))
+            .collect();
+        self.folders.retain(|folder| !removed.contains(&folder.id));
+        self.write(cx, move |database| database.delete_folder(id, time));
+        cx.notify();
+    }
+}

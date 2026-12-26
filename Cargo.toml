@@ -1,0 +1,82 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/tars"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# gpui 0.3.0 uses `str::trim_prefix`, which became stable in 1.100.
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+tars_core = { path = "crates/tars_core" }
+tars_editor = { path = "crates/tars_editor" }
+tars_store = { path = "crates/tars_store" }
+tars_ui = { path = "crates/tars_ui" }
+
+# UI stack. These are pinned exactly and must be upgraded together: gpui-component
+# requires one specific gpui, and two copies of gpui cannot share types.
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+gpui-base = "=1.1.0"
+gpui-component = "=1.1.0"
+gpui-kit-assets = "=1.1.0"
+
+anyhow = "1.0.105"
+dirs = "7.0.0"
+emojis = "0.9.1"
+futures-channel = "0.3.34"
+# Reads web content, which GPUI's clipboard leaves out.
+arboard = { version = "3.7.0", default-features = false }
+# For pasting. The same versions that gpui-component uses.
+html5ever = "0.27.0"
+markdown = "1.0.0"
+markup5ever_rcdom = "0.3.0"
+jiff = { version = "1.0", features = ["serde"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = "1.0.151"
+tempfile = "3.27.0"
+thiserror = "2.0.24"
+tracing = "0.1.45"
+tracing-appender = "0.2.6"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+unicode-segmentation = "1.14.0"
+uuid = { version = "1.30.0", features = ["v7"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unreachable_pub = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+disallowed_methods = "deny"
+expect_used = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+redundant_clone = "warn"
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "warn"
+
+[profile.dev]
+debug = "limited"
+
+# Layout, text, image and search code is too slow to use without optimisation.
+[profile.dev.package]
+gpui = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
+gpui_sum_tree = { opt-level = 3 }
+libsqlite3-sys = { opt-level = 3 }
+resvg = { opt-level = 3 }
+taffy = { opt-level = 3 }
+
+[profile.release]
+codegen-units = 1
+# Keeps file and line numbers in crash logs. On Windows this goes in a separate .pdb.
+debug = "line-tables-only"
+lto = "thin"

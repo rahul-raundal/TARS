@@ -1,0 +1,303 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use crate::{Result, StoreError};
+
+/// Every schema change, in order. Never edit, reorder or remove a released one.
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_notes.sql"),
+    include_str!("../migrations/0002_blocks_and_page_look.sql"),
+    include_str!("../migrations/0003_links_tags_and_search.sql"),
+];
+
+const BACKUPS_TO_KEEP: usize = 3;
+
+/// Brings the database up to date. `backups` is where a copy goes first.
+pub(crate) fn run(connection: &mut Connection, backups: &Path) -> Result<()> {
+    run_list(connection, backups, MIGRATIONS)
+}
+
+fn run_list(connection: &mut Connection, backups: &Path, migrations: &[&str]) -> Result<()> {
+    let version = current_version(connection)?;
+    if version > migrations.len() {
+        return Err(StoreError::NewerDatabase {
+            found: version,
+            supported: migrations.len(),
+        });
+    }
+    if version == migrations.len() {
+        return Ok(());
+    }
+    if version > 0 {
+        back_up(connection, backups, version)?;
+    }
+
+    for (number, sql) in (1_u32..).zip(migrations).skip(version) {
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Another process may have migrated while this one waited for the lock.
+        if current_version(&transaction)? >= number as usize {
+            continue;
+        }
+        transaction.execute_batch(sql)?;
+        if transaction
+            .prepare("PRAGMA foreign_key_check")?
+            .exists([])?
+        {
+            return Err(StoreError::BrokenReferences);
+        }
+        transaction.pragma_update(None, "user_version", number)?;
+        transaction.commit()?;
+        tracing::info!(version = number, "database updated");
+    }
+    connection.execute_batch("PRAGMA optimize")?;
+    Ok(())
+}
+
+fn current_version(connection: &Connection) -> Result<usize> {
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok(version as usize)
+}
+
+fn back_up(connection: &Connection, folder: &Path, version: usize) -> Result<()> {
+    fs::create_dir_all(folder).map_err(|source| StoreError::CreateFolder {
+        path: folder.to_owned(),
+        source,
+    })?;
+    let millis = jiff::Timestamp::now().as_millisecond();
+    let path = folder.join(format!("tars-{millis}-v{version}.db"));
+    // Includes changes still in the write-ahead log, which copying the file would miss.
+    connection.execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
+
+    let check: String =
+        Connection::open(&path)?.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    if check != "ok" {
+        return Err(StoreError::BackupDamaged);
+    }
+    remove_old_backups(folder);
+    Ok(())
+}
+
+/// Failing to tidy up must not stop the update, so problems are only logged.
+fn remove_old_backups(folder: &Path) {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!("could not list old backups: {error}");
+            return;
+        }
+    };
+    let mut backups: Vec<PathBuf> = entries
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with("tars-") && name.ends_with(".db")
+        })
+        .collect();
+    // The names start with the time, so this puts the oldest first.
+    backups.sort();
+    let excess = backups.len().saturating_sub(BACKUPS_TO_KEEP);
+    for path in &backups[..excess] {
+        if let Err(error) = fs::remove_file(path) {
+            tracing::warn!("could not remove an old backup: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: &str = "ALTER TABLE pages ADD COLUMN test TEXT;";
+    const BROKEN: &str = "ALTER TABLE pages ADD COLUMN test TEXT; SELECT * FROM missing;";
+
+    fn count(folder: &Path) -> usize {
+        fs::read_dir(folder).map_or(0, Iterator::count)
+    }
+
+    fn database_with_a_page() -> Connection {
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_list(&mut connection, Path::new("unused"), &MIGRATIONS[..1]).unwrap();
+        connection
+            .execute(
+                "INSERT INTO pages VALUES ('p', NULL, 'नोट 🙂', '', 1, 2, NULL, 0)",
+                [],
+            )
+            .unwrap();
+        connection
+    }
+
+    fn title(connection: &Connection) -> String {
+        connection
+            .query_row("SELECT title FROM pages", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_new_database_gets_every_migration_and_no_backup() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut connection = Connection::open_in_memory().unwrap();
+        run(&mut connection, folder.path()).unwrap();
+        assert_eq!(current_version(&connection).unwrap(), MIGRATIONS.len());
+        assert_eq!(count(folder.path()), 0);
+    }
+
+    #[test]
+    fn running_twice_changes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut connection = Connection::open_in_memory().unwrap();
+        run(&mut connection, folder.path()).unwrap();
+        run(&mut connection, folder.path()).unwrap();
+        assert_eq!(count(folder.path()), 0);
+    }
+
+    #[test]
+    fn updating_backs_up_first_and_keeps_the_notes() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut connection = database_with_a_page();
+        run_list(&mut connection, folder.path(), &[MIGRATIONS[0], SECOND]).unwrap();
+        assert_eq!(title(&connection), "नोट 🙂");
+
+        let backup = fs::read_dir(folder.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let backup = Connection::open(backup.path()).unwrap();
+        assert_eq!(title(&backup), "नोट 🙂");
+        assert_eq!(current_version(&backup).unwrap(), 1);
+    }
+
+    /// Real rows from version 1, through every later migration.
+    #[test]
+    fn notes_from_the_first_version_are_all_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_list(&mut connection, Path::new("unused"), &MIGRATIONS[..1]).unwrap();
+        connection
+            .execute_batch(
+                r#"INSERT INTO folders VALUES ('f1', NULL, 'Work', 0, NULL);
+                INSERT INTO folders VALUES ('f2', 'f1', '', 0, 'title');
+                INSERT INTO pages VALUES ('p1', 'f2', 'नोट 🙂', 'a', 1, 2, NULL, 1);
+                INSERT INTO pages VALUES ('p2', NULL, '', '', 3, 4, 5, 0);
+                INSERT INTO blocks VALUES ('b1', 'p1', 0, 'paragraph', '{"v":1,"text":"a"}');
+                INSERT INTO blocks VALUES ('b2', 'p1', 1, 'paragraph', '{"v":2,"text":""}');"#,
+            )
+            .unwrap();
+        run(&mut connection, folder.path()).unwrap();
+
+        let rows = |sql: &str| -> Vec<String> {
+            let mut statement = connection.prepare(sql).unwrap();
+            let rows = statement.query_map([], |row| row.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert_eq!(
+            rows(
+                "SELECT concat_ws('|', id, ifnull(folder_id, '-'), title, preview, created_at,
+                     edited_at, ifnull(deleted_at, '-'), pinned, font, small_text, full_width)
+                 FROM pages ORDER BY id"
+            ),
+            [
+                "p1|f2|नोट 🙂|a|1|2|-|1|default|0|0",
+                "p2|-|||3|4|5|0|default|0|0"
+            ]
+        );
+        assert_eq!(
+            rows(
+                "SELECT concat_ws('|', id, page_id, position, depth, body) FROM blocks ORDER BY id"
+            ),
+            [
+                r#"b1|p1|0|0|{"v":1,"text":"a"}"#,
+                r#"b2|p1|1|0|{"v":2,"text":""}"#
+            ]
+        );
+        assert_eq!(rows("SELECT id FROM folders ORDER BY id"), ["f1", "f2"]);
+        assert_eq!(
+            rows(
+                "SELECT concat_ws('|', id, ifnull(parent_id, '-'), locked, ifnull(favorite, '-'),
+                     ifnull(opened_at, '-'), checklist)
+                 FROM pages ORDER BY id"
+            ),
+            ["p1|-|0|-|-|none", "p2|-|0|-|-|none"]
+        );
+        assert_eq!(
+            rows("SELECT page_id FROM page_text WHERE id IN (SELECT rowid FROM search('नोट'))"),
+            ["p1"]
+        );
+    }
+
+    /// Real rows from version 2, with every kind of value that version 3 reads.
+    #[test]
+    fn checklists_and_text_from_the_second_version_are_filled_in() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_list(&mut connection, Path::new("unused"), &MIGRATIONS[..2]).unwrap();
+        connection
+            .execute_batch(
+                r#"INSERT INTO pages VALUES ('p1', NULL, 'One', '', 1, 2, NULL, 0, 'serif', 1, 0);
+                INSERT INTO pages VALUES ('p2', NULL, '', '', 1, 2, 5, 0, 'default', 0, 1);
+                INSERT INTO pages VALUES ('p3', NULL, 'Empty', '', 1, 2, NULL, 0, 'default', 0, 1);
+                INSERT INTO blocks VALUES ('b1', 'p1', 1, 'to_do', '{"v":3,"text":"second","checked":true}', 0);
+                INSERT INTO blocks VALUES ('b2', 'p1', 0, 'to_do', '{"v":3,"text":"first","checked":false}', 0);
+                INSERT INTO blocks VALUES ('b3', 'p1', 2, 'divider', '{"v":3}', 0);
+                INSERT INTO blocks VALUES ('b4', 'p2', 0, 'to_do', '{"v":3,"text":"done","checked":true}', 1);
+                INSERT INTO blocks VALUES ('b5', 'p2', 1, 'hologram', '{"v":9}', 1);"#,
+            )
+            .unwrap();
+        run(&mut connection, folder.path()).unwrap();
+        let rows = |sql: &str| -> Vec<String> {
+            let mut statement = connection.prepare(sql).unwrap();
+            let rows = statement.query_map([], |row| row.get(0)).unwrap();
+            rows.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert_eq!(
+            rows("SELECT concat_ws('|', id, checklist, font) FROM pages ORDER BY id"),
+            [
+                "p1|unfinished|serif",
+                "p2|finished|default",
+                "p3|none|default"
+            ]
+        );
+        assert_eq!(
+            rows("SELECT concat_ws('|', title, body) FROM page_text ORDER BY page_id"),
+            ["One|first\nsecond", "|done", "Empty|"]
+        );
+        assert_eq!(rows("SELECT id FROM blocks ORDER BY id").len(), 5);
+    }
+
+    #[test]
+    fn a_failed_update_changes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut connection = database_with_a_page();
+        assert!(run_list(&mut connection, folder.path(), &[MIGRATIONS[0], BROKEN]).is_err());
+        assert_eq!(current_version(&connection).unwrap(), 1);
+        assert!(connection.prepare("SELECT test FROM pages").is_err());
+        assert_eq!(title(&connection), "नोट 🙂");
+    }
+
+    #[test]
+    fn a_newer_database_is_refused() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.pragma_update(None, "user_version", 999).unwrap();
+        assert!(matches!(
+            run(&mut connection, Path::new("unused")),
+            Err(StoreError::NewerDatabase { found: 999, .. })
+        ));
+    }
+
+    #[test]
+    fn only_the_newest_backups_are_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        for time in 1..=5 {
+            fs::write(folder.path().join(format!("tars-{time}-v1.db")), "").unwrap();
+        }
+        fs::write(folder.path().join("mine.txt"), "").unwrap();
+        remove_old_backups(folder.path());
+        assert_eq!(count(folder.path()), BACKUPS_TO_KEEP + 1);
+        assert!(folder.path().join("tars-5-v1.db").exists());
+        assert!(!folder.path().join("tars-2-v1.db").exists());
+    }
+}

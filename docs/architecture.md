@@ -1,0 +1,141 @@
+# Tars architecture
+
+This is the plan, and each phase builds part of it. Update this file when a decision changes.
+
+## Stack
+
+| Part | Choice | Status |
+|---|---|---|
+| Language | Rust, stable, edition 2024 | Needs 1.100.0 or newer: `gpui` 0.3.0 does not compile on 1.95.0 (`trim_prefix` is unstable there). GPUI pins 1.100.0 itself |
+| UI framework | `gpui` 0.3.0 with `gpui_platform` 0.3.0 | Released 2026-12-09, Apache-2.0, pre-1.0 |
+| Ready-made widgets | `gpui-component` 1.1.0 | Apache-2.0. Requires exactly `gpui` 0.3.0 |
+| Storage | SQLite through `rusqlite`, with FTS5 for search | `rusqlite` 0.44.0 is current, MIT. Use its `bundled` feature, so SQLite is compiled in |
+
+**Checked:** Cargo resolves all three UI crates to a single copy of `gpui` 0.3.0.
+**Checked:** the C++ build tools link Rust programs on this PC, and `rusqlite` with `bundled` includes working FTS5 search.
+**Checked:** a window using all three opens on this PC with Rust 1.101.0, in debug and release builds.
+
+Pin the UI crates to exact versions and upgrade them together. `gpui-component` pins its own GPUI version, so it decides when we can move.
+
+### What the widget library gives us, and what it doesn't
+
+It has the sidebar, resizable panes, menus, popovers, dialogs, inputs, date picker, virtual lists, tables, charts and themes.
+
+It has **no editable rich-text or block editor**. Its Markdown view is read-only and its editor is for source code. We build the block editor ourselves on GPUI's text shaping and `EntityInputHandler`. This is the largest and riskiest part of the project.
+
+Zed's own `editor` crate is GPL-licensed. Don't copy code from it.
+
+## Crates
+
+```text
+Tars/
+  crates/
+    tars/         the app: startup, windows, menus, settings
+    tars_ui/      sidebar, notes list, theme, shared widgets
+    tars_editor/  block editor view, text input, selection, slash menu
+    tars_graph/   graph layout maths and the graph view
+    tars_core/    document model, edits, undo, links, Markdown   (no GPUI)
+    tars_store/   SQLite, migrations, search, attachments         (no GPUI)
+    tars_data/    properties, filters, sorts, formulas            (no GPUI, Phase 7)
+  docs/
+```
+
+- `tars_core`, `tars_store` and `tars_data` must never depend on GPUI. They are tested without a window.
+- In `tars_graph`, the layout maths sits in a module that doesn't import GPUI.
+- `tars_core` depends on no other Tars crate.
+- Create a crate when its phase starts, not before. `tars`, `tars_ui`, `tars_editor`, `tars_core` and `tars_store` exist so far.
+- `deny.toml` lists the crates allowed to use GPUI. Add `tars_graph` there when it is created, and never `tars_core`, `tars_store` or `tars_data`.
+
+## Checks
+
+| Where | Rust | What runs |
+|---|---|---|
+| Windows (`script/check.ps1`) | Your stable version | Format, lint, tests |
+| Docker (`docker compose run --rm check`) | 1.100.0, the oldest supported | Format, licences, vulnerabilities, crate boundaries, lint, tests |
+| GitHub Actions | Both | All of the above, plus a Windows release build |
+
+The app itself can't run in Docker: it needs Windows and Direct3D 11, and the container runs Linux. UI tests do run there, because GPUI simulates the window.
+
+## Document model
+
+- A page is a tree of blocks. Each block has a permanent UUIDv7 ID, a parent, a sort key and a typed body.
+- Text is stored as a plain string plus formatting ranges. Links and mentions are ranges that hold a target ID.
+- A mention of a page, date or tag is one placeholder character (U+FFFC) in the text, and its style says what it stands for. Renaming a page changes no text offsets, so undo keeps working. Titles inside mentions are only labels: they are refreshed when a note opens and when the library changes, and that is not an edit.
+- Links to pages and blocks are written `tars://page/ID#ID`. They hold IDs, so renaming or moving a page can't break them.
+- A page block either holds its page (`SubPage`) or only links to it (`Link`). A page has one parent, so copies of a page block become links. Deleting the block that holds a page moves the page to Recently Deleted, and undo brings it back.
+- The editor knows nothing about other notes. It asks through the `PageHost` trait, which `tars_ui` implements.
+- Every change is an **operation**: insert, delete or move a block, edit text, set an attribute. Undo stores the reverse operations.
+- In memory and in the database, the tree is an ordered list in which every block has a depth. A block's parent is the nearest block above it with a smaller depth. Moving a block moves everything inside it.
+- `tars_core` has one method for each editing command, all built on two operations: replace a run of blocks, and replace text in a block. After every change the document repairs depths that make no sense, such as a child with no parent.
+- Markdown and web content become blocks in `tars_core`. GPUI's Windows clipboard has no web content, so the app crate reads it with `arboard` and hands it to the editor.
+- Undo history lives in memory for every note edited since the app opened. It is dropped if the note's text no longer matches it.
+- A page with a block this version can't read is read-only, so editing can't damage it.
+- Links may only be web or email addresses, or pages in Tars. This is checked when a link is made and again when it is clicked.
+- One user action is one transaction, one undo step and one save.
+- Synced blocks are one source block with references to it. Copies are never duplicated data.
+
+Permanent IDs and operations also leave the door open for sync later. Sync itself is not designed here.
+
+## Storage
+
+`pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. Columns below that it lacks come with the phase that needs them.
+
+One database in the user's local app data folder, plus an `attachments` folder with files named by content hash.
+
+| Table | Holds |
+|---|---|
+| `pages` | Title, icon, cover, folder or parent page, created, edited, deleted, last opened, pinned, place among the favourites, checklist state, font, small text, full width, edit lock (P05), encrypted flag (L25) |
+| `folders` | Name, parent, sort settings, and rules when it is a smart folder |
+| `blocks` | Page, position, depth, type, JSON body with a version number. Bodies are version 4, which added mentions and page blocks. Older versions still open |
+| `settings` | One JSON value for each key |
+| `links` | From page and block, to page (may be empty) and block, typed title, kind. A copy of what is in the blocks |
+| `page_tags` | The tags of each page, also a copy. A tag exists while a page has it, so there is no `tags` table |
+| `page_text` | The text of each page as people read it, for searching |
+| `attachments` | Hash, name, type, size |
+| `databases`, `properties`, `property_values`, `views` | Added in Phase 7. Rows are entries in `pages` |
+| `page_versions` | Snapshots, added in Phase 9 |
+| `search` | FTS5 index of `page_text`, kept up to date by triggers |
+
+Rules:
+
+- A link to a page that doesn't exist is saved with its typed title and no target. That is what the graph's "existing files only" switch hides.
+- `links`, `page_tags`, `page_text` and the checklist state are rewritten in the same transaction as the blocks they come from.
+- All windows share one `Library`. A window that saves a note tells the others, which reload it unless the user is typing there.
+- Use WAL mode with foreign keys on. One background writer owns all writes.
+- Migrations are numbered, only move forward, and each has a test. Back up the database file before migrating.
+- Save within 400 ms of an edit, and always on page switch and on exit. Continuous typing is saved every 400 ms.
+- The app locks `tars.lock` in the data folder, so two copies never open the same notes.
+- Locked notes (Phase 9) are encrypted with a well-reviewed crate, and their text is kept out of the search index. There is no recovery if the password is lost, so the app must say so clearly.
+
+## How data moves
+
+```text
+key press -> tars_editor -> operation -> tars_core updates the page in memory -> repaint
+                                   \--> background writer -> SQLite, links, search index
+                                                                     \--> graph refresh
+```
+
+Typing never waits for the disk.
+
+## Performance targets
+
+These are goals I'm proposing. They get measured in the phase that introduces the feature.
+
+| What | Target | Phase |
+|---|---|---|
+| Key press to screen, 5,000-block page | under 16 ms | 2 |
+| Cold start to usable window | under 1 second | 1 |
+| Scrolling a list of 10,000 notes | 60 fps | 1 |
+| Search across 10,000 notes | under 100 ms | 4 |
+| Graph with 5,000 dots | 60 fps while moving | 5 |
+
+## Main risks
+
+| Risk | What we do about it |
+|---|---|
+| Block editor is hard: IME, selection across blocks, undo | Phase 2 does only this. No extra block types until it is solid. |
+| GPUI is pre-1.0 and changes often | Exact version pins. Upgrades get their own change. |
+| `gpui-component` may lag or change | Wrap its widgets in `tars_ui` so replacing one touches one place. |
+| Equations, Mermaid, video, PDF, web embeds may not work well in GPUI | A short experiment at the start of Phase 6, each with a simple fallback. |
+| Losing notes | Transactions, backups before migration, crash tests from Phase 1. |
+| Scope is very large | Every phase ends with an app you can use. |

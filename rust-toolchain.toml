@@ -1,0 +1,5 @@
+# CI and Docker pin an exact version through RUSTUP_TOOLCHAIN. The minimum is
+# `rust-version` in Cargo.toml.
+[toolchain]
+channel = "stable"
+components = ["clippy", "rustfmt"]

@@ -1,0 +1,21 @@
+[package]
+name = "tars_core"
+description = "Tars document model. Has no UI, storage or platform code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+html5ever.workspace = true
+jiff.workspace = true
+markdown.workspace = true
+markup5ever_rcdom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+unicode-segmentation.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

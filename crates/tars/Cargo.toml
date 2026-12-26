@@ -1,0 +1,29 @@
+[package]
+name = "tars"
+description = "Tars, a desktop notes app."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+gpui.workspace = true
+gpui-kit-assets.workspace = true
+gpui_platform.workspace = true
+tars_store.workspace = true
+tars_ui.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+arboard.workspace = true
+
+[dev-dependencies]
+tars_core.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

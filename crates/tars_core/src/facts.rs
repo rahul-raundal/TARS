@@ -1,0 +1,310 @@
+//! What a page says about itself: its links, tags and checklists.
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use jiff::civil::Date;
+
+use crate::{
+    Block, BlockId, BlockKind, Mention, PageId, PageLink, PageRole, RichText, Style, Tag, TextKind,
+    date_label,
+};
+
+/// What the notes list and the links between pages need from a page's content.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageFacts {
+    pub links: Vec<OutgoingLink>,
+    /// In alphabetical order, without repeats.
+    pub tags: Vec<Tag>,
+    pub checklist: Checklist,
+}
+
+/// A link from one page to another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutgoingLink {
+    /// The block that holds the link.
+    pub block: BlockId,
+    /// `None` if no page has the typed title.
+    pub to: Option<PageLink>,
+    pub title: Arc<str>,
+    pub kind: LinkKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    /// A title inside text.
+    Mention,
+    /// Other text that links to a page.
+    Text,
+    /// A block that links to a page.
+    Block,
+    /// A page inside this one.
+    SubPage,
+}
+
+impl LinkKind {
+    pub const ALL: [Self; 4] = [Self::Mention, Self::Text, Self::Block, Self::SubPage];
+}
+
+/// Whether a page has to-dos, and if any are left.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Checklist {
+    #[default]
+    None,
+    Unfinished,
+    Finished,
+}
+
+impl Checklist {
+    pub const ALL: [Self; 3] = [Self::None, Self::Unfinished, Self::Finished];
+}
+
+impl PageFacts {
+    pub fn new(blocks: &[Block]) -> Self {
+        let mut facts = Self::default();
+        let mut tags = BTreeSet::new();
+        for block in blocks {
+            facts.read(block, &mut tags);
+        }
+        facts.tags = tags.into_iter().collect();
+        facts
+    }
+
+    fn read(&mut self, block: &Block, tags: &mut BTreeSet<Tag>) {
+        let mut link = |to, title: &Arc<str>, kind| {
+            self.links.push(OutgoingLink {
+                block: block.id,
+                to,
+                title: title.clone(),
+                kind,
+            });
+        };
+        let (kind, text) = match &block.kind {
+            BlockKind::Text { kind, text } => (kind, text),
+            BlockKind::Page { page, title, role } => {
+                let kind = match role {
+                    PageRole::SubPage => LinkKind::SubPage,
+                    PageRole::Link => LinkKind::Block,
+                };
+                return link(Some(PageLink::page(*page)), title, kind);
+            }
+            BlockKind::Divider | BlockKind::Unknown { .. } => return,
+        };
+        let mut last_link = None;
+        for (range, style) in text.runs() {
+            match &style.mention {
+                Some(Mention::Page { link: to, title }) => {
+                    link(Some(*to), title, LinkKind::Mention);
+                }
+                Some(Mention::NoPage { title }) => link(None, title, LinkKind::Mention),
+                Some(Mention::Tag(tag)) => _ = tags.insert(tag.clone()),
+                Some(Mention::Date { .. }) | None => {}
+            }
+            // One link can be several runs, such as when a word in it is bold.
+            let is_new = style.link != last_link;
+            last_link.clone_from(&style.link);
+            let to = style.link.as_deref().filter(|_| is_new);
+            if let Some(to) = to.and_then(|to| to.parse().ok()) {
+                link(Some(to), &text.as_str()[range].into(), LinkKind::Text);
+            }
+        }
+        if let TextKind::ToDo { checked } = kind {
+            self.checklist = match (self.checklist, checked) {
+                (Checklist::Unfinished, _) | (_, false) => Checklist::Unfinished,
+                (Checklist::None | Checklist::Finished, true) => Checklist::Finished,
+            };
+        }
+    }
+}
+
+/// Brings titles and dates in some blocks up to date, and returns which blocks
+/// changed. A page that `title` doesn't know keeps the title it had.
+///
+/// This only changes how mentions read, never the length of the text.
+pub fn relabel(
+    blocks: &mut [Block],
+    today: Date,
+    title: impl Fn(PageId) -> Option<Arc<str>>,
+) -> Vec<usize> {
+    let refresh = |slot: &mut Arc<str>, new: Option<Arc<str>>| match new {
+        Some(new) if *slot != new => {
+            *slot = new;
+            true
+        }
+        _ => false,
+    };
+    let mut changed = Vec::new();
+    for (index, block) in blocks.iter_mut().enumerate() {
+        let is_changed = match &mut block.kind {
+            BlockKind::Page {
+                page, title: slot, ..
+            } => refresh(slot, title(*page)),
+            BlockKind::Text { text, .. } => {
+                let mut is_changed = false;
+                for mention in text.mentions_mut() {
+                    is_changed |= match mention {
+                        Mention::Page { link, title: slot } => refresh(slot, title(link.page)),
+                        Mention::Date { date, label } => {
+                            refresh(label, Some(date_label(*date, today).into()))
+                        }
+                        Mention::NoPage { .. } | Mention::Tag(_) => false,
+                    };
+                }
+                is_changed
+            }
+            BlockKind::Divider | BlockKind::Unknown { .. } => false,
+        };
+        if is_changed {
+            changed.push(index);
+        }
+    }
+    changed
+}
+
+/// Renames a tag in some blocks, or turns it into plain text if `to` is `None`.
+/// Returns whether anything changed.
+pub fn replace_tag(blocks: &mut [Block], from: &Tag, to: Option<&Tag>) -> bool {
+    let is_from =
+        |mention: Option<&Mention>| matches!(mention, Some(Mention::Tag(tag)) if tag == from);
+    let mut changed = false;
+    for text in blocks.iter_mut().filter_map(Block::text_mut) {
+        if !text.mentions().any(|mention| is_from(Some(mention))) {
+            continue;
+        }
+        changed = true;
+        let mut new = RichText::default();
+        for (range, style) in text.runs() {
+            if !is_from(style.mention.as_ref()) {
+                new.push(&text.as_str()[range], style);
+                continue;
+            }
+            for _ in text.as_str()[range].chars() {
+                match to {
+                    Some(tag) => {
+                        let mention = Mention::Tag(tag.clone());
+                        new.append(&RichText::mention(mention, style));
+                    }
+                    None => {
+                        let style = Style {
+                            mention: None,
+                            ..style.clone()
+                        };
+                        // Without the `#`, or the next edit could make it a tag again.
+                        new.push(from.as_str(), &style);
+                    }
+                }
+            }
+        }
+        *text = new;
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+
+    use super::*;
+
+    fn mention(mention: Mention) -> RichText {
+        RichText::mention(mention, &Style::default())
+    }
+
+    fn tag(name: &str) -> Tag {
+        name.parse().unwrap()
+    }
+
+    fn page_mention(page: PageId, title: &str) -> RichText {
+        mention(Mention::Page {
+            link: PageLink::page(page),
+            title: title.into(),
+        })
+    }
+
+    #[test]
+    fn a_page_knows_its_links_tags_and_checklists() {
+        let (a, b, c) = (PageId::new(), PageId::new(), PageId::new());
+        let mut line = page_mention(a, "A");
+        line.append(&mention(Mention::Tag(tag("work"))));
+        line.append(&mention(Mention::NoPage {
+            title: "Later".into(),
+        }));
+        let link = Style {
+            link: Some(PageLink::page(b).to_string().into()),
+            ..Style::default()
+        };
+        line.push("bee", &link);
+        let web = Style {
+            link: Some("https://a.b".into()),
+            ..Style::default()
+        };
+        line.push("web", &web);
+        let mut again = mention(Mention::Tag(tag("work")));
+        again.append(&mention(Mention::Tag(tag("home"))));
+        let blocks = [
+            Block::paragraph(line),
+            Block::text_block(TextKind::ToDo { checked: true }, again),
+            Block::page(c, "C", PageRole::SubPage),
+        ];
+        let facts = PageFacts::new(&blocks);
+        assert_eq!(facts.tags, [tag("home"), tag("work")]);
+        assert_eq!(facts.checklist, Checklist::Finished);
+        let links: Vec<_> = facts
+            .links
+            .iter()
+            .map(|link| (link.to.map(|to| to.page), &*link.title, link.kind))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (Some(a), "A", LinkKind::Mention),
+                (None, "Later", LinkKind::Mention),
+                (Some(b), "bee", LinkKind::Text),
+                (Some(c), "C", LinkKind::SubPage),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_open_to_do_makes_a_checklist_unfinished() {
+        let to_do = |checked| Block::text_block(TextKind::ToDo { checked }, "x");
+        let of = |blocks: &[Block]| PageFacts::new(blocks).checklist;
+        assert_eq!(of(&[]), Checklist::None);
+        assert_eq!(
+            of(&[to_do(true), to_do(false), to_do(true)]),
+            Checklist::Unfinished
+        );
+    }
+
+    #[test]
+    fn renaming_a_page_changes_labels_but_no_offsets() {
+        let page = PageId::new();
+        let mut line = RichText::from("see ");
+        line.append(&page_mention(page, "Old"));
+        let mut blocks = [
+            Block::paragraph(line),
+            Block::paragraph("other"),
+            Block::page(page, "Old", PageRole::Link),
+        ];
+        let length = blocks[0].text().unwrap().len();
+        let today = date(2026, 12, 26);
+        let title = |id| (id == page).then(|| "A longer title".into());
+        assert_eq!(relabel(&mut blocks, today, title), [0, 2]);
+        assert_eq!(blocks[0].text().unwrap().to_text(), "see A longer title");
+        assert_eq!(blocks[0].text().unwrap().len(), length);
+        assert!(relabel(&mut blocks, today, title).is_empty());
+        // A page that is gone keeps its last title.
+        assert!(relabel(&mut blocks, today, |_| None).is_empty());
+    }
+
+    #[test]
+    fn tags_can_be_renamed_merged_and_turned_into_text() {
+        let mut line = mention(Mention::Tag(tag("old")));
+        line.append(&mention(Mention::Tag(tag("new"))));
+        let mut blocks = [Block::paragraph(line), Block::paragraph("old")];
+        assert!(replace_tag(&mut blocks, &tag("old"), Some(&tag("new"))));
+        assert_eq!(PageFacts::new(&blocks).tags, [tag("new")]);
+        assert!(!replace_tag(&mut blocks, &tag("old"), None));
+        assert!(replace_tag(&mut blocks, &tag("new"), None));
+        assert_eq!(blocks[0].text(), Some(&RichText::from("newnew")));
+    }
+}

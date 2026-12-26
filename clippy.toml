@@ -1,0 +1,7 @@
+allow-expect-in-tests = true
+allow-unwrap-in-tests = true
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "blocks the UI thread and makes tests flaky", replacement = "gpui::BackgroundExecutor::timer" },
+    { path = "std::process::Command::output", reason = "blocks the calling thread; run it on the background executor" },
+    { path = "std::process::Command::status", reason = "blocks the calling thread; run it on the background executor" },
+]

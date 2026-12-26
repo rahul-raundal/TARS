@@ -1,0 +1,183 @@
+# Tars roadmap
+
+Ten phases, 0 to 9. Each ends with an app that runs. IDs such as L01 refer to [product-spec.md](product-spec.md), where every item carries its phase.
+
+**A phase is finished when** its exit checks pass, formatting, lint and tests are clean, and you have tried it and agreed.
+
+| Phase | Name | Size | You can then |
+|---|---|---|---|
+| 0 | Foundation | Small | Open an empty Tars window |
+| 1 | Apple Notes shell | Medium | Keep plain-text notes in folders |
+| 2 | Editor core | Very large | Write formatted text that feels right |
+| 3 | Blocks and commands | Large | Write the way you do in Notion |
+| 4 | Links, tags and search | Medium | Connect and find notes |
+| 5 | Graph | Medium | Explore notes as in Obsidian |
+| 6 | Rich blocks and media | Large | Use images, tables, columns, code and synced blocks |
+| 7 | Databases, part 1 | Large | Use tables, boards, lists and galleries |
+| 8 | Databases, part 2 | Very large | Use relations, formulas, calendar, timeline and charts |
+| 9 | Finish and release | Large | Install it, lock notes, import and export |
+
+The graph waits until Phase 5 because it needs links to draw.
+
+---
+
+## Phase 0: Foundation
+
+**Before starting:**
+- Visual Studio 2022 C++ Build Tools and Windows 11 SDK 10.0.26100, including `fxc.exe`: installed 2026-12-25.
+- Rust 1.100.0 or newer: 1.101.0 installed 2026-12-25.
+
+**Build**
+- Git repository, Cargo workspace, `.gitignore`, `rust-toolchain.toml`
+- Formatting, Clippy rules, and dependency and licence checks
+- Error handling, log files and a crash log
+- Docker container for every check that doesn't need Windows
+- GitHub Actions: the Docker checks, plus lint, test and release build on Windows
+- A window that opens using the shared theme
+
+**Exit checks**
+- The window opens in debug and release builds.
+- `cargo tree -d` shows one copy of `gpui`.
+- One unit test and one `#[gpui::test]` pass.
+
+## Phase 1: Apple Notes shell
+
+**Build**
+- Three-column window with Windows buttons, light and dark theme
+- SQLite storage, migrations and autosave.
+- Folders, pinned notes, date groups, sorting, counts, Recently Deleted
+- Plain-text notes, saved as paragraph blocks from day one so nothing needs converting later
+- Graph icon in place, opening an empty screen
+
+**Exit checks**
+- Notes survive a forced kill of the app during typing, apart from the last moment of input.
+- A list of 10,000 notes scrolls smoothly.
+- Snap layouts, high-DPI and moving between monitors work.
+
+**Status, 2026-12-25:** built. Window and storage tests pass. The three exit checks above still need a real run.
+
+## Phase 2: Editor core
+
+The riskiest phase. It adds almost no visible block types on purpose.
+
+**Build**
+- Block tree on screen, drawing only what is visible
+- Cursor, mouse and keyboard selection, including across blocks
+- Bold, italic, underline, strikethrough, inline code, links
+- Undo and redo, copy and paste
+- IME input for Hindi, Japanese and Chinese, plus emoji and accents
+
+**Exit checks**
+- Typing in a 5,000-block page stays under 16 ms per key.
+- Random-edit tests always undo back to the exact starting page.
+- Microsoft Hindi and Japanese IMEs type correctly, with the candidate window beside the cursor.
+
+**Status, 2026-12-25:** built. The random-edit test passes. In a 5,000-block note a key takes about 3 ms in an optimised build (95% under 5 ms, slowest 8 ms). That covers handling the key and building the next frame, not the graphics card showing it. Measure again with `cargo run --release -p tars --example typing_speed`. The input-method code passes simulated tests, but real Hindi and Japanese keyboards still need a try by hand.
+
+## Phase 3: Blocks and commands
+
+**Build**
+- Headings, lists, to-dos, toggles, quotes, callouts, dividers
+- `/` menu, floating toolbar, drag handles, turn into, colours
+- Markdown shortcuts and Notion's keyboard shortcuts
+- Paste from Markdown and the web
+
+**Exit checks**
+- Every Phase 3 row in the spec works.
+- Every command can be done with the keyboard alone.
+
+Ctrl+Shift+8 (code) and Ctrl+Shift+9 (page) start working when those blocks arrive in Phases 6 and 4.
+
+**Status, 2026-12-26:** built. Tests pass for the block commands, menus, shortcuts, dragging and pasting. Every block type and menu has been looked at in the real window. In a 5,000-block note of mixed blocks a key takes about 10 ms in an unoptimised build (95% under 15 ms), so the 16 ms goal holds. Still to try by hand: pasting from a real browser, and dragging with a real mouse. Windows can keep Ctrl+Shift+0 for switching keyboards; the `/` menu also has Text.
+
+## Phase 4: Links, tags and search
+
+**Build**
+- Sub-pages, `[[` and `@` links, backlinks, links to blocks
+- `#tags`, smart folders, favourites, recents
+- Full search and find in page
+- Gallery view, separate note windows, page lock
+
+**Exit checks**
+- Renaming or moving a page breaks no links.
+- Search over 10,000 notes answers in under 100 ms.
+- Restoring a deleted page restores its links.
+
+**Status, 2026-12-26:** built. Window tests cover the exit checks: links survive renaming, moving, deleting, restoring and a restart. The new screens have been looked at in the real window, and a version 2 database upgraded without errors.
+
+Search over 10,000 notes in a release build takes 1 to 55 ms in the middle case. The slowest single search was 104 ms, for three words that nearly every made-up test note contains.
+
+Typing in a 5,000-block note is about 3 ms (12%) slower than in Phase 3, measured side by side in unoptimised builds. On battery that is 27 ms a key, and the Phase 3 build takes 24 ms there. The 10 ms noted for Phase 3 came from a faster run, probably on mains power. Measure the 16 ms goal again in a release build on mains power.
+
+Suggested searches for attachments (part of F08) arrive with attachments in Phase 6. Still to try by hand: the back and forward buttons of a real mouse.
+
+## Phase 5: Graph
+
+**Build**
+- Force layout on a background thread
+- Zoom, pan, hover, drag, click to open
+- Filters, colour groups, display and force settings (the attachments filter waits for Phase 6)
+- Time-lapse and local graph with depth
+
+**Exit checks**
+- 5,000 dots move at 60 fps.
+- Every Phase 5 row in section 5 works.
+- Settings are remembered, and Restore defaults works.
+
+## Phase 6: Rich blocks and media
+
+**First, short experiments** for equations, Mermaid, web embeds, video, audio and PDF. Each ends in build it, use the fallback, or drop it. You decide.
+
+**Build**
+- Images, files, bookmarks, attachments browser
+- Simple tables, columns, synced blocks
+- Code blocks with highlighting, contents list, breadcrumb
+- Page icons and covers
+
+**Exit checks**
+- Columns, tables and synced blocks all work with undo, drag and copy.
+- Deleting a synced original explains what will happen first.
+
+## Phase 7: Databases, part 1
+
+**Build**
+- Properties, and rows that are real pages
+- Table, board, list and gallery views
+- Simple filters, sorts, groups and column totals
+
+**Exit checks**
+- A table with 10,000 rows scrolls, filters and sorts smoothly.
+- Changing a property's type warns before losing data.
+
+## Phase 8: Databases, part 2
+
+**Build**
+- Relations, rollups, formulas
+- Calendar, timeline, charts, forms
+- Sub-items, dependencies, templates, buttons, linked views
+- Advanced filters and colour rules
+
+**Exit checks**
+- Every listed formula function has tests.
+- Circular formulas and relations show an error and never hang.
+
+## Phase 9: Finish and release
+
+**Build**
+- Locked notes, version history, reminders, Quick Note
+- Automations and repeating templates
+- Import and export
+- Installer, updates, spell check, tabs, editable shortcuts
+- Screen reader and keyboard-only review
+
+**Exit checks**
+- Export followed by import keeps everything the format supports, and lists what it can't.
+- A clean Windows PC can install, update and uninstall without losing notes.
+
+A signed installer needs a code-signing certificate, which costs money. Without one, Windows shows a SmartScreen warning.
+
+---
+
+## Parked
+
+Not scheduled, because each needs a server, accounts or another company's service: sync between devices, sharing, live collaboration, person mentions, suggested edits, AI, public pages, and mail or Slack actions. A few local items are also parked: handwriting, feed and map views, and dashboards.

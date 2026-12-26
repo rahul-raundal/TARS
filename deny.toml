@@ -1,0 +1,58 @@
+[graph]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# Permissive licences only. No GPL, LGPL or AGPL.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+# MPL-2.0 is fine for libraries we use unmodified. Allowed one crate at a time.
+exceptions = [
+    { crate = "dwrote", allow = ["MPL-2.0"] },
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # Two copies of gpui cannot share types.
+    { crate = "gpui", deny-multiple-versions = true },
+    # Only UI crates may use GPUI. Never add tars_core, tars_store or tars_data.
+    { crate = "gpui", wrappers = [
+        "gpui-base",
+        "gpui-component",
+        "gpui-kit-assets",
+        "gpui_platform",
+        "gpui_platform_linux",
+        "gpui_platform_windows",
+        "gpui_renderer_d3d11",
+        "gpui_renderer_wgpu",
+        "tars",
+        "tars_editor",
+        "tars_ui",
+    ] },
+]
+
+[sources]
+unknown-git = "deny"
+unknown-registry = "deny"

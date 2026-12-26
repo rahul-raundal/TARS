@@ -1,0 +1,23 @@
+# Checks that run the same way on any computer:
+#   docker compose run --rm check              everything
+#   docker compose run --rm check check lint   one step: fmt, deny, lint or test
+#
+# Tars itself runs on Windows, not in a container. See README.md.
+name: tars
+
+services:
+  check:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: tars-check
+    cpus: ${TARS_CHECK_CPUS:-6}
+    environment:
+      CARGO_BUILD_JOBS: ${TARS_CHECK_JOBS:-4}
+    volumes:
+      # Read-only, so a check can never change the source.
+      - .:/work:ro
+      - cache:/cache
+
+volumes:
+  cache:
