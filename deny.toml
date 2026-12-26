@@ -49,6 +49,7 @@ deny = [
         "gpui_renderer_wgpu",
         "tars",
         "tars_editor",
+        "tars_graph",
         "tars_ui",
     ] },
 ]

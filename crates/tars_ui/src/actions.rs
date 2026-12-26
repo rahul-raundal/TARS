@@ -23,7 +23,9 @@ actions!(
         GoBack,
         GoForward,
         GoUp,
-        CopyPageLink
+        CopyPageLink,
+        OpenGraph,
+        ToggleLocalGraph
     ]
 );
 actions!(notes_list, [NextNote, PreviousNote, DeleteNote]);
@@ -53,6 +55,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-]", GoForward, window),
         KeyBinding::new("ctrl-shift-u", GoUp, window),
         KeyBinding::new("ctrl-l", CopyPageLink, window),
+        KeyBinding::new("ctrl-g", OpenGraph, window),
+        KeyBinding::new("ctrl-shift-g", ToggleLocalGraph, window),
         KeyBinding::new("down", NextNote, list),
         KeyBinding::new("up", PreviousNote, list),
         KeyBinding::new("delete", DeleteNote, list),

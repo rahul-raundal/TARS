@@ -155,6 +155,32 @@ pub(crate) fn search(
     Ok(hits)
 }
 
+/// Every page that a search finds, in no order. This is much faster than
+/// [`search`] when there are many, because it reads none of their text.
+pub(crate) fn matching_pages(connection: &Connection, text: &str) -> Result<Vec<PageId>> {
+    let terms = terms(text);
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    if terms.iter().any(|term| has_no_spaces(&term.text)) {
+        let query = SearchQuery {
+            text: text.to_owned(),
+            limit: usize::MAX,
+            ..SearchQuery::default()
+        };
+        let hits = search_inside(connection, &query, &terms, |_| true)?;
+        return Ok(hits.into_iter().map(|hit| hit.page).collect());
+    }
+    let pages = connection
+        .prepare_cached(
+            "SELECT page_text.page_id FROM search JOIN page_text ON page_text.id = search.rowid
+             WHERE search MATCH ?1",
+        )?
+        .query_map([fts_query(&terms, false)], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(pages.iter().filter_map(|page| page_id(page)).collect())
+}
+
 /// Looks through all the text without the index.
 fn search_inside(
     connection: &Connection,
@@ -361,6 +387,8 @@ mod tests {
         let hits = database.search(&query("東京"), |_| true).unwrap();
         assert_eq!(hits[0].page, ids[0]);
         assert_eq!(&hits[0].excerpt[hits[0].found[0].clone()], "東京");
+        assert_eq!(database.pages_with("東京").unwrap(), [ids[0]]);
+        assert_eq!(database.pages_with(" ").unwrap(), []);
     }
 
     #[test]

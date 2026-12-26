@@ -124,6 +124,14 @@ Suggested searches for attachments (part of F08) arrive with attachments in Phas
 - Every Phase 5 row in section 5 works.
 - Settings are remembered, and Restore defaults works.
 
+**Status, 2026-12-26:** built. With 5,000 notes and about 10,000 links, the moving graph shows 60 frames a second in an unoptimised build on mains power (95% of frames within 18 ms). One layout step takes about 4 ms, on another thread. Measure again with `cargo run --release -p tars --example graph_speed`.
+
+Tests cover zooming, panning, dragging, clicking, the time-lapse, filters, hidden folders, the graph around a note, and saving and restoring settings. The screens have been looked at in the real window, light and dark.
+
+What happens when a dot is let go (G06) is still unconfirmed: Obsidian's help doesn't say. In Tars the dot joins the moving layout again, and positions are not saved.
+
+Still to try by hand: dragging dots and turning the wheel with a real mouse.
+
 ## Phase 6: Rich blocks and media
 
 **First, short experiments** for equations, Mermaid, web embeds, video, audio and PDF. Each ends in build it, use the fallback, or drop it. You decide.

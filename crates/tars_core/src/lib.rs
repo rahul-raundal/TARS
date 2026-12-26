@@ -32,7 +32,10 @@ pub use commands::{Fragment, NewBlock};
 pub use date_group::DateGroup;
 pub use date_words::{date_label, parse_date, suggest_dates};
 pub use document::{Change, Document, Edit, EditKind, Position, Selection};
-pub use facts::{Checklist, LinkKind, OutgoingLink, PageFacts, relabel, replace_tag};
+pub use facts::{
+    Checklist, LinkKind, OutgoingLink, PageFacts, find_missing_page, is_same_title, relabel,
+    replace_tag,
+};
 pub use find::find_all;
 pub use html::from_html;
 pub use id::{BlockId, FolderId, PageId, ParseIdError};

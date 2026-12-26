@@ -2,7 +2,7 @@
 
 A desktop notes app for Windows, written in Rust with [GPUI](https://gpui.rs). Notes are stored on your computer only.
 
-**Status:** Phases 1 to 4 are built: notes in folders, with a Notion-style block editor, links between pages, tags, smart folders and search. Some checks are still open. See the [roadmap](docs/roadmap.md).
+**Status:** Phases 1 to 5 are built: notes in folders, with a Notion-style block editor, links between pages, tags, smart folders, search and a graph of all notes. Some checks are still open. See the [roadmap](docs/roadmap.md).
 
 ## Set up
 
@@ -53,6 +53,8 @@ Tars is a Windows app that draws with Direct3D 11. The containers here run Linux
 crates/
   tars/        the app: startup, data folder, logs, crash reports
   tars_ui/     windows, theme, shared widgets
+  tars_editor/ block editor
+  tars_graph/  graph layout and drawing
   tars_core/   document model, with no UI or storage code
   tars_store/  SQLite database, migrations and backups
 docker/        image and script for the container checks

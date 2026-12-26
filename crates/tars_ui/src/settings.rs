@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use tars_core::{Level, NoteSort, TextKind};
+use tars_graph::GraphSettings;
 
 /// Where the settings are kept in the database.
 pub(crate) const KEY: &str = "app";
@@ -30,6 +31,12 @@ pub(crate) struct Settings {
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub list_width: f32,
+    /// The graph of all notes.
+    pub graph: GraphSettings,
+    /// The graph around the open note.
+    pub local_graph: GraphSettings,
+    pub local_graph_open: bool,
+    pub local_graph_width: f32,
 }
 
 impl Default for Settings {
@@ -48,6 +55,10 @@ impl Default for Settings {
             sidebar_open: true,
             sidebar_width: 220.,
             list_width: 280.,
+            graph: GraphSettings::default(),
+            local_graph: GraphSettings::default(),
+            local_graph_open: false,
+            local_graph_width: 300.,
         }
     }
 }

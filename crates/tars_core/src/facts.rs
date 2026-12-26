@@ -160,6 +160,42 @@ pub fn relabel(
     changed
 }
 
+/// Whether two titles name the same page. Capital letters don't matter.
+pub fn is_same_title(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Points links without a page at one that now has their title. `is_gone` tells
+/// which pages were deleted for good. Returns whether anything changed. The length
+/// of the text stays the same.
+pub fn find_missing_page(
+    blocks: &mut [Block],
+    title: &str,
+    page: PageId,
+    is_gone: impl Fn(PageId) -> bool,
+) -> bool {
+    let mut changed = false;
+    for mention in blocks
+        .iter_mut()
+        .filter_map(Block::text_mut)
+        .flat_map(RichText::mentions_mut)
+    {
+        let missing = match mention {
+            Mention::NoPage { title } => Some(title),
+            Mention::Page { link, title } if is_gone(link.page) => Some(title),
+            Mention::Page { .. } | Mention::Date { .. } | Mention::Tag(_) => None,
+        };
+        if missing.is_some_and(|missing| is_same_title(missing, title)) {
+            *mention = Mention::Page {
+                link: PageLink::page(page),
+                title: title.into(),
+            };
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Renames a tag in some blocks, or turns it into plain text if `to` is `None`.
 /// Returns whether anything changed.
 pub fn replace_tag(blocks: &mut [Block], from: &Tag, to: Option<&Tag>) -> bool {
@@ -294,6 +330,33 @@ mod tests {
         assert!(relabel(&mut blocks, today, title).is_empty());
         // A page that is gone keeps its last title.
         assert!(relabel(&mut blocks, today, |_| None).is_empty());
+    }
+
+    #[test]
+    fn links_without_a_page_find_one_that_was_made_later() {
+        let no_page = |title: &str| {
+            mention(Mention::NoPage {
+                title: title.into(),
+            })
+        };
+        let mut line = RichText::from("see ");
+        line.append(&no_page("later"));
+        line.append(&no_page("Other"));
+        let gone = PageId::new();
+        line.append(&mention(Mention::Page {
+            link: PageLink::page(gone),
+            title: "Later".into(),
+        }));
+        let mut blocks = [Block::paragraph(line)];
+        let page = PageId::new();
+        let mut find = || find_missing_page(&mut blocks, "Later", page, |page| page == gone);
+        assert!(find());
+        assert!(!find());
+        let links = PageFacts::new(&blocks).links;
+        assert_eq!(links[0].to, Some(PageLink::page(page)));
+        assert_eq!(&*links[0].title, "Later");
+        assert_eq!(links[1].to, None);
+        assert_eq!(links[2].to, links[0].to);
     }
 
     #[test]

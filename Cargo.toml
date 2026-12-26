@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 tars_core = { path = "crates/tars_core" }
 tars_editor = { path = "crates/tars_editor" }
+tars_graph = { path = "crates/tars_graph" }
 tars_store = { path = "crates/tars_store" }
 tars_ui = { path = "crates/tars_ui" }
 
@@ -74,6 +75,7 @@ gpui_sum_tree = { opt-level = 3 }
 libsqlite3-sys = { opt-level = 3 }
 resvg = { opt-level = 3 }
 taffy = { opt-level = 3 }
+tars_graph = { opt-level = 3 }
 
 [profile.release]
 codegen-units = 1

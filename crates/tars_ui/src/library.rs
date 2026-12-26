@@ -1,3 +1,4 @@
+mod graph;
 mod pages;
 mod tags;
 
@@ -62,6 +63,11 @@ pub(crate) enum LibraryEvent {
     TagReplaced {
         from: Tag,
         to: Option<Tag>,
+    },
+    /// Links with this title had no page, and now go to this one.
+    MissingPageMade {
+        title: String,
+        page: PageId,
     },
 }
 

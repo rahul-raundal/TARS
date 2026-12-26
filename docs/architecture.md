@@ -41,10 +41,10 @@ Tars/
 ```
 
 - `tars_core`, `tars_store` and `tars_data` must never depend on GPUI. They are tested without a window.
-- In `tars_graph`, the layout maths sits in a module that doesn't import GPUI.
+- In `tars_graph`, the data, layout and camera modules don't import GPUI. Only the view and the drawing do.
 - `tars_core` depends on no other Tars crate.
-- Create a crate when its phase starts, not before. `tars`, `tars_ui`, `tars_editor`, `tars_core` and `tars_store` exist so far.
-- `deny.toml` lists the crates allowed to use GPUI. Add `tars_graph` there when it is created, and never `tars_core`, `tars_store` or `tars_data`.
+- Create a crate when its phase starts, not before. All but `tars_data` exist so far.
+- `deny.toml` lists the crates allowed to use GPUI. Never add `tars_core`, `tars_store` or `tars_data`.
 
 ## Checks
 
@@ -116,6 +116,13 @@ key press -> tars_editor -> operation -> tars_core updates the page in memory ->
 ```
 
 Typing never waits for the disk.
+
+**The graph**
+
+- Only a graph on the screen does any work. Drawing it asks for the next layout step, so a hidden one stops.
+- Each step runs on another thread while the last one is shown. The step's result appears with the next frame.
+- A change to the notes marks the graph as out of date. It reads the library again a quarter of a second later, and dots that were there stay where they are.
+- Dots, lines and arrows are small pictures that the graphics card stretches. Drawing 10,000 lines as paths managed 13 frames a second, and as pictures 57.
 
 ## Performance targets
 

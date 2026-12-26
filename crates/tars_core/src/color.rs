@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 /// The colours that Notion offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Color {
     Grey,
     Brown,

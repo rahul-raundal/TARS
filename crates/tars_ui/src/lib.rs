@@ -8,6 +8,7 @@ mod dates;
 mod drag;
 mod find_bar;
 mod gallery;
+mod graph_panel;
 mod history;
 mod library;
 mod link_prompt;
@@ -36,5 +37,6 @@ pub fn init(cx: &mut App) {
     gpui_component::init(cx);
     theme::init(cx);
     tars_editor::init(cx);
+    tars_graph::init(cx);
     actions::init(cx);
 }

@@ -2,6 +2,7 @@ use gpui::{App, Hsla, SharedString, hsla, px, rems, rgb};
 use gpui_component::{ActiveTheme as _, Theme, ThemeMode};
 use tars_core::{PageFont, PageLook};
 use tars_editor::EditorStyle;
+use tars_graph::GraphStyle;
 
 use crate::settings::{Settings, ThemeChoice};
 
@@ -55,6 +56,25 @@ pub(crate) fn accent(cx: &App) -> Hsla {
         hsla(45. / 360., 0.95, 0.56, 1.)
     } else {
         hsla(41. / 360., 1., 0.44, 1.)
+    }
+}
+
+/// Colours of the graph.
+pub(crate) fn graph(cx: &App) -> GraphStyle {
+    let theme = cx.theme();
+    let dark = theme.mode.is_dark();
+    let tints = if dark { DARK_TEXT } else { LIGHT_TEXT }.map(|color| rgb(color).into());
+    let [.., green, _, _, _, _] = tints;
+    let mix = |amount| theme.background.blend(theme.foreground.opacity(amount));
+    GraphStyle {
+        background: theme.background,
+        line: mix(if dark { 0.22 } else { 0.18 }),
+        highlight: accent(cx),
+        page: mix(if dark { 0.65 } else { 0.55 }),
+        tag: green,
+        missing: mix(if dark { 0.33 } else { 0.28 }),
+        text: theme.foreground,
+        tints,
     }
 }
 

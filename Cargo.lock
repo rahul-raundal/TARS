@@ -6495,6 +6495,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tars_graph"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "jiff 1.1.1",
+ "serde",
+ "tars_core",
+ "tracing",
+]
+
+[[package]]
 name = "tars_store"
 version = "0.1.0"
 dependencies = [
@@ -6522,6 +6533,7 @@ dependencies = [
  "serde",
  "tars_core",
  "tars_editor",
+ "tars_graph",
  "tars_store",
  "tempfile",
  "tracing",

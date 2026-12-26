@@ -16,6 +16,7 @@ jiff.workspace = true
 serde.workspace = true
 tars_core.workspace = true
 tars_editor.workspace = true
+tars_graph.workspace = true
 tars_store.workspace = true
 tracing.workspace = true
 

@@ -426,7 +426,7 @@ Opened from the icon at the bottom left. Every page is a dot and every link is a
 | G19 | Forces: centre, repel, link force, link distance | 5 | Same |
 | G20 | Time-lapse of notes appearing in the order they were made | 5 | Same |
 | G21 | Local graph for the open note, with a depth slider | 5 | Same |
-| G22 | Local graph: incoming, outgoing and neighbour links † | 5 | Same |
+| G22 | Local graph: incoming, outgoing and neighbour links | 5 | Same |
 | G23 | Restore default settings | 5 | Same |
 
 Sub-pages and database relations are not in Obsidian. Tars will draw both as lines, each with its own on/off switch.

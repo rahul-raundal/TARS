@@ -1,8 +1,8 @@
 use anyhow::Result;
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, MouseButton, NavigationDirection, Subscription,
-    Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px,
-    rems, size,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable as _, MouseButton,
+    NavigationDirection, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowHandle,
+    WindowOptions, div, prelude::*, px, rems, size,
 };
 use gpui_base::Root;
 use gpui_component::{
@@ -18,10 +18,12 @@ use tars_core::{PageId, PageLink, Tag, TagFilter};
 
 use crate::{
     actions::{
-        self, CopyPageLink, FindInPage, GoBack, GoForward, GoUp, NewNote, NewWindow,
-        OpenPageOptions, OpenSearch, ResetZoom, ToggleSidebar, ToggleTheme, ZoomIn, ZoomOut,
+        self, CopyPageLink, FindInPage, GoBack, GoForward, GoUp, NewNote, NewWindow, OpenGraph,
+        OpenPageOptions, OpenSearch, ResetZoom, ToggleLocalGraph, ToggleSidebar, ToggleTheme,
+        ZoomIn, ZoomOut,
     },
     gallery::{CardOpened, Gallery},
+    graph_panel::{GraphPanel, GraphPanelEvent, Scope},
     history::History,
     library::{Library, LibraryEvent, Source},
     note_pane::{FocusOnOpen, NotePane, NotePaneEvent},
@@ -42,16 +44,20 @@ pub struct MainWindow {
     list: Entity<NotesList>,
     note: Entity<NotePane>,
     gallery: Entity<Gallery>,
+    graph: Entity<GraphPanel>,
+    /// The graph around the open note.
+    local_graph: Entity<GraphPanel>,
     /// Whether the gallery is hidden behind a note that was opened from it.
     note_covers_gallery: bool,
     history: History,
     search: Option<(Entity<SearchBox>, Subscription)>,
     sidebar_columns: Entity<ResizableState>,
     note_columns: Entity<ResizableState>,
+    graph_columns: Entity<ResizableState>,
     /// The settings the theme was last set from.
     applied: Settings,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 9],
+    _subscriptions: [Subscription; 12],
 }
 
 impl MainWindow {
@@ -63,10 +69,15 @@ impl MainWindow {
         let list = cx.new(|cx| NotesList::new(library.clone(), Source::AllNotes, window, cx));
         let note = cx.new(|cx| NotePane::new(library.clone(), window, cx));
         let gallery = cx.new(|cx| Gallery::new(library.clone(), Source::AllNotes, cx));
+        let graph = cx.new(|cx| GraphPanel::new(library.clone(), Scope::Everything, window, cx));
+        let local_graph =
+            cx.new(|cx| GraphPanel::new(library.clone(), Scope::AroundPage(None), window, cx));
         let first = list.read(cx).selected();
         note.update(cx, |note, cx| {
             note.open(first, FocusOnOpen::Unchanged, window, cx);
         });
+
+        local_graph.update(cx, |graph, cx| graph.follow(first, cx));
 
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -86,6 +97,13 @@ impl MainWindow {
                 let FavoriteOpened(page) = event;
                 this.open_page(PageLink::page(*page), window, cx);
             }),
+            cx.subscribe_in(&graph, window, Self::graph_event),
+            cx.subscribe_in(&local_graph, window, Self::graph_event),
+            cx.observe(&note, |this, note, cx| {
+                let page = note.read(cx).page();
+                this.local_graph
+                    .update(cx, |graph, cx| graph.follow(page, cx));
+            }),
             cx.observe(&library, Self::library_changed),
             cx.subscribe_in(&library, window, |_, _, event, window, cx| match event {
                 LibraryEvent::SaveFailed => window.push_notification(
@@ -95,15 +113,26 @@ impl MainWindow {
                     .id::<LibraryEvent>(),
                     cx,
                 ),
-                LibraryEvent::ContentChanged { .. } | LibraryEvent::TagReplaced { .. } => {}
+                LibraryEvent::ContentChanged { .. }
+                | LibraryEvent::TagReplaced { .. }
+                | LibraryEvent::MissingPageMade { .. } => {}
             }),
-            cx.subscribe(&sidebar, |this, _, PlaceChanged(place), cx| {
-                this.note_covers_gallery = false;
-                if let Place::Notes(source) = place {
-                    this.show(source, cx);
-                }
-                cx.notify();
-            }),
+            cx.subscribe_in(
+                &sidebar,
+                window,
+                |this, _, PlaceChanged(place), window, cx| {
+                    this.note_covers_gallery = false;
+                    match place {
+                        Place::Notes(source) => this.show(source, cx),
+                        Place::Graph => {
+                            // Links that were just typed belong in it too.
+                            this.note.update(cx, |note, cx| note.save(cx));
+                            this.graph.focus_handle(cx).focus(window, cx);
+                        }
+                    }
+                    cx.notify();
+                },
+            ),
             cx.subscribe_in(&list, window, Self::list_event),
             cx.observe_window_appearance(window, |this, _, cx| theme::apply(&this.applied, cx)),
             // Without a focused element, shortcuts would not reach this window.
@@ -118,11 +147,14 @@ impl MainWindow {
             list,
             note,
             gallery,
+            graph,
+            local_graph,
             note_covers_gallery: false,
             history,
             search: None,
             sidebar_columns: cx.new(|_| ResizableState::default()),
             note_columns: cx.new(|_| ResizableState::default()),
+            graph_columns: cx.new(|_| ResizableState::default()),
             applied: settings,
             focus,
             _subscriptions: subscriptions,
@@ -174,6 +206,21 @@ impl MainWindow {
                     self.list.update(cx, |list, cx| list.select(copy, cx));
                 }
             }
+        }
+    }
+
+    fn graph_event(
+        &mut self,
+        _: &Entity<GraphPanel>,
+        event: &GraphPanelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            GraphPanelEvent::OpenPage(page) => {
+                self.open_page(PageLink::page(*page), window, cx);
+            }
+            GraphPanelEvent::OpenTag(tag) => self.open_tag(tag, cx),
         }
     }
 
@@ -307,6 +354,12 @@ impl MainWindow {
         cx.notify();
     }
 
+    fn toggle_local_graph(&self, cx: &mut Context<Self>) {
+        self.change_settings(cx, |settings| {
+            settings.local_graph_open = !settings.local_graph_open;
+        });
+    }
+
     fn toggle_theme(&self, cx: &mut Context<Self>) {
         let next = if cx.theme().mode.is_dark() {
             ThemeChoice::Light
@@ -372,6 +425,14 @@ impl MainWindow {
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_view(cx))),
                         )
                         .child(
+                            button(
+                                "local-graph",
+                                IconName::Waypoints,
+                                "Show or hide the graph around this note (Ctrl+Shift+G)",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_local_graph(cx))),
+                        )
+                        .child(
                             button("search", IconName::Search, "Search (Ctrl+P)").on_click(
                                 cx.listener(|this, _, window, cx| this.open_search(window, cx)),
                             ),
@@ -398,21 +459,47 @@ impl MainWindow {
             .child(
                 resizable_panel()
                     .size_range(px(280.)..gpui::Pixels::MAX)
-                    .child(self.note.clone()),
+                    .child(self.note_with_graph(cx)),
             )
-            .on_resize(Self::remember_width(cx, |settings, width| {
+            .on_resize(Self::remember_width(cx, 0, |settings, width| {
                 settings.list_width = width;
             }))
     }
 
-    /// Saves the width of the first column after it is dragged.
+    /// The open note, with the graph around it if that is wanted.
+    fn note_with_graph(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.applied.local_graph_open {
+            return self.note.clone().into_any_element();
+        }
+        h_resizable("graph-columns")
+            .with_state(&self.graph_columns)
+            .child(
+                resizable_panel()
+                    .size_range(px(240.)..gpui::Pixels::MAX)
+                    .child(self.note.clone()),
+            )
+            .child(
+                resizable_panel()
+                    .size(px(self.applied.local_graph_width))
+                    .size_range(px(200.)..px(800.))
+                    .fixed()
+                    .child(self.local_graph.clone()),
+            )
+            .on_resize(Self::remember_width(cx, 1, |settings, width| {
+                settings.local_graph_width = width;
+            }))
+            .into_any_element()
+    }
+
+    /// Saves the width of a column after it is dragged.
     fn remember_width(
         cx: &Context<Self>,
+        column: usize,
         store: fn(&mut Settings, f32),
     ) -> impl Fn(&Entity<ResizableState>, &mut Window, &mut App) + 'static {
         let library = cx.weak_entity();
         move |columns, _, cx| {
-            let Some(width) = columns.read(cx).sizes().first().copied() else {
+            let Some(width) = columns.read(cx).sizes().get(column).copied() else {
                 return;
             };
             library
@@ -430,20 +517,10 @@ impl Render for MainWindow {
         let content = match self.sidebar.read(cx).place() {
             Place::Notes(_) => match self.applied.notes_view {
                 NotesView::List => self.notes_area(cx).into_any_element(),
-                NotesView::Gallery if self.note_covers_gallery => {
-                    self.note.clone().into_any_element()
-                }
+                NotesView::Gallery if self.note_covers_gallery => self.note_with_graph(cx),
                 NotesView::Gallery => self.gallery.clone().into_any_element(),
             },
-            Place::Graph => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .text_color(cx.theme().muted_foreground)
-                .child(Icon::new(IconName::Waypoints).large())
-                .child("Your graph will appear here once notes can link to each other.")
-                .into_any_element(),
+            Place::Graph => self.graph.clone().into_any_element(),
         };
         let search = self.search.as_ref().map(|(search, _)| {
             h_flex()
@@ -483,7 +560,7 @@ impl Render for MainWindow {
                     .child(self.sidebar.clone()),
             )
             .child(resizable_panel().child(content))
-            .on_resize(Self::remember_width(cx, |settings, width| {
+            .on_resize(Self::remember_width(cx, 0, |settings, width| {
                 settings.sidebar_width = width;
             }));
 
@@ -513,6 +590,13 @@ impl Render for MainWindow {
             }))
             .on_action(cx.listener(|this, _: &CopyPageLink, _, cx| {
                 this.note.update(cx, |note, cx| note.copy_link(cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenGraph, _, cx| {
+                this.sidebar
+                    .update(cx, |sidebar, cx| sidebar.open(Place::Graph, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ToggleLocalGraph, _, cx| {
+                this.toggle_local_graph(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
                 this.open_search(window, cx);
@@ -1432,5 +1516,187 @@ mod tests {
         window.wait_for_autosave();
         assert_eq!(window.saved_text("Plan"), "xone");
         assert_eq!(plain_text(&window.blocks()), "xone");
+    }
+
+    /// Lets the graph of a place notice changes and come to rest.
+    fn graph_titles(window: &mut Harness, panel: &Entity<GraphPanel>) -> Vec<String> {
+        for _ in 0..3 {
+            window
+                .cx
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(300));
+            window.settle();
+        }
+        panel.read_with(&window.cx, |panel, cx| {
+            let graph = panel.view().read(cx).graph().clone();
+            let mut titles: Vec<_> = graph
+                .nodes
+                .iter()
+                .map(|node| node.label.to_string())
+                .collect();
+            titles.sort();
+            titles
+        })
+    }
+
+    fn link_to(title: &str, page: Option<PageId>) -> tars_core::Block {
+        let title = title.into();
+        let mention = match page {
+            Some(page) => tars_core::Mention::Page {
+                link: PageLink::page(page),
+                title,
+            },
+            None => tars_core::Mention::NoPage { title },
+        };
+        let style = tars_core::Style::default();
+        tars_core::Block::paragraph(tars_core::RichText::mention(mention, &style))
+    }
+
+    /// Alpha links to Beta and to Later, which has no page. Gamma has no links.
+    async fn linked_notes(cx: &mut TestAppContext) -> Harness {
+        let mut window = Harness::new(cx).await;
+        window.write_note("Gamma", "x");
+        window.write_note("Beta", "red apple");
+        window.write_note("Alpha", "x");
+        window.wait_for_autosave();
+        let (alpha, beta) = (window.saved_note("Alpha").id, window.saved_note("Beta").id);
+        window.update_library(|library, cx| {
+            let links = vec![link_to("Beta", Some(beta)), link_to("Later", None)];
+            library.append_blocks(alpha, links, cx);
+        });
+        window
+    }
+
+    fn change_graph(window: &mut Harness, change: impl FnOnce(&mut tars_graph::GraphSettings)) {
+        window.update_library(|library, cx| {
+            library.update_settings(cx, |settings| change(&mut settings.graph));
+        });
+    }
+
+    #[gpui::test]
+    async fn the_graph_follows_the_notes_and_its_filters(cx: &mut TestAppContext) {
+        let mut window = linked_notes(cx).await;
+        window.keys("ctrl-g");
+        let panel = window
+            .view
+            .read_with(&window.cx, |view, _| view.graph.clone());
+        let titles = graph_titles(&mut window, &panel);
+        assert_eq!(titles, ["Alpha", "Beta", "Gamma", "Later"]);
+
+        change_graph(&mut window, |graph| graph.orphans = false);
+        let titles = graph_titles(&mut window, &panel);
+        assert_eq!(titles, ["Alpha", "Beta", "Later"]);
+        change_graph(&mut window, |graph| {
+            graph.orphans = true;
+            graph.search = "apple".into();
+        });
+        assert_eq!(graph_titles(&mut window, &panel), ["Beta"]);
+
+        change_graph(&mut window, |graph| graph.search.clear());
+        let gamma = window.saved_note("Gamma").id;
+        window.update_library(|library, cx| library.trash_note(gamma, cx));
+        let titles = graph_titles(&mut window, &panel);
+        assert_eq!(titles, ["Alpha", "Beta", "Later"]);
+    }
+
+    #[gpui::test]
+    async fn folders_can_be_hidden_with_the_pages_inside_them(cx: &mut TestAppContext) {
+        let mut window = linked_notes(cx).await;
+        let beta = window.saved_note("Beta").id;
+        let folder = window.update_library(|library, cx| {
+            let outer = library.create_folder(None, cx);
+            let inner = library.create_folder(Some(outer), cx);
+            library.move_note(beta, Some(inner), cx);
+            outer
+        });
+        change_graph(&mut window, |graph| graph.hidden_folders.push(folder));
+        window.keys("ctrl-g");
+        let panel = window
+            .view
+            .read_with(&window.cx, |view, _| view.graph.clone());
+        let titles = graph_titles(&mut window, &panel);
+        assert_eq!(titles, ["Alpha", "Gamma", "Later"]);
+    }
+
+    #[gpui::test]
+    async fn a_dot_without_a_page_makes_one(cx: &mut TestAppContext) {
+        let mut window = linked_notes(cx).await;
+        window.open_note("Alpha");
+        window.keys("ctrl-g");
+        let panel = window
+            .view
+            .read_with(&window.cx, |view, _| view.graph.clone());
+        graph_titles(&mut window, &panel);
+        let view = panel.read_with(&window.cx, |panel, _| panel.view().clone());
+        view.update(&mut window.cx, |view, cx| {
+            let graph = view.graph().clone();
+            let later = graph.nodes.iter().find(|node| &*node.label == "Later");
+            let key = later.unwrap().key.clone();
+            cx.emit(tars_graph::GraphEvent::Clicked(key));
+        });
+        window.wait_for_autosave();
+        assert_eq!(window.selected_title().as_deref(), Some("Later"));
+        assert_eq!(window.backlinks("Later"), ["Alpha"]);
+        // The database has the link too.
+        let later = window.saved_note("Later").id;
+        let links = window.saved().links;
+        let to_later = links
+            .iter()
+            .filter(|(_, link)| link.to == Some(PageLink::page(later)));
+        assert_eq!(to_later.count(), 1);
+        // So does the text, which another save must not take back.
+        window.open_note("Alpha");
+        window.focus_text();
+        window.cx.simulate_input("y");
+        window.wait_for_autosave();
+        assert_eq!(window.backlinks("Later"), ["Alpha"]);
+    }
+
+    #[gpui::test]
+    async fn the_small_graph_shows_the_open_note_and_is_remembered(cx: &mut TestAppContext) {
+        let mut window = linked_notes(cx).await;
+        window.open_note("Beta");
+        window.keys("ctrl-shift-g");
+        let panel = window
+            .view
+            .read_with(&window.cx, |view, _| view.local_graph.clone());
+        assert_eq!(graph_titles(&mut window, &panel), ["Alpha", "Beta"]);
+        window.open_note("Gamma");
+        assert_eq!(graph_titles(&mut window, &panel), ["Gamma"]);
+
+        let Harness { folder, .. } = window;
+        let window = Harness::open(folder, cx).await;
+        let open = window
+            .view
+            .read_with(&window.cx, |view, _| view.applied.local_graph_open);
+        assert!(open);
+    }
+
+    #[gpui::test]
+    async fn graph_settings_are_saved_and_restored(cx: &mut TestAppContext) {
+        let mut window = linked_notes(cx).await;
+        window.keys("ctrl-g");
+        let panel = window
+            .view
+            .read_with(&window.cx, |view, _| view.graph.clone());
+        let saved = |window: &Harness| {
+            let settings: Settings = window
+                .store
+                .run_blocking(|database| database.setting(crate::settings::KEY))
+                .unwrap()
+                .unwrap();
+            settings.graph
+        };
+        window.cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.change_for_test(window, cx));
+        });
+        window.settle();
+        let changed = saved(&window);
+        assert_eq!((changed.repel, changed.groups.len()), (3., 1));
+        window.cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.restore_now(window, cx));
+        });
+        window.settle();
+        assert_eq!(saved(&window), tars_graph::GraphSettings::default());
     }
 }

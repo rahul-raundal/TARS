@@ -69,6 +69,7 @@ impl Sidebar {
                 LibraryEvent::TagReplaced { from, to: Some(to) } => this.follow_tag(from, to, cx),
                 // A tag without notes is no longer shown anyway.
                 LibraryEvent::TagReplaced { to: None, .. }
+                | LibraryEvent::MissingPageMade { .. }
                 | LibraryEvent::SaveFailed
                 | LibraryEvent::ContentChanged { .. } => {}
             }),
@@ -625,7 +626,7 @@ impl Sidebar {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Waypoints))
-                    .tooltip("Graph")
+                    .tooltip("Graph (Ctrl+G)")
                     .when(graph_open, |button| button.bg(cx.theme().sidebar_accent))
                     .on_click(cx.listener(|this, _, _, cx| this.open(Place::Graph, cx))),
             )

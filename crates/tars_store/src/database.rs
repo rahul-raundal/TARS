@@ -1,4 +1,4 @@
-use std::{fs, path::Path, str::FromStr, time::Duration};
+use std::{collections::HashSet, fs, path::Path, str::FromStr, time::Duration};
 
 use jiff::Timestamp;
 use rusqlite::{
@@ -7,7 +7,8 @@ use rusqlite::{
 use serde::{Serialize, de::DeserializeOwned};
 use tars_core::{
     Block, BlockId, Checklist, Folder, FolderId, LinkKind, NoteSort, NoteSummary, OutgoingLink,
-    PageFacts, PageFont, PageId, PageLink, PageLook, StoredBlock, Tag, plain_text, replace_tag,
+    PageFacts, PageFont, PageId, PageLink, PageLook, StoredBlock, Tag, find_missing_page,
+    is_same_title, plain_text, replace_tag,
 };
 
 use crate::{
@@ -156,6 +157,51 @@ impl Database {
         fits: impl Fn(PageId) -> bool,
     ) -> Result<Vec<SearchHit>> {
         search::search(&self.connection, query, fits)
+    }
+
+    /// Every page with some words, in no order.
+    pub fn pages_with(&self, text: &str) -> Result<Vec<PageId>> {
+        search::matching_pages(&self.connection, text)
+    }
+
+    /// Points every link that names a page which didn't exist at that page.
+    /// Either every link changes or none does.
+    pub fn find_missing_page(&mut self, title: &str, page: PageId) -> Result<()> {
+        let links: Vec<(PageId, String)> = self
+            .connection
+            .prepare(
+                "SELECT DISTINCT from_page_id, title FROM links
+                 WHERE to_page_id IS NULL AND kind = 'mention'",
+            )?
+            .query_map([], |row| Ok((read_id(row, 0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut pages: Vec<_> = links
+            .into_iter()
+            .filter(|(_, typed)| is_same_title(typed, title))
+            .map(|(from, _)| from)
+            .collect();
+        pages.sort_unstable();
+        pages.dedup();
+        let existing: HashSet<PageId> = self
+            .connection
+            .prepare("SELECT id FROM pages")?
+            .query_map([], |row| read_id(row, 0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let is_gone = |page| !existing.contains(&page);
+        let mut changes = Vec::new();
+        for from in pages {
+            let mut blocks = self.blocks(from)?;
+            if find_missing_page(&mut blocks, title, page, is_gone) {
+                changes.push((from, blocks));
+            }
+        }
+        let transaction = self.connection.transaction()?;
+        for (from, blocks) in changes {
+            let title = title_of(&transaction, from)?;
+            write_content(&transaction, from, &title, &blocks)?;
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     /// The start of a page's text, as people read it.
@@ -666,6 +712,40 @@ mod tests {
         let text = database.blocks(notes[0].id).unwrap();
         assert_eq!(text[0].text().unwrap().as_str(), "new");
         database.check_search().unwrap();
+    }
+
+    #[test]
+    fn links_find_a_page_that_was_made_after_them() {
+        let mut database = database();
+        let no_page = |title: &str| {
+            let mention = Mention::NoPage {
+                title: title.into(),
+            };
+            Block::paragraph(RichText::mention(mention, &Style::default()))
+        };
+        let from = NoteSummary::new(None);
+        database
+            .save_note(&from, &[no_page("later"), no_page("Other")])
+            .unwrap();
+        let mut later = NoteSummary::new(None);
+        later.title = "Later".into();
+        database.save_note(&later, &[]).unwrap();
+        database.find_missing_page("Later", later.id).unwrap();
+        let links = database.library().unwrap().links;
+        let to: Vec<_> = links.iter().map(|(_, link)| link.to).collect();
+        assert_eq!(to, [Some(PageLink::page(later.id)), None]);
+        assert_eq!(database.pages_with("later").unwrap().len(), 2);
+
+        // The same goes for links to a page that was deleted for good.
+        database.delete_note(later.id).unwrap();
+        let again = NoteSummary {
+            title: "later".into(),
+            ..NoteSummary::new(None)
+        };
+        database.save_note(&again, &[]).unwrap();
+        database.find_missing_page("later", again.id).unwrap();
+        let links = database.library().unwrap().links;
+        assert_eq!(links[0].1.to, Some(PageLink::page(again.id)));
     }
 
     #[test]

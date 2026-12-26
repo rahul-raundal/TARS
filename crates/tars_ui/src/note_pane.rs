@@ -22,8 +22,8 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 use tars_core::{
-    Block, BlockId, Document, PageId, PageLink, PageLook, Tag, count_text, preview, relabel,
-    replace_tag,
+    Block, BlockId, Document, PageId, PageLink, PageLook, Tag, count_text, find_missing_page,
+    preview, relabel, replace_tag,
 };
 use tars_editor::{Editor, EditorEvent, LinkRequest};
 
@@ -330,14 +330,30 @@ impl NotePane {
                 }
             }
             LibraryEvent::TagReplaced { from, to } => {
-                let mut blocks = self.editor.read(cx).blocks().to_vec();
-                if replace_tag(&mut blocks, from, to.as_ref()) {
-                    self.replace_content(blocks, cx);
-                    // What was typed since the last save has the old tag.
-                    if !matches!(self.save_state, SaveState::Saved) {
-                        self.save(cx);
-                    }
-                }
+                self.change_everywhere(cx, |blocks, _| replace_tag(blocks, from, to.as_ref()));
+            }
+            LibraryEvent::MissingPageMade { title, page } => {
+                let library = self.library.clone();
+                self.change_everywhere(cx, |blocks, cx| {
+                    let is_gone = |page| library.read(cx).note(page).is_none();
+                    find_missing_page(blocks, title, *page, is_gone)
+                });
+            }
+        }
+    }
+
+    /// Makes a change here that the database is making to every note.
+    fn change_everywhere(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut [Block], &Context<Self>) -> bool,
+    ) {
+        let mut blocks = self.editor.read(cx).blocks().to_vec();
+        if change(&mut blocks, cx) {
+            self.replace_content(blocks, cx);
+            // What was typed since the last save is not in the database yet.
+            if !matches!(self.save_state, SaveState::Saved) {
+                self.save(cx);
             }
         }
     }
