@@ -11,6 +11,7 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+tars_calendar = { path = "crates/tars_calendar" }
 tars_core = { path = "crates/tars_core" }
 tars_data = { path = "crates/tars_data" }
 tars_editor = { path = "crates/tars_editor" }
@@ -33,6 +34,8 @@ gpui-webview = "=1.1.0"
 wry = "0.57.3"
 
 anyhow = "1.0.105"
+# Reads calendar files. Without its JSON formats.
+calcard = { version = "0.3.14", default-features = false }
 dirs = "7.0.0"
 emojis = "0.9.1"
 futures-channel = "0.3.34"
@@ -114,6 +117,7 @@ windows = { version = "0.62.2", features = [
     "Storage",
     "Storage_Streams",
     "Web_Http",
+    "Web_Http_Filters",
     "Web_Http_Headers",
     "Win32_Globalization",
     "Win32_Graphics_Direct3D",
@@ -170,6 +174,8 @@ resvg = { opt-level = 3 }
 regex-automata = { opt-level = 3 }
 syntect = { opt-level = 3 }
 taffy = { opt-level = 3 }
+calcard = { opt-level = 3 }
+tars_calendar = { opt-level = 3 }
 tars_data = { opt-level = 3 }
 tars_graph = { opt-level = 3 }
 tars_media = { opt-level = 3 }

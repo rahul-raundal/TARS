@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use tars_core::{Level, NoteSort, PageId, TextKind};
+use tars_data::CalendarSpan;
 use tars_graph::GraphSettings;
 
 use crate::shortcuts::ChosenKeys;
@@ -56,6 +57,8 @@ pub(crate) struct Settings {
     pub quick_note_is_new: bool,
     pub last_quick_note: Option<PageId>,
     pub check_spelling: bool,
+    /// Whether the calendar shows months or weeks.
+    pub calendar_span: CalendarSpan,
     /// The buttons at the top of the window.
     pub toolbar: Vec<ToolbarButton>,
     pub shortcuts: ChosenKeys,
@@ -92,6 +95,7 @@ impl Default for Settings {
             quick_note_is_new: false,
             last_quick_note: None,
             check_spelling: true,
+            calendar_span: CalendarSpan::default(),
             toolbar: ToolbarButton::USUAL.into(),
             shortcuts: ChosenKeys::new(),
         }

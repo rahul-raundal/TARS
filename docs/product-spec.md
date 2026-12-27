@@ -9,7 +9,7 @@ Researched 2026-12-25 from the official help pages listed at the end.
 | Decision | Choice | What it means |
 |---|---|---|
 | Storage | Local SQLite database plus an attachments folder | Every feature fits. Markdown is for import and export, not the storage format. |
-| Online | Local only, single user | No account and no server. Team features are parked, not forgotten. |
+| Online | Local only, single user | No account and no server. Calendars that the user adds are the one thing Tars downloads by itself. Team features are parked, not forgotten. |
 | Platform | Windows first | Code stays portable, but only Windows is tested and packaged. |
 | Window | Apple Notes layout with Windows buttons | Minimise, maximise and close stay at top right. |
 
@@ -445,7 +445,24 @@ Sub-pages and database relations are not in Obsidian. Tars will draw both as lin
 
 ---
 
-## 6. Not yet researched
+## 6. Calendars of other apps (Tars only)
+
+| ID | Feature | Phase | Fit |
+|---|---|---|---|
+| K01 | Add a calendar of Google, Outlook, iCloud or another app with its ICS link, only for reading | 12 | Tars only |
+| K02 | Month and week, with whole-day events, overlapping events and a line for the present | 12 | Tars only |
+| K03 | Repeating events with their exceptions, and time zones | 12 | Tars only |
+| K04 | Details of an event, with a button to join its video call | 12 | Tars only |
+| K05 | A note about an event, which stays with it when the event moves | 12 | Tars only |
+| K06 | Name, colour, hide and remove each calendar | 12 | Tars only |
+| K07 | Look for changes every half hour, and show the last events without the internet | 12 | Tars only |
+| K08 | Sign in with Google or Microsoft | Parked | Server |
+| K09 | Sign in to iCloud and other calendars with CalDAV | Parked | Server |
+| K10 | Add and change events | Parked | Server |
+
+---
+
+## 7. Not yet researched
 
 These have their own Notion help pages that I did not read. Each is checked at the start of its phase.
 

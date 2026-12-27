@@ -3,6 +3,7 @@
 //! This is the only crate that touches SQL. See the `sqlite-migrations` skill
 //! before changing the schema.
 
+mod calendars;
 mod comments;
 mod data;
 mod database;
@@ -17,6 +18,7 @@ mod synced;
 mod times;
 mod vault;
 
+pub use calendars::{EventNote, StoredCalendar};
 pub use data::StoredDatabase;
 pub use database::{CustomEmoji, Database, LibraryData};
 pub use error::{Result, StoreError};

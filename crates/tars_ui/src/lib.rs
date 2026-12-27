@@ -10,6 +10,9 @@ mod attachments;
 mod automation_form;
 mod button_form;
 mod button_run;
+#[cfg(test)]
+mod calendar_tests;
+mod calendar_view;
 mod comments_panel;
 mod database;
 mod date_box;

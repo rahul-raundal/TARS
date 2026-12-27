@@ -18,6 +18,7 @@ This is the plan, and each phase builds part of it. Update this file when a deci
 | Video and sound | Windows' own media player | Only the formats that Windows can play |
 | Live web pages, printing | `gpui-webview` 1.1.0 with `wry` | Uses the WebView2 that comes with Windows |
 | Drawing | Excalidraw 0.18.1 in a web view | MIT. Adds about 1 MB. Its page is packed by `web/draw` |
+| Calendars | `calcard` for ICS files, `jiff` for time zones | Apache-2.0 or MIT |
 | Locked notes | `argon2` and `chacha20poly1305` | Argon2id for the password, XChaCha20-Poly1305 for the notes |
 | Tray, notifications, spell check | `windows` | Windows' own parts |
 | Import and export | `zip`, `csv`, `quick-xml` | PDF files are made by Microsoft Edge, without a window |
@@ -55,11 +56,12 @@ Tars/
                   automations                                     (no GPUI)
     tars_system/  tray, notifications, spell check, global keys   (no GPUI)
     tars_transfer/ import and export of files                     (no GPUI)
+    tars_calendar/ calendar files, repeating events, time zones   (no GPUI)
   web/draw/       the page of the drawing window
   docs/
 ```
 
-- `tars_core`, `tars_store`, `tars_media`, `tars_data`, `tars_system` and `tars_transfer` must never depend on GPUI. They are tested without a window.
+- `tars_core`, `tars_store`, `tars_media`, `tars_data`, `tars_system`, `tars_transfer` and `tars_calendar` must never depend on GPUI. They are tested without a window.
 - `tars_transfer` knows neither the database nor the window. It gets pages and gives files back, or the other way round. `tars_ui` connects it to the library.
 - `tars_system` only does something on Windows. The app crate hands it to `tars_ui` through the `Desktop` trait.
 - In `tars_graph`, the data, layout and camera modules don't import GPUI. Only the view and the drawing do.
@@ -102,7 +104,7 @@ Permanent IDs and operations also leave the door open for sync later. Sync itsel
 
 ## Storage
 
-`pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. `0004_files_and_synced_blocks.sql` added icons, covers, files and synced blocks. `0005_databases.sql` added databases. `0006_templates_and_linked_databases.sql` added templates, the settings of a database, and databases that show the rows of another one. `0007_history_locks_and_comments.sql` added the archive, locked notes, versions, comments, reminders, own emoji and the text of PDF files. Columns below that it lacks come with the phase that needs them.
+`pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. `0004_files_and_synced_blocks.sql` added icons, covers, files and synced blocks. `0005_databases.sql` added databases. `0006_templates_and_linked_databases.sql` added templates, the settings of a database, and databases that show the rows of another one. `0007_history_locks_and_comments.sql` added the archive, locked notes, versions, comments, reminders, own emoji and the text of PDF files. `0008_calendars.sql` added calendars. Columns below that it lacks come with the phase that needs them.
 
 One database in the user's local app data folder, plus an `attachments` folder with files named by content hash.
 
@@ -128,6 +130,8 @@ One database in the user's local app data folder, plus an `attachments` folder w
 | `vaults` | One row for each password that notes were locked with: its hint, and a random key that is encrypted with the password |
 | `sealed_pages`, `sealed_files` | The encrypted content of locked notes, and the files they need |
 | `page_comments` | All comments of a page, encrypted if the note is locked |
+| `calendars` | Name, colour, address, whether it is shown, and the last downloaded file with its time |
+| `event_notes` | Which page is about which event |
 | `reminders` | When to remind the user, a copy of what is in the blocks and cells |
 | `schedule_runs` | When repeating templates and scheduled automations last ran |
 | `custom_emoji` | Names and pictures of the user's own emoji |
@@ -232,6 +236,16 @@ Typing never waits for the disk.
 - The page sends a new picture about a second after each change. The window keeps the latest one in memory. It goes into the note when the window is left or closed, on Ctrl+S, and otherwise every 30 seconds. Storing every change would fill the undo history and the attachments folder.
 - If the note is open, the picture goes through its editor and can be undone. If not, `Library::set_drawing` reads, changes and saves the note in one step in the database. The same step is used just before a note locks and when Tars quits, where there is no time to wait.
 - `crates/tars_ui/drawing` is made by a script and is committed, so building Tars doesn't need Node. To make it again, run `npm ci --ignore-scripts` and `npm run build` in `web/draw`.
+
+## Calendars
+
+- `tars_calendar` reads a calendar file and gives the events between two days, on the user's own clock. It knows neither the internet nor the database.
+- `Calendar::between` works out repeating events each time for the days on the screen, on another thread. Nothing about single events is stored.
+- `calcard` parses the files. It also finds the days of a repeating event, but only gets a small made-up event without a time zone: with the real one it compares the end of the series in the wrong zone.
+- An event is known by its ID and, if it repeats, by the day for which it was planned first. Both stay the same when one or all of them are moved to another hour, so its note does too.
+- The library downloads each calendar every half hour, and five minutes after a failure. The last file is kept in the database, so the events are there without the internet.
+- The address of a calendar is a secret: whoever has it can read the calendar. It is stored as plainly as the notes are, is never logged, and is only sent to the website it names. The Windows web cache isn't used.
+- Tars only downloads from addresses that the user pasted. Links inside events are only opened when they are clicked, and only if they are `https`.
 
 ## Performance targets
 

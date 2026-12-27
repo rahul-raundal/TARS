@@ -11,6 +11,7 @@ use tars_store::{Due, ScheduleRun};
 
 use super::{
     Library,
+    calendars::Refresh,
     databases::{NewRow, Template, clock},
 };
 use crate::{
@@ -81,6 +82,7 @@ pub(crate) fn tick(library: &Entity<Library>, now: DateTime, cx: &mut App) -> Ta
     library.update(cx, |library, cx| {
         library.lock_if_idle(cx);
         library.read_pdfs(cx);
+        library.refresh_calendars(Refresh::WhenDue, cx);
     });
     let reminded = remind(library, now, cx);
     let runs = library.update(cx, |library, cx| library.due_runs(now, cx));

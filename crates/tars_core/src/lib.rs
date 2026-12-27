@@ -52,8 +52,8 @@ pub use facts::{
 pub use find::find_all;
 pub use html::{HtmlPage, from_html, read_html, read_html_page};
 pub use id::{
-    AutomationId, BlockId, CommentId, FolderId, OptionId, PageId, ParseIdError, PropertyId, SyncId,
-    ViewId,
+    AutomationId, BlockId, CalendarId, CommentId, FolderId, OptionId, PageId, ParseIdError,
+    PropertyId, SyncId, ViewId,
 };
 pub use link::{is_safe_link, normalize_link};
 pub use markdown::{

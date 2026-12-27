@@ -355,9 +355,10 @@ impl Render for Attachments {
         let width = self.width.clone();
         let this = cx.entity();
         let measure = canvas(
-            move |bounds, _, cx| {
+            move |bounds, window, cx| {
                 if width.replace(bounds.size.width) != bounds.size.width {
-                    this.update(cx, |_, cx| cx.notify());
+                    // Drawing goes on now, and would lose the request to draw again.
+                    window.defer(cx, move |_, cx| this.update(cx, |_, cx| cx.notify()));
                 }
             },
             |_, (), _, _| {},

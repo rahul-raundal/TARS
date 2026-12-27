@@ -23,11 +23,12 @@ use tars_core::{PageId, PageLink, Tag, TagFilter};
 use crate::{
     actions::{
         self, CloseTab, CopyPageLink, FindInPage, GoBack, GoForward, GoUp, NewNote, NewWindow,
-        NextPane, NextTab, OpenGraph, OpenPageOptions, OpenSearch, OpenSettings, OpenTab,
-        PreviousPane, PreviousTab, ReopenTab, ResetZoom, ToggleAttachments, ToggleLocalGraph,
-        ToggleSidebar, ToggleTheme, ZoomIn, ZoomOut,
+        NextPane, NextTab, OpenCalendar, OpenGraph, OpenPageOptions, OpenSearch, OpenSettings,
+        OpenTab, PreviousPane, PreviousTab, ReopenTab, ResetZoom, ToggleAttachments,
+        ToggleLocalGraph, ToggleSidebar, ToggleTheme, ZoomIn, ZoomOut,
     },
     attachments::{Attachments, AttachmentsEvent},
+    calendar_view::{CalendarView, CalendarViewEvent},
     database::act,
     desktop,
     gallery::{CardOpened, Gallery},
@@ -63,6 +64,7 @@ pub struct MainWindow {
     closed_tabs: Vec<ClosedTab>,
     gallery: Entity<Gallery>,
     graph: Entity<GraphPanel>,
+    calendar: Entity<CalendarView>,
     /// The graph around the open note.
     local_graph: Entity<GraphPanel>,
     /// Whether the gallery is hidden behind a note that was opened from it.
@@ -79,7 +81,7 @@ pub struct MainWindow {
     focus: FocusHandle,
     /// For the gallery and the attachments.
     cards_focus: FocusHandle,
-    _subscriptions: [Subscription; 10],
+    _subscriptions: [Subscription; 11],
 }
 
 /// Opens a page in the main window that `window` is.
@@ -105,6 +107,7 @@ impl MainWindow {
         let note = tab.note.clone();
         let gallery = cx.new(|cx| Gallery::new(library.clone(), Source::AllNotes, cx));
         let graph = cx.new(|cx| GraphPanel::new(library.clone(), Scope::Everything, window, cx));
+        let calendar = cx.new(|cx| CalendarView::new(library.clone(), cx));
         let local_graph =
             cx.new(|cx| GraphPanel::new(library.clone(), Scope::AroundPage(None), window, cx));
         let first = list.read(cx).selected();
@@ -130,6 +133,10 @@ impl MainWindow {
             }),
             cx.subscribe_in(&graph, window, Self::graph_event),
             cx.subscribe_in(&local_graph, window, Self::graph_event),
+            cx.subscribe_in(&calendar, window, |this, _, event, window, cx| {
+                let CalendarViewEvent::OpenNote(page) = event;
+                this.open_page(PageLink::page(*page), window, cx);
+            }),
             cx.observe(&library, Self::library_changed),
             show_problems(&library, window, cx),
             cx.subscribe_in(
@@ -144,6 +151,10 @@ impl MainWindow {
                             // Links that were just typed belong in it too.
                             this.note.update(cx, |note, cx| note.save(cx));
                             this.graph.focus_handle(cx).focus(window, cx);
+                        }
+                        Place::Calendar => {
+                            this.note.update(cx, |note, cx| note.save(cx));
+                            this.calendar.focus_handle(cx).focus(window, cx);
                         }
                     }
                     cx.notify();
@@ -175,6 +186,7 @@ impl MainWindow {
             closed_tabs: Vec::new(),
             gallery,
             graph,
+            calendar,
             local_graph,
             note_covers_gallery: false,
             attachments: None,
@@ -274,9 +286,9 @@ impl MainWindow {
     fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = match self.sidebar.read(cx).place() {
             // New notes don't show up in these places.
-            Place::Notes(Source::RecentlyDeleted | Source::Archive) | Place::Graph => {
-                Source::AllNotes
-            }
+            Place::Notes(Source::RecentlyDeleted | Source::Archive)
+            | Place::Graph
+            | Place::Calendar => Source::AllNotes,
             Place::Notes(source) => source.clone(),
         };
         let page = self
@@ -299,7 +311,8 @@ impl MainWindow {
             Place::Notes(
                 Source::RecentlyDeleted | Source::Archive | Source::Templates | Source::Tags(_),
             )
-            | Place::Graph => Source::AllNotes,
+            | Place::Graph
+            | Place::Calendar => Source::AllNotes,
             Place::Notes(source) => source.clone(),
         };
         let page = self.library.update(cx, |library, cx| {
@@ -322,7 +335,7 @@ impl MainWindow {
             return;
         };
         let focus = focus_for(link, note.title.is_empty());
-        if *self.sidebar.read(cx).place() == Place::Graph {
+        if self.sidebar.read(cx).place().source().is_none() {
             self.go_to_place(&Source::AllNotes, cx);
         }
         self.note_covers_gallery = true;
@@ -422,7 +435,7 @@ impl MainWindow {
             self.note.update(cx, |note, cx| note.save(cx));
             let source = match self.sidebar.read(cx).place() {
                 Place::Notes(source) => source.clone(),
-                Place::Graph => {
+                Place::Graph | Place::Calendar => {
                     self.go_to_place(&Source::AllNotes, cx);
                     Source::AllNotes
                 }
@@ -705,7 +718,7 @@ impl Render for MainWindow {
                 self.attachments.is_some()
                     || (self.applied.notes_view == NotesView::Gallery && !self.note_covers_gallery)
             }
-            Place::Graph => true,
+            Place::Graph | Place::Calendar => true,
         };
         let covered = hides_note || self.search.is_some() || window.has_active_dialog(cx);
         self.note
@@ -722,6 +735,7 @@ impl Render for MainWindow {
                 }
             },
             Place::Graph => theme::pane(self.graph.clone(), cx).into_any_element(),
+            Place::Calendar => theme::pane(self.calendar.clone(), cx).into_any_element(),
         };
         let search = self.search.as_ref().map(|(search, _)| {
             h_flex()
@@ -815,6 +829,10 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &OpenGraph, _, cx| {
                 this.sidebar
                     .update(cx, |sidebar, cx| sidebar.open(Place::Graph, cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenCalendar, _, cx| {
+                this.sidebar
+                    .update(cx, |sidebar, cx| sidebar.open(Place::Calendar, cx));
             }))
             .on_action(cx.listener(|this, _: &ToggleLocalGraph, _, cx| {
                 this.toggle_local_graph(cx);
@@ -1023,6 +1041,11 @@ pub(crate) mod tests {
 
         pub(crate) fn note(&self) -> Entity<NotePane> {
             self.view.read_with(&self.cx, |view, _| view.note.clone())
+        }
+
+        pub(crate) fn calendar(&self) -> Entity<CalendarView> {
+            self.view
+                .read_with(&self.cx, |view, _| view.calendar.clone())
         }
 
         /// What the open note shows now.

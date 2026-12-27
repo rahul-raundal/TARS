@@ -48,6 +48,7 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
             command("tars::OpenGraph", "Graph"),
             command("tars::ToggleLocalGraph", "Graph around this note"),
             command("tars::ToggleAttachments", "Attachments"),
+            command("tars::OpenCalendar", "Calendar"),
             command("tars::ToggleTheme", "Light or dark"),
             command("tars::ZoomIn", "Larger"),
             command("tars::ZoomOut", "Smaller"),

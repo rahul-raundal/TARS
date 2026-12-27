@@ -55,7 +55,7 @@ fn store_failure(error: &StoreError) -> Failure {
 }
 
 /// Addresses can be private, so they are not logged.
-fn web_failure(error: &MediaError) -> Failure {
+pub(super) fn web_failure(error: &MediaError) -> Failure {
     tracing::warn!("could not download: {error}");
     match error {
         MediaError::Status(404) => "There is nothing at this address.".into(),

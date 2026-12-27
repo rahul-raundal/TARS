@@ -194,7 +194,7 @@ impl MainWindow {
         // What was just typed belongs in it too.
         self.note.update(cx, |note, cx| note.save(cx));
         let mut shown = self.shown(cx);
-        if shown.place == Place::Graph {
+        if shown.place.source().is_none() {
             shown.place = Place::Notes(Source::AllNotes);
         }
         shown.covers_gallery = true;
@@ -261,7 +261,7 @@ impl MainWindow {
                 Place::Notes(Source::Folder(folder)) => {
                     self.library.read(cx).folder(*folder).is_none()
                 }
-                Place::Notes(_) | Place::Graph => false,
+                Place::Notes(_) | Place::Graph | Place::Calendar => false,
             };
             if folder_is_gone {
                 shown.place = Place::Notes(Source::AllNotes);
@@ -282,8 +282,10 @@ impl MainWindow {
         } else {
             &tab.shown.place
         };
-        if *place == Place::Graph {
-            return "Graph".into();
+        match place {
+            Place::Graph => return "Graph".into(),
+            Place::Calendar => return "Calendar".into(),
+            Place::Notes(_) => {}
         }
         let page = tab.note.read(cx).page();
         let title = page.and_then(|page| self.library.read(cx).title(page));

@@ -21,7 +21,7 @@ impl MainWindow {
             Place::Notes(_) => {
                 self.attachments.is_none() && self.applied.notes_view == NotesView::List
             }
-            Place::Graph => false,
+            Place::Graph | Place::Calendar => false,
         };
         let mut panes = Vec::with_capacity(3);
         panes.extend(self.applied.sidebar_open.then_some(Pane::Sidebar));
@@ -63,6 +63,7 @@ impl MainWindow {
     pub(super) fn focus_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.sidebar.read(cx).place() {
             Place::Graph => self.graph.focus_handle(cx).focus(window, cx),
+            Place::Calendar => self.calendar.focus_handle(cx).focus(window, cx),
             Place::Notes(_) => {
                 let shows_note = self.attachments.is_none()
                     && match self.applied.notes_view {

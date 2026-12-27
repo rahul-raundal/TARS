@@ -256,9 +256,10 @@ impl Render for Gallery {
         let width = self.width.clone();
         let gallery = cx.entity();
         let measure = canvas(
-            move |bounds, _, cx| {
+            move |bounds, window, cx| {
                 if width.replace(bounds.size.width) != bounds.size.width {
-                    gallery.update(cx, |_, cx| cx.notify());
+                    // Drawing goes on now, and would lose the request to draw again.
+                    window.defer(cx, move |_, cx| gallery.update(cx, |_, cx| cx.notify()));
                 }
             },
             |_, (), _, _| {},

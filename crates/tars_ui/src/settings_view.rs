@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod appearance;
+mod calendars;
 
 /// After how many minutes locked notes close. 0 is never.
 const LOCK_TIMES: [u16; 6] = [1, 5, 15, 30, 60, 0];
@@ -36,18 +37,20 @@ enum Section {
     Shortcuts,
     QuickNotes,
     LockedNotes,
+    Calendars,
     Emoji,
     About,
 }
 
 impl Section {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::General,
         Self::Appearance,
         Self::Toolbar,
         Self::Shortcuts,
         Self::QuickNotes,
         Self::LockedNotes,
+        Self::Calendars,
         Self::Emoji,
         Self::About,
     ];
@@ -60,6 +63,7 @@ impl Section {
             Self::Shortcuts => "Shortcuts",
             Self::QuickNotes => "Quick notes and tray",
             Self::LockedNotes => "Locked notes",
+            Self::Calendars => "Calendars",
             Self::Emoji => "Your emoji",
             Self::About => "About Tars",
         }
@@ -73,6 +77,7 @@ impl Section {
             Self::Shortcuts => IconName::Keyboard,
             Self::QuickNotes => IconName::Zap,
             Self::LockedNotes => IconName::Lock,
+            Self::Calendars => IconName::Calendar,
             Self::Emoji => IconName::FaceSlightlySmiling,
             Self::About => IconName::Info,
         }
@@ -119,11 +124,15 @@ pub(crate) struct SettingsView {
     search: Entity<InputState>,
     emoji_name: Entity<InputState>,
     adding: Adding,
+    /// The link of a new calendar.
+    calendar_link: Entity<InputState>,
+    adding_calendar: Adding,
+    calendar_names: Vec<calendars::CalendarName>,
     /// The names of the user's pictures for the glass look.
     backdrops: Vec<String>,
     adding_backdrop: Adding,
     listing: Option<Task<()>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 /// Keys that work in every app, so they must not be typed by accident.
@@ -144,8 +153,21 @@ impl SettingsView {
     fn new(library: Entity<Library>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search shortcuts"));
         let emoji_name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+        let calendar_link =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Paste the link of a calendar"));
         let subscriptions = [
-            cx.observe(&library, |_, _, cx| cx.notify()),
+            cx.observe_in(&library, window, |this, _, window, cx| {
+                this.follow_calendars(window, cx);
+                cx.notify();
+            }),
+            cx.subscribe_in(
+                &calendar_link,
+                window,
+                |this, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.add_calendar(window, cx),
+                    InputEvent::Change | InputEvent::Focus | InputEvent::Blur => {}
+                },
+            ),
             cx.subscribe(&search, |_, _, event, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
@@ -158,12 +180,16 @@ impl SettingsView {
             search,
             emoji_name,
             adding: Adding::No,
+            calendar_link,
+            adding_calendar: Adding::No,
+            calendar_names: Vec::new(),
             backdrops: Vec::new(),
             adding_backdrop: Adding::No,
             listing: None,
             _subscriptions: subscriptions,
         };
         this.list_backdrops(cx);
+        this.follow_calendars(window, cx);
         this
     }
 
@@ -761,7 +787,7 @@ impl SettingsView {
         v_flex()
             .child(Self::line(format!("Tars {}", env!("CARGO_PKG_VERSION"))))
             .child(Self::note(
-                "Tars works without the internet, so it does not look for updates. To update \
+                "Tars does not look for updates by itself. To update \
                  it, run the installer of a newer version. Your notes stay.",
                 cx,
             ))
@@ -817,6 +843,7 @@ impl Render for SettingsView {
             Section::Shortcuts => self.shortcuts(cx),
             Section::QuickNotes => self.quick_notes(cx),
             Section::LockedNotes => self.locked_notes(cx),
+            Section::Calendars => self.calendars(cx),
             Section::Emoji => self.emoji(cx),
             Section::About => self.about(cx),
         };
@@ -840,10 +867,23 @@ impl Render for SettingsView {
 }
 
 pub(crate) fn open(library: &Entity<Library>, window: &mut Window, cx: &mut App) {
+    open_at(library, Section::General, window, cx);
+}
+
+/// Opens the settings where calendars are added.
+pub(crate) fn open_calendars(library: &Entity<Library>, window: &mut Window, cx: &mut App) {
+    open_at(library, Section::Calendars, window, cx);
+}
+
+fn open_at(library: &Entity<Library>, section: Section, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    let view = cx.new(|cx| SettingsView::new(library.clone(), window, cx));
+    let view = cx.new(|cx| {
+        let mut view = SettingsView::new(library.clone(), window, cx);
+        view.section = section;
+        view
+    });
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .title("Settings")

@@ -74,6 +74,11 @@ define_id!(
     "automation"
 );
 define_id!(
+    /// Permanent ID of a calendar of another app.
+    CalendarId,
+    "calendar"
+);
+define_id!(
     /// Permanent ID of a folder.
     FolderId,
     "folder"

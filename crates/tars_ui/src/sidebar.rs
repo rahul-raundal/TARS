@@ -37,6 +37,17 @@ use crate::{
 pub(crate) enum Place {
     Notes(Source),
     Graph,
+    Calendar,
+}
+
+impl Place {
+    /// The notes that are listed there, if any.
+    pub(crate) const fn source(&self) -> Option<&Source> {
+        match self {
+            Self::Notes(source) => Some(source),
+            Self::Graph | Self::Calendar => None,
+        }
+    }
 }
 
 /// The user picked another place.
@@ -128,7 +139,7 @@ impl Sidebar {
                 }
             }
             Place::Notes(Source::Archive) if !library.has_archive() => Source::AllNotes,
-            Place::Notes(_) | Place::Graph => return,
+            Place::Notes(_) | Place::Graph | Place::Calendar => return,
         };
         self.open(Place::Notes(place), cx);
     }
@@ -458,7 +469,7 @@ impl Sidebar {
         let places = self.places(cx);
         let now = match &self.place {
             Place::Notes(source) => places.iter().position(|place| place == source),
-            Place::Graph => None,
+            Place::Graph | Place::Calendar => None,
         };
         let next = match now {
             Some(now) if is_forward => now + 1,
@@ -475,7 +486,7 @@ impl Sidebar {
     fn folder_for_keys(&self, window: &Window) -> Option<FolderId> {
         match &self.place {
             Place::Notes(Source::Folder(id)) if self.focus.is_focused(window) => Some(*id),
-            Place::Notes(_) | Place::Graph => None,
+            Place::Notes(_) | Place::Graph | Place::Calendar => None,
         }
     }
 
@@ -778,6 +789,7 @@ impl Sidebar {
         let library = self.library.clone();
         let sidebar = cx.entity();
         let graph_open = self.place == Place::Graph;
+        let calendar_open = self.place == Place::Calendar;
         h_flex()
             .p_2()
             .gap_1()
@@ -791,6 +803,16 @@ impl Sidebar {
                     .tooltip(shortcuts::tip("Graph", "Ctrl+G", cx))
                     .when(graph_open, |button| button.bg(cx.theme().sidebar_accent))
                     .on_click(cx.listener(|this, _, _, cx| this.open(Place::Graph, cx))),
+            )
+            .child(
+                Button::new("calendar")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Calendar))
+                    .tooltip(shortcuts::tip("Calendar", "Ctrl+Shift+C", cx))
+                    .when(calendar_open, |button| button.bg(cx.theme().sidebar_accent))
+                    .debug_selector(|| "open-calendar".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.open(Place::Calendar, cx))),
             )
             .child(
                 Button::new("settings")
@@ -903,7 +925,7 @@ impl Sidebar {
     const fn tag_filter(&self) -> Option<&TagFilter> {
         match &self.place {
             Place::Notes(Source::Tags(filter)) => Some(filter),
-            Place::Notes(_) | Place::Graph => None,
+            Place::Notes(_) | Place::Graph | Place::Calendar => None,
         }
     }
 

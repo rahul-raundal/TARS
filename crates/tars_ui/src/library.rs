@@ -1,4 +1,5 @@
 mod backdrops;
+pub(crate) mod calendars;
 mod clock;
 pub(crate) mod databases;
 mod emoji;
@@ -12,6 +13,7 @@ pub(crate) mod transfer;
 mod versions;
 
 pub(crate) use self::backdrops::backdrop_path;
+use self::calendars::Calendars;
 use self::clock::Automatic;
 pub(crate) use self::clock::start_clock;
 #[cfg(test)]
@@ -136,6 +138,7 @@ pub struct Library {
     /// The passwords that notes are locked with, the newest first.
     vaults: Vec<Vault>,
     automatic: Automatic,
+    calendars: Calendars,
     emoji: Vec<CustomEmoji>,
     pdf_reading: PdfReading,
     /// When the user last did something in a window.
@@ -152,7 +155,7 @@ impl Library {
         let limit = dates::trash_limit(now());
         transfer::remove_printed(&Self::printing_folder(&store));
         let stored = store.files();
-        let (data, (vaults, runs), settings) = store.run_blocking(move |database| {
+        let (data, (vaults, runs, calendars), settings) = store.run_blocking(move |database| {
             if let Some(limit) = limit {
                 let purged = database.purge_deleted_before(limit)?;
                 tracing::info!(purged, "removed expired notes");
@@ -169,7 +172,8 @@ impl Library {
             };
             let versions = database.thin_out_versions(now())?;
             tracing::info!(versions, "removed old versions of notes");
-            let kept = (database.vaults()?, database.schedule_runs()?);
+            let calendars = (database.calendars()?, database.event_notes()?);
+            let kept = (database.vaults()?, database.schedule_runs()?, calendars);
             Ok((database.library()?, kept, settings))
         })?;
         let LibraryData {
@@ -207,6 +211,7 @@ impl Library {
                 .collect(),
             vaults,
             automatic: Automatic::new(runs),
+            calendars: Calendars::new(calendars.0, calendars.1),
             emoji,
             pdf_reading: PdfReading::ToDo,
             used_at: None,

@@ -41,6 +41,10 @@ impl Color {
             Self::Red => "red",
         }
     }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|color| color.name() == name)
+    }
 }
 
 /// A colour on text or on a whole block. It has one or the other, not both.
@@ -75,11 +79,7 @@ impl TryFrom<String> for Tint {
             Some(name) => (name, Self::Background),
             None => (&name, Self::Text),
         };
-        Color::ALL
-            .into_iter()
-            .find(|color| color.name() == name)
-            .map(tint)
-            .ok_or(UnknownColor)
+        Color::named(name).map(tint).ok_or(UnknownColor)
     }
 }
 

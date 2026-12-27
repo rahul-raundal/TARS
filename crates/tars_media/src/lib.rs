@@ -23,7 +23,7 @@ pub use equation::{Equation, EquationStyle, equation, equation_svg};
 pub use pdf::Pdf;
 pub use player::{Player, PlayerState};
 pub use thumbnail::thumbnail;
-pub use web::{Fetched, fetch};
+pub use web::{Fetched, fetch, fetch_private};
 
 /// A drawn picture.
 #[derive(Debug, Clone, PartialEq, Eq)]

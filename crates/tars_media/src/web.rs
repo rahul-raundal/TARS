@@ -14,10 +14,32 @@ pub struct Fetched {
 /// call it for something that the user asked for.
 #[cfg(windows)]
 pub fn fetch(url: &str, most: u64) -> Result<Fetched> {
+    download(&windows::Web::Http::HttpClient::new()?, url, most)
+}
+
+/// Like [`fetch`], for something private that changes: Windows keeps no copy of
+/// it, gives no older one, and never asks for a password in a window.
+#[cfg(windows)]
+pub fn fetch_private(url: &str, most: u64) -> Result<Fetched> {
+    use windows::Web::Http::{
+        Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior, HttpCacheWriteBehavior},
+        HttpClient,
+    };
+
+    let filter = HttpBaseProtocolFilter::new()?;
+    filter.SetAllowUI(false)?;
+    let cache = filter.CacheControl()?;
+    cache.SetReadBehavior(HttpCacheReadBehavior::MostRecent)?;
+    cache.SetWriteBehavior(HttpCacheWriteBehavior::NoCache)?;
+    download(&HttpClient::Create(&filter)?, url, most)
+}
+
+#[cfg(windows)]
+fn download(client: &windows::Web::Http::HttpClient, url: &str, most: u64) -> Result<Fetched> {
     use windows::{
         Foundation::Uri,
         Storage::Streams::{Buffer, DataReader, InputStreamOptions},
-        Web::Http::{HttpClient, HttpCompletionOption},
+        Web::Http::HttpCompletionOption,
         core::HSTRING,
     };
 
@@ -26,7 +48,6 @@ pub fn fetch(url: &str, most: u64) -> Result<Fetched> {
     const PIECE: u32 = 256 * 1024;
 
     let too_large = || MediaError::TooLarge(most / (1024 * 1024));
-    let client = HttpClient::new()?;
     // Some sites refuse a program without a name.
     client
         .DefaultRequestHeaders()?
@@ -83,6 +104,11 @@ pub fn fetch(_url: &str, _most: u64) -> Result<Fetched> {
     Err(crate::MediaError::NotSupported)
 }
 
+#[cfg(not(windows))]
+pub fn fetch_private(_url: &str, _most: u64) -> Result<Fetched> {
+    Err(crate::MediaError::NotSupported)
+}
+
 #[cfg(test)]
 #[cfg(windows)]
 mod tests {
@@ -113,6 +139,26 @@ mod tests {
         assert_eq!(fetched.bytes, b"hello");
         assert_eq!(fetched.kind, "text/html");
         assert_eq!(fetched.url, url);
+    }
+
+    /// A calendar must not come from a copy that Windows kept.
+    #[test]
+    fn private_things_are_downloaded_again_each_time() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for text in ["one", "two"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request).unwrap();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nCache-Control: max-age=9999\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{text}"
+                );
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        assert_eq!(fetch_private(&url, 1000).unwrap().bytes, b"one");
+        assert_eq!(fetch_private(&url, 1000).unwrap().bytes, b"two");
     }
 
     #[test]

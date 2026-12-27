@@ -58,7 +58,7 @@ use self::{
     timeline::TimelineState,
 };
 pub(crate) use self::{
-    cell::{Lines, checkbox, popup_box, render_value, type_icon},
+    cell::{Lines, checkbox, color_label, popup_box, render_value, tag_color, type_icon},
     cell_editor::{CellEditor, CellEvent},
     filters::{FilterChanged, FilterForm},
     formula::{FormulaPlace, open_formula},

@@ -18,6 +18,7 @@ pub(crate) const PEEK: &str = "Peek";
 pub(crate) const COMMENTS: &str = "Comments";
 pub(crate) const DATE_BOX: &str = "DateBox";
 pub(crate) const VERSIONS: &str = "Versions";
+pub(crate) const CALENDAR: &str = "Calendar";
 
 actions!(
     tars,
@@ -38,6 +39,7 @@ actions!(
         CopyPageLink,
         OpenGraph,
         ToggleLocalGraph,
+        OpenCalendar,
         ToggleAttachments,
         OpenTab,
         CloseTab,
@@ -102,6 +104,17 @@ actions!(peek, [ClosePeek, NextRow, PreviousRow]);
 actions!(comments, [CloseComments]);
 actions!(date_box, [CloseDateBox]);
 actions!(versions, [CloseVersions]);
+actions!(
+    calendar,
+    [
+        PreviousDates,
+        NextDates,
+        GoToToday,
+        ShowMonth,
+        ShowWeek,
+        CloseEvent
+    ]
+);
 
 pub(crate) fn init(cx: &mut App) {
     let window = Some(MAIN_WINDOW);
@@ -129,6 +142,13 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-g", OpenGraph, window),
         KeyBinding::new("ctrl-shift-g", ToggleLocalGraph, window),
         KeyBinding::new("ctrl-shift-a", ToggleAttachments, window),
+        KeyBinding::new("ctrl-shift-c", OpenCalendar, window),
+        KeyBinding::new("left", PreviousDates, Some(CALENDAR)),
+        KeyBinding::new("right", NextDates, Some(CALENDAR)),
+        KeyBinding::new("t", GoToToday, Some(CALENDAR)),
+        KeyBinding::new("m", ShowMonth, Some(CALENDAR)),
+        KeyBinding::new("w", ShowWeek, Some(CALENDAR)),
+        KeyBinding::new("escape", CloseEvent, Some(CALENDAR)),
         KeyBinding::new("ctrl-t", OpenTab, window),
         KeyBinding::new("ctrl-w", CloseTab, window),
         KeyBinding::new("ctrl-shift-t", ReopenTab, window),

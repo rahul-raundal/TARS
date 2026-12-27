@@ -1,6 +1,6 @@
 # Tars roadmap
 
-Twelve phases, 0 to 11. Each ends with an app that runs. IDs such as L01 refer to [product-spec.md](product-spec.md), where every item carries its phase.
+Thirteen phases, 0 to 12. Each ends with an app that runs. IDs such as L01 refer to [product-spec.md](product-spec.md), where every item carries its phase.
 
 **A phase is finished when** its exit checks pass, formatting, lint and tests are clean, and you have tried it and agreed.
 
@@ -18,6 +18,7 @@ Twelve phases, 0 to 11. Each ends with an app that runs. IDs such as L01 refer t
 | 9 | Finish and release | Large | Install it, lock notes, import and export |
 | 10 | Looks | Medium | Change how all of Tars looks |
 | 11 | Drawing | Medium | Draw diagrams without learning a syntax |
+| 12 | Calendars | Medium | See the events of other calendars and write notes about them |
 
 The graph waits until Phase 5 because it needs links to draw.
 
@@ -300,6 +301,30 @@ Known limits:
 
 ---
 
+## Phase 12: Calendars
+
+- Paste the ICS link of a calendar from Google, Outlook, iCloud or another app
+- A calendar page with months and weeks, from the button beside the graph or Ctrl+Shift+C
+- The details of an event, a button for its video call, and a note about it
+- A Calendars section in the settings
+
+**Exit checks**
+- Repeating events, exceptions and time zones land on the right day and hour.
+- The last events are shown without the internet.
+- A note stays with its event when the event moves.
+
+**Decided, 2026-12-27:** links come first, because they need no account, no approval by Google or Microsoft and no server. Signing in comes later, if at all.
+
+**Status, 2026-12-27:** built. Tests cover repeating events with their exceptions in several time zones, wrong links, no internet, hiding and removing, and notes that stay with a moved event. A month with 16,000 events is worked out in about 0.05 seconds. In the real window, made-up calendars were added and looked at in every look. Still to try: real links of Google, Outlook and iCloud.
+
+Known limits:
+- Calendars are only read. Events can't be added or changed.
+- Google and Outlook can take hours to put a change into the link.
+- A work account may not allow such links.
+- Events don't give reminders, and they aren't found by the search.
+
+---
+
 ## Parked
 
-Not scheduled, because each needs a server, accounts or another company's service: sync between devices, sharing, live collaboration, person mentions, suggested edits, AI, public pages, and mail or Slack actions. A few local items are also parked: handwriting, feed and map views, and dashboards.
+Not scheduled, because each needs a server, accounts or another company's service: sync between devices, sharing, live collaboration, person mentions, suggested edits, AI, public pages, and mail or Slack actions, and signing in to calendars. A few local items are also parked: handwriting, feed and map views, and dashboards.

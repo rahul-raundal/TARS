@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_databases.sql"),
     include_str!("../migrations/0006_templates_and_linked_databases.sql"),
     include_str!("../migrations/0007_history_locks_and_comments.sql"),
+    include_str!("../migrations/0008_calendars.sql"),
 ];
 
 const BACKUPS_TO_KEEP: usize = 3;
@@ -442,6 +443,64 @@ mod tests {
             "page_comments",
             "reminders",
         ] {
+            assert_eq!(
+                row(&format!("SELECT CAST(count(*) AS TEXT) FROM {table}")),
+                "0"
+            );
+        }
+        assert_eq!(count(folder.path()), 1);
+        // A second start changes nothing and makes no other backup.
+        run(&mut connection, folder.path()).unwrap();
+        assert_eq!(count(folder.path()), 1);
+    }
+
+    /// Real rows from version 7: a locked note, an old version, a comment, a
+    /// reminder and the text of a file.
+    #[test]
+    fn everything_from_the_seventh_version_is_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_list(&mut connection, Path::new("unused"), &MIGRATIONS[..7]).unwrap();
+        connection
+            .execute_batch(
+                r#"INSERT INTO folders (id, name, position) VALUES ('f', 'नोट', 0);
+                INSERT INTO folders (id, parent_id, name, position) VALUES ('g', 'f', '', 1);
+                INSERT INTO pages (id, folder_id, title, preview, created_at, edited_at, pinned,
+                    locked, deleted_at, archived_at) VALUES
+                    ('p', 'g', 'नोट 🙂', 'x', 1, 2, 1, 1, NULL, 4),
+                    ('t', NULL, '', '', 1, 2, 0, 0, 9, NULL);
+                INSERT INTO vaults VALUES (3, 'hint', x'01', 8, 1, x'02', 5);
+                INSERT INTO sealed_pages VALUES ('p', 3, x'0304');
+                INSERT INTO page_versions VALUES (6, 't', 1, 2, 'old', NULL, x'05');
+                INSERT INTO page_comments VALUES ('t', NULL, x'06');
+                INSERT INTO reminders VALUES ('t', 'b', '2026-12-26T09:00:00');
+                INSERT INTO attachments VALUES (printf('%064d', 7), 10, 1, 5);
+                INSERT INTO file_text VALUES (9, printf('%064d', 7), 'नोट');
+                INSERT INTO settings VALUES ('theme', '"dark"');"#,
+            )
+            .unwrap();
+        run(&mut connection, folder.path()).unwrap();
+        let row =
+            |sql: &str| -> String { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            row(
+                "SELECT group_concat(concat_ws('|', id, ifnull(folder_id, '-'), title, edited_at,
+                     pinned, locked, ifnull(deleted_at, '-'), ifnull(archived_at, '-')), ';')
+                 FROM (SELECT * FROM pages ORDER BY id)"
+            ),
+            "p|g|नोट 🙂|2|1|1|-|4;t|-||2|0|0|9|-"
+        );
+        assert_eq!(
+            row(
+                "SELECT concat_ws('|', folders.parent_id, hint, hex(sealed_pages.data),
+                     page_versions.title, hex(page_comments.data), at, body, value)
+                 FROM folders, vaults, sealed_pages, page_versions, page_comments, reminders,
+                     file_text, settings
+                 WHERE folders.id = 'g'"
+            ),
+            "f|hint|0304|old|06|2026-12-26T09:00:00|नोट|\"dark\""
+        );
+        for table in ["calendars", "event_notes"] {
             assert_eq!(
                 row(&format!("SELECT CAST(count(*) AS TEXT) FROM {table}")),
                 "0"

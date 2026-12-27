@@ -44,7 +44,7 @@ pub(crate) const fn type_icon(kind: PropertyType) -> &'static str {
 }
 
 /// The background of an option, which both light and dark text can be read on.
-pub(super) fn tag_color(color: Color, cx: &App) -> Hsla {
+pub(crate) fn tag_color(color: Color, cx: &App) -> Hsla {
     let amount = if cx.theme().mode.is_dark() {
         0.35
     } else {
