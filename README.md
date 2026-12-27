@@ -2,7 +2,7 @@
 
 A desktop notes app for Windows, written in Rust with [GPUI](https://gpui.rs). Notes are stored on your computer only.
 
-**Status:** all nine phases are built: notes in folders, with a Notion-style block editor, media, links between pages, tags, smart folders, search, a graph of all notes, databases, locked notes, comments, version history, reminders, automations, tabs, import and export. Some checks are still open, and the installer has only been tried on one PC. See the [roadmap](docs/roadmap.md).
+**Status:** all phases are built: notes in folders, with a Notion-style block editor, drawings, media, links between pages, tags, smart folders, search, a graph of all notes, databases, locked notes, comments, version history, reminders, automations, tabs, import and export. Some checks are still open, and the installer has only been tried on one PC. See the [roadmap](docs/roadmap.md).
 
 ## Set up
 
@@ -76,6 +76,7 @@ crates/
   tars_store/  SQLite database, migrations, backups and encryption
   tars_system/ tray icon, notifications, spell check and keys of Windows
   tars_transfer/ import and export, with no UI or storage code
+web/draw/      the page of the drawing window, only needed to change it
 installer/     script for the Windows installer
 docker/        image and script for the container checks
 docs/          product spec, roadmap, architecture

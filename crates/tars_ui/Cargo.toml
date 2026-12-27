@@ -28,6 +28,7 @@ zeroize.workspace = true
 
 # Web pages shown inside a note.
 [target.'cfg(windows)'.dependencies]
+flate2.workspace = true
 gpui-webview.workspace = true
 wry.workspace = true
 

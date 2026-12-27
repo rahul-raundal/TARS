@@ -5,3 +5,4 @@
 .env
 .vs/
 .idea/
+/web/draw/node_modules/

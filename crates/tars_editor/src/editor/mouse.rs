@@ -161,6 +161,10 @@ impl Editor {
                 });
             }
             let is_on_it = !shift && !below && !self.is_beside(row, event.position.x, window);
+            let is_twice = event.click_count == 2;
+            if is_on_it && is_twice && self.open_drawing(self.rows[row].id, cx) {
+                return;
+            }
             let opens = self.page_of(block).filter(|_| is_on_it);
             if opens.is_none() {
                 self.choose_range(row, row, cx);

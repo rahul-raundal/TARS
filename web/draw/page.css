@@ -1,0 +1,13 @@
+html, body, #draw { height: 100%; margin: 0; }
+body { background: #fff; color: #1b1b1f; font: 14px "Segoe UI", sans-serif; }
+body.dark { background: #121212; color: #e3e3e8; }
+
+/* An old choice for code, which is a font of Windows. */
+@font-face { font-family: Cascadia; src: local("Cascadia Code"), local("Cascadia Mono"), local("Consolas"); }
+
+/* Things that need a website, or that Tars does itself. */
+.default-sidebar-trigger,
+.sidebar-trigger,
+[data-testid="toolbar-embeddable"],
+[data-testid="addToLibrary"],
+.dropdown-menu-item[data-testid="toolbar-embeddable"] { display: none !important; }

@@ -9022,6 +9022,7 @@ name = "tars_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "futures-channel",
  "gpui",
  "gpui-base",

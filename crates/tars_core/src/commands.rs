@@ -3,8 +3,8 @@
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use crate::{
-    Block, BlockId, BlockKind, Document, Edit, EditKind, Mention, PageId, PageRole, Position,
-    RichText, Selection, Style, SyncRole, TextKind, Tint,
+    Block, BlockId, BlockKind, Document, Edit, EditKind, MediaKind, Mention, PageId, PageRole,
+    Position, RichText, Selection, StoredFile, Style, SyncRole, TextKind, Tint,
     document::{Operation, Progress},
     shortcut::Shortcut,
     structure::SHARE,
@@ -817,6 +817,28 @@ impl Document {
         change: impl Fn(&mut BlockKind),
     ) -> Option<Edit> {
         self.change_blocks(&[block], selection, |block| change(&mut block.kind))
+    }
+
+    /// Puts a new picture of a drawing in its block. Without one there is
+    /// nothing on the drawing, and the block goes away.
+    pub fn set_drawing(
+        &mut self,
+        id: BlockId,
+        file: Option<&StoredFile>,
+        selection: Selection,
+    ) -> Option<Edit> {
+        let block = self.index_of(id)?;
+        let Some(file) = file else {
+            return self.delete_blocks(&[block], selection);
+        };
+        self.change_kind(block, selection, |kind| {
+            if let BlockKind::Media(media) = kind {
+                media.kind = MediaKind::Image;
+                media.file = Some(file.clone());
+                media.crop = None;
+                media.from = None;
+            }
+        })
     }
 
     pub fn set_icon(&mut self, block: usize, new: &str, selection: Selection) -> Option<Edit> {

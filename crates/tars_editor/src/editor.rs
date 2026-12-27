@@ -92,6 +92,12 @@ pub enum EditorEvent {
         file: StoredFile,
         alt: Option<Arc<str>>,
     },
+    /// The user wants to draw, on this drawing or on a new one. Then call
+    /// [`Editor::set_drawing`].
+    Draw {
+        block: BlockId,
+        file: Option<StoredFile>,
+    },
     /// The original of blocks that other places show too should go. Ask what
     /// happens to the others, then call [`Editor::end_sync`].
     EndSync {

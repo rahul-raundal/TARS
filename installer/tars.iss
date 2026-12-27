@@ -44,6 +44,8 @@ Name: "desktopicon"; Description: "Put an icon on the desktop"; Flags: unchecked
 
 [Files]
 Source: "{#AppFolder}\tars.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The drawing window holds the work of others, whose licences ask for this.
+Source: "..\crates\tars_ui\drawing\LICENCES.txt"; DestDir: "{app}"; DestName: "Licences of the drawing window.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Tars"; Filename: "{app}\tars.exe"

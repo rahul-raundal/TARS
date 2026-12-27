@@ -217,6 +217,8 @@ enum Command {
     Type(&'static str),
     /// Adds a block and asks what it should show.
     InsertAndAsk(BlockKind),
+    /// Adds a drawing and opens it.
+    Draw,
     InlineEquation,
     Sync,
     Table(BlockId, TableCommand),
@@ -251,6 +253,7 @@ impl Command {
                 | Self::TableToDatabase(_)
                 | Self::PickDatabase
                 | Self::Sync
+                | Self::Draw
                 | Self::InsertAndAsk(BlockKind::Media(_))
         )
     }
@@ -510,6 +513,13 @@ fn rich_items() -> Vec<Item> {
             Command::Insert(NewBlock::table()),
         ),
         media("Image", "picture photo upload", "▣", MediaKind::Image),
+        item(
+            "Media",
+            "Drawing".into(),
+            "draw sketch whiteboard canvas shapes arrows flowchart diagram pen excalidraw draw.io",
+            "✎",
+            Command::Draw,
+        ),
         media("Video", "film movie mp4", "▶", MediaKind::Video),
         media("Audio", "sound music mp3", "♪", MediaKind::Audio),
         media("File", "attachment upload document", "⎙", MediaKind::File),
@@ -726,6 +736,14 @@ fn media_items(id: BlockId, media: &Media) -> Vec<Item> {
         items.push(run("Open", "original app", "↗", MediaCommand::Open));
         items.push(run("Download", "save copy", "↓", MediaCommand::Download));
         items.push(run("Caption", "text below", "T", MediaCommand::Caption));
+    }
+    if media.is_drawing() {
+        items.push(run(
+            "Edit drawing",
+            "draw change sketch",
+            "✎",
+            MediaCommand::Draw,
+        ));
     }
     if media.kind == MediaKind::Image && media.file.is_some() {
         items.extend([
@@ -1792,6 +1810,7 @@ impl Editor {
                 return self.add_database(&typed, new, role, window, cx);
             }
             Command::InsertAndAsk(kind) => return self.insert_and_ask(&typed, kind, window, cx),
+            Command::Draw => return self.insert_drawing(&typed, window, cx),
             _ => {}
         }
         if typed.start < typed.end {
@@ -1802,6 +1821,7 @@ impl Editor {
             | Command::Mention(_)
             | Command::MentionNewPage(_)
             | Command::InsertAndAsk(_)
+            | Command::Draw
             | Command::KeepAddress
             | Command::NewDatabase(..)
             | Command::NewPage => {}

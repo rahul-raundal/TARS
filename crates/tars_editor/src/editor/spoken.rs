@@ -72,6 +72,7 @@ fn words_for(block: &Block, number: &str) -> Option<(String, String)> {
         BlockKind::Contents => alone("Table of contents"),
         BlockKind::Media(media) => {
             let kind = match media.kind {
+                MediaKind::Image if media.is_drawing() => "Drawing",
                 MediaKind::Image => "Picture",
                 MediaKind::Video => "Video",
                 MediaKind::Audio => "Sound",

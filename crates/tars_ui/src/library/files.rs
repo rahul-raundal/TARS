@@ -7,22 +7,41 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{App, AppContext as _, Context, Entity, Task};
+use gpui::{App, AppContext as _, Context, Entity, SharedString, Task};
 use tars_core::{
-    Bookmark, FileHash, PageFile, PageFileKind, PageId, StoredFile, SyncId, is_program,
-    name_from_address, safe_file_name, web_page_info,
+    BlockId, Bookmark, Document, FileHash, PageFacts, PageFile, PageFileKind, PageId, Position,
+    Selection, StoredFile, SyncId, is_program, name_from_address, safe_file_name, web_page_info,
 };
 use tars_editor::{Failure, NewFile};
 use tars_media::MediaError;
 use tars_store::{Copies, Files, StoreError};
 
-use super::{Library, LibraryEvent, Source};
+use super::{Library, LibraryEvent, Source, now};
 
 const MB: u64 = 1024 * 1024;
 /// Limits for what is downloaded into memory.
 const MOST_FOR_FILES: u64 = 500 * MB;
 const MOST_FOR_PAGES: u64 = 4 * MB;
 const MOST_FOR_PICTURES: u64 = 10 * MB;
+
+/// What to put in the block of a drawing.
+pub(crate) enum Drawing {
+    File(StoredFile),
+    /// A picture that is not stored yet.
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(
+            dead_code,
+            reason = "drawing needs a web view, which is only there on Windows"
+        )
+    )]
+    Picture {
+        name: SharedString,
+        bytes: Arc<[u8]>,
+    },
+    /// The block goes away.
+    Nothing,
+}
 
 fn store_failure(error: &StoreError) -> Failure {
     tracing::error!(
@@ -215,6 +234,66 @@ impl Library {
             name: file.title.clone(),
             size: file.size,
         })
+    }
+
+    /// Puts a drawing in a note that is not open. The change is queued before
+    /// this returns, so it also works just before Tars quits or locks a note.
+    pub(crate) fn set_drawing(
+        &mut self,
+        page: PageId,
+        block: BlockId,
+        drawing: Drawing,
+        cx: &mut Context<Self>,
+    ) {
+        let has_something = !matches!(drawing, Drawing::Nothing);
+        let lost = move |cx: &mut Context<Self>| {
+            if has_something {
+                let why = "The drawing was not kept, because it is not in its note any more.";
+                cx.emit(LibraryEvent::Notice(why.into()));
+            }
+        };
+        let Some(note) = self.notes.get_mut(&page) else {
+            return lost(cx);
+        };
+        note.edited_at = now();
+        let note = note.clone();
+        let files = self.store.files();
+        let saved = self.store.run(move |database| {
+            let file = match drawing {
+                Drawing::File(file) => Some(file),
+                Drawing::Picture { name, bytes } => {
+                    let file = files.add_bytes(&safe_file_name(&name), &bytes)?;
+                    database.add_attachment(&file)?;
+                    Some(file)
+                }
+                Drawing::Nothing => None,
+            };
+            let mut document = Document::new(database.blocks(page)?);
+            let start = Selection::cursor(Position::default());
+            if document.set_drawing(block, file.as_ref(), start).is_none() {
+                return Ok(None);
+            }
+            let saved = database.save_note(&note, document.blocks())?;
+            Ok(Some((saved, PageFacts::new(document.blocks()))))
+        });
+        cx.spawn(async move |this, cx| {
+            let saved = saved.await;
+            // An error here only means the app is closing.
+            this.update(cx, |this, cx| match saved {
+                Ok(Some((saved, facts))) => {
+                    if !this.is_sealed(page) {
+                        this.set_facts(page, facts);
+                    }
+                    this.others_changed(saved, None, cx);
+                    cx.emit(LibraryEvent::ContentChanged { page, by: None });
+                    cx.notify();
+                }
+                Ok(None) => lost(cx),
+                Err(error) => Self::save_failed(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// How many notes other than `page` show some synced blocks.

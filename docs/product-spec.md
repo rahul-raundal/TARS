@@ -143,6 +143,8 @@ The graph icon sits at the bottom left of the sidebar, as you asked.
 | B26 | Columns: drag beside another block, resize, remove | 6 | Same |
 | B27 | Synced blocks: edit one, all copies change | 6 | Same |
 | B28 | Unsync one copy or all copies | 6 | Same |
+| B29 | Drawing: shapes, arrows, text, pictures and freehand lines in a window of its own | 11 | Tars only |
+| B30 | Open and change `.excalidraw.png` pictures from other apps | 11 | Tars only |
 | B29 | Button: insert blocks, add or edit pages, open page or URL, confirm | 8 | Same |
 | B31 | Button: variables used across its steps | 8 | Same |
 | B30 | Button: send mail, webhook or Slack message | Parked | Server |

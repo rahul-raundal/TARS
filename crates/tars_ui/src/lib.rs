@@ -16,6 +16,7 @@ mod date_box;
 mod dates;
 mod desktop;
 mod drag;
+mod draw_window;
 mod find_bar;
 mod gallery;
 mod graph_panel;

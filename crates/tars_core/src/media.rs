@@ -97,6 +97,24 @@ pub struct StoredFile {
     pub size: u64,
 }
 
+impl StoredFile {
+    /// What a new drawing is called. Other programs for Excalidraw drawings use
+    /// the same ending for a picture that has its drawing inside.
+    pub const NEW_DRAWING: &'static str = "Drawing.excalidraw.png";
+    const DRAWING_END: &'static str = ".excalidraw.png";
+    /// How many pixels of its picture one of a drawing takes. The page of the
+    /// drawing window makes the pictures.
+    pub const DRAWING_SCALE: f32 = 2.;
+
+    /// Whether it is a picture that can be drawn on again.
+    pub fn is_drawing(&self) -> bool {
+        let start = self.name.len().checked_sub(Self::DRAWING_END.len());
+        start
+            .and_then(|start| self.name.get(start..))
+            .is_some_and(|end| end.eq_ignore_ascii_case(Self::DRAWING_END))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Align {
@@ -207,6 +225,10 @@ impl Media {
             ..Self::empty(MediaKind::File)
         }
     }
+
+    pub fn is_drawing(&self) -> bool {
+        self.kind == MediaKind::Image && self.file.as_ref().is_some_and(StoredFile::is_drawing)
+    }
 }
 
 /// A web page shown as a card. What it says was read when it was added.
@@ -267,6 +289,27 @@ mod tests {
         assert_eq!(MediaKind::of_name("song.mp3"), MediaKind::Audio);
         assert_eq!(MediaKind::of_name("clip.mp4"), MediaKind::Video);
         assert_eq!(MediaKind::of_name("README"), MediaKind::File);
+    }
+
+    #[test]
+    fn the_name_says_whether_a_picture_can_be_drawn_on() {
+        let is_drawing = |name: &str| {
+            StoredFile {
+                hash: "0123456789abcdef".repeat(4).parse().unwrap(),
+                name: name.into(),
+                size: 1,
+            }
+            .is_drawing()
+        };
+        assert!(is_drawing(StoredFile::NEW_DRAWING));
+        assert!(is_drawing("नोट.Excalidraw.PNG"));
+        for name in ["plan.png", "excalidraw.png", "plan.excalidraw", "é", ""] {
+            assert!(!is_drawing(name), "{name}");
+        }
+        assert_eq!(
+            MediaKind::of_name(StoredFile::NEW_DRAWING),
+            MediaKind::Image
+        );
     }
 
     #[test]

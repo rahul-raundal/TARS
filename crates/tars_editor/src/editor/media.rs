@@ -22,6 +22,8 @@ use crate::host::{Failure, NewFile};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Waiting {
     Loading,
+    /// A new drawing is open in its own window.
+    Drawing,
     Failed(Failure),
 }
 
@@ -33,6 +35,7 @@ pub(super) enum MediaCommand {
     Open,
     Download,
     CopyPicture,
+    Draw,
     FullScreen,
     Caption,
     Alt,
@@ -230,6 +233,65 @@ impl Editor {
         self.reveal = false;
     }
 
+    // Drawings
+
+    /// Adds a drawing that has nothing on it yet, and opens it.
+    pub(super) fn insert_drawing(
+        &mut self,
+        typed: &std::ops::Range<Position>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let block = Block::media(Media::empty(MediaKind::Image));
+        let id = block.id;
+        self.edit(window, cx, |document, selection| {
+            document.insert_new(typed, tars_core::NewBlock::Blocks(vec![block]), selection)
+        });
+        // The edit is refused in a page that can't change.
+        if self.document.index_of(id).is_some() {
+            self.set_waiting(id, Some(Waiting::Drawing), cx);
+            cx.emit(EditorEvent::Draw {
+                block: id,
+                file: None,
+            });
+        }
+    }
+
+    /// Opens a drawing to change it. Returns whether the block has one.
+    pub(super) fn open_drawing(&self, id: BlockId, cx: &mut Context<Self>) -> bool {
+        let drawing = self.media_of(id).filter(|media| media.is_drawing());
+        let Some(media) = drawing.filter(|_| self.can_edit()) else {
+            return false;
+        };
+        cx.emit(EditorEvent::Draw {
+            block: id,
+            file: media.file.clone(),
+        });
+        true
+    }
+
+    /// Keeps what was drawn. A drawing with nothing on it goes away. Returns
+    /// false if its block is not here any more.
+    pub fn set_drawing(
+        &mut self,
+        id: BlockId,
+        file: Option<StoredFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.waiting.remove(&id);
+        if self.media_of(id).is_none() {
+            return false;
+        }
+        self.edit(window, cx, |document, selection| {
+            document.set_drawing(id, file.as_ref(), selection)
+        });
+        self.reveal = false;
+        self.remeasure_block(id);
+        cx.notify();
+        true
+    }
+
     pub(super) fn set_waiting(
         &mut self,
         id: BlockId,
@@ -339,6 +401,9 @@ impl Editor {
                     cx.emit(EditorEvent::ShowPicture { file, alt });
                 }
             }
+            MediaCommand::Draw => {
+                self.open_drawing(id, cx);
+            }
             MediaCommand::Caption => self.add_caption(id, window, cx),
             MediaCommand::Alt => {
                 self.ask(Ask::Alt(id), media.alt.as_deref().unwrap_or(""), id, cx);
@@ -366,6 +431,7 @@ impl Editor {
                 | MediaCommand::Open
                 | MediaCommand::Download
                 | MediaCommand::CopyPicture
+                | MediaCommand::Draw
                 | MediaCommand::FullScreen
                 | MediaCommand::Caption
                 | MediaCommand::Alt
@@ -483,6 +549,11 @@ impl Editor {
         let room = self.block_width(row, window);
         let width = self.resized_picture(self.rows[row].id).or(media.width);
         let scale = self.em() / px(16.);
+        let scale = if media.is_drawing() {
+            scale / StoredFile::DRAWING_SCALE
+        } else {
+            scale
+        };
         let natural = natural.map(|length| length * scale);
         let shown = shown_size(media, width, natural, room);
         let left = match media.align {
@@ -655,6 +726,11 @@ impl Editor {
         let line = self.placeholder_box().child(self.icon(icon));
         match waiting {
             Waiting::Loading => line.child("Adding…").into_any_element(),
+            Waiting::Drawing => self
+                .placeholder_box()
+                .child(self.icon("icons/pencil-ruler.svg"))
+                .child("Drawing in its own window…")
+                .into_any_element(),
             Waiting::Failed(why) => line
                 .child(
                     div()
@@ -777,6 +853,7 @@ impl Editor {
             Align::Right => on_left,
         };
         let is_picture = media.kind == MediaKind::Image;
+        let is_drawing = media.is_drawing();
         let command = |command| {
             cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
                 this.run_on_media(id, command, window, cx);
@@ -793,6 +870,17 @@ impl Editor {
                 .bg(self.style.popover)
                 .border_1()
                 .border_color(self.style.border)
+                .when(is_drawing, |line| {
+                    line.child(
+                        self.icon_button(
+                            ("picture-draw", row),
+                            "icons/pencil.svg",
+                            "Edit drawing",
+                            false,
+                        )
+                        .on_click(command(MediaCommand::Draw)),
+                    )
+                })
                 .when(is_picture, |line| {
                     line.child(
                         self.icon_button(

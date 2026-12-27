@@ -1,6 +1,6 @@
 # Tars roadmap
 
-Ten phases, 0 to 9. Each ends with an app that runs. IDs such as L01 refer to [product-spec.md](product-spec.md), where every item carries its phase.
+Twelve phases, 0 to 11. Each ends with an app that runs. IDs such as L01 refer to [product-spec.md](product-spec.md), where every item carries its phase.
 
 **A phase is finished when** its exit checks pass, formatting, lint and tests are clean, and you have tried it and agreed.
 
@@ -17,6 +17,7 @@ Ten phases, 0 to 9. Each ends with an app that runs. IDs such as L01 refer to [p
 | 8 | Databases, part 2 | Very large | Use relations, formulas, calendar, timeline and charts |
 | 9 | Finish and release | Large | Install it, lock notes, import and export |
 | 10 | Looks | Medium | Change how all of Tars looks |
+| 11 | Drawing | Medium | Draw diagrams without learning a syntax |
 
 The graph waits until Phase 5 because it needs links to draw.
 
@@ -274,6 +275,28 @@ Known limits:
 - GPUI can't blur what is behind an element, so glass shows a copy of the picture that was blurred once. Menus and dialogs have a plain background.
 - The dot letters cover Latin script. Other scripts are shown in the normal font.
 - Blueprint uses fonts that come with Windows. Without them the normal font is used.
+
+---
+
+## Phase 11: Drawing
+
+- `/drawing` adds a drawing to a note and opens it in a window of its own
+- A drawing in a note is an ordinary picture, so it can be resized, copied, captioned and exported
+- Double-click or the pencil opens it again
+
+**Exit checks**
+- Somebody who never saw the syntax of Mermaid can draw two boxes and an arrow.
+- Nothing that was drawn is lost by closing the window, leaving the note, locking it or quitting.
+
+**Decided, 2026-12-27:** Excalidraw (MIT) is used, and shown in a web view, rather than a canvas of our own.
+
+**Status, 2026-12-27:** built. Tests cover adding, changing, erasing and undoing a drawing, notes that were left or locked meanwhile, and what the page may load. In the real window, drawing, writing in Hindi, reopening, erasing, and closing in the middle of a word were tried.
+
+Known limits:
+- Drawing needs WebView2, so it only works on Windows. The pictures are shown everywhere.
+- A drawing keeps its white paper in dark looks.
+- The text in a drawing isn't found by the search.
+- Chinese, Japanese and Korean use a font of Windows, not a handwritten one.
 
 ---
 

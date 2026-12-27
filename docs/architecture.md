@@ -17,6 +17,7 @@ This is the plan, and each phase builds part of it. Update this file when a deci
 | PDF | `hayro` | Pages take 2 to 11 ms |
 | Video and sound | Windows' own media player | Only the formats that Windows can play |
 | Live web pages, printing | `gpui-webview` 1.1.0 with `wry` | Uses the WebView2 that comes with Windows |
+| Drawing | Excalidraw 0.18.1 in a web view | MIT. Adds about 1 MB. Its page is packed by `web/draw` |
 | Locked notes | `argon2` and `chacha20poly1305` | Argon2id for the password, XChaCha20-Poly1305 for the notes |
 | Tray, notifications, spell check | `windows` | Windows' own parts |
 | Import and export | `zip`, `csv`, `quick-xml` | PDF files are made by Microsoft Edge, without a window |
@@ -54,6 +55,7 @@ Tars/
                   automations                                     (no GPUI)
     tars_system/  tray, notifications, spell check, global keys   (no GPUI)
     tars_transfer/ import and export of files                     (no GPUI)
+  web/draw/       the page of the drawing window
   docs/
 ```
 
@@ -221,6 +223,15 @@ Typing never waits for the disk.
 - Tars contacts a website only when the user adds a link as a bookmark, mention or picture, or clicks "Load this page". Opening a note contacts nothing.
 - A live web page is a Windows control drawn over the window, so Tars hides it while a menu, dialog or another view is open. Links that open a new window go to the browser, and downloads are refused. Cookies are kept in `web` in the data folder.
 - Video frames, PDF pages and drawings are made on other threads and shown as pictures.
+
+## Drawings
+
+- A drawing is a `Media` block with a picture whose name ends in `.excalidraw.png`. That file is an ordinary PNG with the drawing inside, a format that other apps read too. So there is no block kind of its own, and copying, versions and export needed no changes.
+- Pictures are made at twice their size to be sharp, and shown at half of it.
+- `draw_window` in `tars_ui` shows Excalidraw in a `WebView`. The page, its script and its fonts are part of the program and served through a custom protocol. Its content security policy allows nothing else, so it works offline and a drawing from a stranger can't report that it was opened.
+- The page sends a new picture about a second after each change. The window keeps the latest one in memory. It goes into the note when the window is left or closed, on Ctrl+S, and otherwise every 30 seconds. Storing every change would fill the undo history and the attachments folder.
+- If the note is open, the picture goes through its editor and can be undone. If not, `Library::set_drawing` reads, changes and saves the note in one step in the database. The same step is used just before a note locks and when Tars quits, where there is no time to wait.
+- `crates/tars_ui/drawing` is made by a script and is committed, so building Tars doesn't need Node. To make it again, run `npm ci --ignore-scripts` and `npm run build` in `web/draw`.
 
 ## Performance targets
 

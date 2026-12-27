@@ -24,8 +24,8 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName;
 use tars_core::{
-    Block, BlockId, Cover, CoverPicture, Document, PageIcon, PageId, PageLink, PageLook, SyncId,
-    Tag, count_text, find_missing_page, preview, relabel, replace_tag,
+    Block, BlockId, Cover, CoverPicture, Document, PageIcon, PageId, PageLink, PageLook,
+    StoredFile, SyncId, Tag, count_text, find_missing_page, preview, relabel, replace_tag,
 };
 use tars_data::OpenIn;
 use tars_editor::{DateRequest, Editor, EditorEvent, LinkRequest, Question};
@@ -41,6 +41,7 @@ use crate::{
     database::{DatabaseView, OpenRow, Opener, Place, popup_box},
     date_box::{DateBox, DateBoxEvent},
     dates, desktop,
+    draw_window::{self, DrawingPlace},
     find_bar::{FindBar, FindClosed},
     icons::page_icon,
     library::{Library, LibraryEvent},
@@ -271,6 +272,18 @@ impl NotePane {
                         PictureView::new(this.library.clone(), file.clone(), alt, window, cx)
                     });
                     this.show_picture(picture, window, cx);
+                }
+                EditorEvent::Draw { block, file } => {
+                    if let Some(page) = this.page() {
+                        let place = DrawingPlace {
+                            library: this.library.clone(),
+                            pane: cx.weak_entity(),
+                            window: window.window_handle(),
+                            page,
+                            block: *block,
+                        };
+                        draw_window::open(place, file.clone(), cx);
+                    }
                 }
                 EditorEvent::EndSync {
                     block,
@@ -1121,6 +1134,29 @@ impl NotePane {
             open,
         };
         button_run::run(pressed, button.steps, window, cx);
+    }
+
+    /// Keeps what was drawn, if its note is still open here.
+    pub(crate) fn set_drawing(
+        &mut self,
+        page: PageId,
+        block: BlockId,
+        file: Option<StoredFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_open = matches!(self.note, OpenNote::Ready { page: open } if open == page);
+        if !is_open || self.is_read_only(page, cx) {
+            return false;
+        }
+        let is_set = self
+            .editor
+            .update(cx, |editor, cx| editor.set_drawing(block, file, window, cx));
+        if is_set {
+            self.edited(cx);
+            self.save(cx);
+        }
+        is_set
     }
 
     fn edit_button(

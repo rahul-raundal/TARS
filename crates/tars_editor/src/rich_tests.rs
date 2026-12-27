@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use gpui::{ClipboardItem, ExternalPaths, Modifiers, MouseButton, TestAppContext, point, px};
 use tars_core::{
-    Block, BlockId, BlockKind, CodeView, Mention, Selection, Span, SyncId, SyncRole, Table,
-    TextKind,
+    Block, BlockId, BlockKind, CodeView, Media, Mention, Selection, Span, StoredFile, SyncId,
+    SyncRole, Table, TextKind,
 };
 
 use crate::{
@@ -644,4 +644,71 @@ fn headings_are_listed_and_found(cx: &mut TestAppContext) {
     let second = headings[1].id;
     page.input(|editor, window, cx| editor.go_to_heading(second, window, cx));
     assert_eq!(page.head(), at(3, 0));
+}
+
+// Drawings
+
+/// The drawings that were opened, by the name of their file.
+fn drawn_on(page: &Harness) -> Vec<(BlockId, Option<String>)> {
+    let events = page.events.borrow();
+    let drawings = events.iter().filter_map(|event| match event {
+        EditorEvent::Draw { block, file } => {
+            Some((*block, file.as_ref().map(|file| file.name.to_string())))
+        }
+        _ => None,
+    });
+    drawings.collect()
+}
+
+fn picture(name: &str) -> StoredFile {
+    StoredFile {
+        hash: "cd".repeat(32).parse().unwrap(),
+        name: name.into(),
+        size: 2048,
+    }
+}
+
+#[gpui::test]
+fn a_drawing_is_added_and_changed(cx: &mut TestAppContext) {
+    let (mut page, _) = open(&["one", ""], cx);
+    page.keys("ctrl-end");
+    page.write("/drawing");
+    page.keys("enter");
+    assert_eq!(outline(&page)[..2], ["one", "empty file"]);
+    let id = id_of(&page, 1);
+    assert_eq!(drawn_on(&page), [(id, None)]);
+
+    let file = picture(StoredFile::NEW_DRAWING);
+    let is_set =
+        page.input(|editor, window, cx| editor.set_drawing(id, Some(file.clone()), window, cx));
+    assert!(is_set);
+    assert_eq!(outline(&page)[1], "file Drawing.excalidraw.png");
+    next_frame(&mut page);
+    let on_it = page.row_point(1, 60.);
+    page.click(on_it, 2);
+    assert_eq!(drawn_on(&page)[1..], [(id, Some(file.name.to_string()))]);
+
+    // With nothing on it the drawing goes, and can be brought back.
+    let is_set = page.input(|editor, window, cx| editor.set_drawing(id, None, window, cx));
+    assert!(is_set);
+    assert!(!outline(&page).iter().any(|name| name.contains("file")));
+    let is_set = page.input(|editor, window, cx| editor.set_drawing(id, None, window, cx));
+    assert!(!is_set);
+    page.keys("ctrl-z");
+    assert_eq!(outline(&page)[1], "file Drawing.excalidraw.png");
+}
+
+#[gpui::test]
+fn only_drawings_can_be_drawn_on(cx: &mut TestAppContext) {
+    let blocks = ["photo.png", "plan.excalidraw.png"]
+        .map(|name| Block::media(Media::of(picture(name))))
+        .to_vec();
+    let (mut page, _) = open_blocks(blocks, cx);
+    next_frame(&mut page);
+    let photo = page.row_point(0, 60.);
+    page.click(photo, 2);
+    assert!(drawn_on(&page).is_empty());
+    let plan = page.row_point(1, 60.);
+    page.click(plan, 2);
+    assert_eq!(drawn_on(&page).len(), 1);
 }
