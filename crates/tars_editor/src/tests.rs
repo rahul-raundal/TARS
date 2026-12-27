@@ -29,6 +29,7 @@ fn style() -> EditorStyle {
     let color = hsla(0., 0., 0., 1.);
     EditorStyle {
         font: None,
+        heading_font: None,
         text_size: rems(1.),
         line_height: 1.5,
         margin: rems(2.),

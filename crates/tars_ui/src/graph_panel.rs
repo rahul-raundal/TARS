@@ -405,7 +405,7 @@ impl GraphPanel {
         h_flex()
             .occlude()
             .rounded(cx.theme().radius)
-            .bg(cx.theme().background)
+            .bg(theme::card(cx))
             .child(
                 button("graph-fit", IconName::Maximize, "Show everything").on_click(
                     cx.listener(|this, _, _, cx| this.view.update(cx, |view, cx| view.fit(cx))),
@@ -463,10 +463,11 @@ impl Render for GraphPanel {
         div()
             .relative()
             .size_full()
-            .bg(cx.theme().background)
-            .when(matches!(self.scope, Scope::AroundPage(_)), |panel| {
-                panel.border_l_1().border_color(cx.theme().border)
-            })
+            .children(theme::dot_grid(cx))
+            .when(
+                matches!(self.scope, Scope::AroundPage(_)) && !theme::has_panes(cx),
+                |panel| panel.border_l_1().border_color(cx.theme().border),
+            )
             .child(
                 div()
                     .id("graph-area")

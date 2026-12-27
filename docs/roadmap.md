@@ -16,6 +16,7 @@ Ten phases, 0 to 9. Each ends with an app that runs. IDs such as L01 refer to [p
 | 7 | Databases, part 1 | Large | Use tables, boards, lists and galleries |
 | 8 | Databases, part 2 | Very large | Use relations, formulas, calendar, timeline and charts |
 | 9 | Finish and release | Large | Install it, lock notes, import and export |
+| 10 | Looks | Medium | Change how all of Tars looks |
 
 The graph waits until Phase 5 because it needs links to draw.
 
@@ -253,6 +254,26 @@ Known limits:
 - Tabs are not remembered after Tars quits.
 
 Still to try by hand: the real tray icon, notifications and the quick note keys, a real printer, a real export from Notion, Obsidian and Word, and listening with Narrator or NVDA.
+
+---
+
+## Phase 10: Looks
+
+- Dot matrix: black, white and one red, with titles made of dots
+- Glass: panes of frosted glass over a picture, which gives the app its colours
+- Blueprint: white lines on blue paper, with handwritten titles
+- An Appearance section in the settings, with a small picture of each look
+
+**Exit checks**
+- Every screen can be read in every look, light and dark.
+- The Classic look is as it was.
+
+**Status, 2026-12-27:** built. Tests cover choosing and keeping a look, the colours taken from a picture, and that text on glass reaches a contrast of 4.5 to 1, also over the worst part of the picture. The main screens have been looked at in the real window in each look, but not every screen in every look.
+
+Known limits:
+- GPUI can't blur what is behind an element, so glass shows a copy of the picture that was blurred once. Menus and dialogs have a plain background.
+- The dot letters cover Latin script. Other scripts are shown in the normal font.
+- Blueprint uses fonts that come with Windows. Without them the normal font is used.
 
 ---
 

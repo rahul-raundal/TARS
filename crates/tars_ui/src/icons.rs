@@ -8,8 +8,13 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 use tars_core::{FileHash, PageIcon};
 use tars_editor::{render_page_icon, to_image};
+use tars_media::Scene;
 
-use crate::{library::Library, theme};
+use crate::{
+    library::{Library, backdrop_path},
+    settings::BackdropChoice,
+    theme,
+};
 
 /// The icon of a page. `size` is in rems.
 pub(crate) fn page_icon(
@@ -40,6 +45,9 @@ pub(crate) fn symbol(name: &str, size: f32, color: Hsla) -> impl IntoElement + u
 /// Pixels of a small copy. Enough for a card on a sharp screen.
 const THUMBNAIL_SIZE: u32 = 256;
 
+/// Pixels of a small copy of a background.
+const SCENE_WIDTH: u32 = 240;
+
 /// Reads a small, square copy of a picture on another thread.
 enum Thumbnail {}
 
@@ -62,6 +70,22 @@ async fn make_thumbnail(path: Arc<Path>) -> Option<Arc<RenderImage>> {
     }
 }
 
+/// Draws a small copy of one of the backgrounds that come with Tars.
+enum SceneThumbnail {}
+
+impl Asset for SceneThumbnail {
+    type Source = Scene;
+    type Output = Option<Arc<RenderImage>>;
+
+    fn load(scene: Scene, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        draw_scene(scene)
+    }
+}
+
+async fn draw_scene(scene: Scene) -> Option<Arc<RenderImage>> {
+    to_image(tars_media::scene_thumbnail(scene, SCENE_WIDTH))
+}
+
 pub(crate) enum SmallPicture {
     Loading,
     Ready(Arc<RenderImage>),
@@ -77,7 +101,33 @@ pub(crate) fn thumbnail(
     cx: &mut App,
 ) -> SmallPicture {
     let path: Arc<Path> = library.read(cx).file_path(file).into();
-    match window.use_asset::<Thumbnail>(&path, cx) {
+    small(window.use_asset::<Thumbnail>(&path, cx))
+}
+
+/// A small copy of a picture for behind the glass.
+pub(crate) fn backdrop_thumbnail(
+    choice: &BackdropChoice,
+    library: &Entity<Library>,
+    window: &mut Window,
+    cx: &mut App,
+) -> SmallPicture {
+    let scene = match choice {
+        BackdropChoice::Own(name) => {
+            return match backdrop_path(&library.read(cx).data_folder(), name) {
+                Some(path) => small(window.use_asset::<Thumbnail>(&path.into(), cx)),
+                None => SmallPicture::Failed,
+            };
+        }
+        BackdropChoice::Clouds => Scene::Clouds,
+        BackdropChoice::Aurora => Scene::Aurora,
+        BackdropChoice::Hills => Scene::Hills,
+        BackdropChoice::Silk => Scene::Silk,
+    };
+    small(window.use_asset::<SceneThumbnail>(&scene, cx))
+}
+
+fn small(loaded: Option<Option<Arc<RenderImage>>>) -> SmallPicture {
+    match loaded {
         None => SmallPicture::Loading,
         Some(Some(image)) => SmallPicture::Ready(image),
         Some(None) => SmallPicture::Failed,

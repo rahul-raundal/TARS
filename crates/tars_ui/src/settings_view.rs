@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, KeystrokeEvent, PathPromptOptions,
-    SharedString, Subscription, Window, div, img, prelude::*, px, rems,
+    SharedString, Subscription, Task, Window, div, img, prelude::*, px, rems,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
@@ -19,9 +19,11 @@ use crate::{
     database::select,
     library::Library,
     locks,
-    settings::{NewNoteStyle, Settings, TEXT_SIZES, ThemeChoice, ToolbarButton},
+    settings::{NewNoteStyle, Settings, TEXT_SIZES, ToolbarButton},
     shortcuts::{self, Command, Fit},
 };
+
+mod appearance;
 
 /// After how many minutes locked notes close. 0 is never.
 const LOCK_TIMES: [u16; 6] = [1, 5, 15, 30, 60, 0];
@@ -29,6 +31,7 @@ const LOCK_TIMES: [u16; 6] = [1, 5, 15, 30, 60, 0];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     General,
+    Appearance,
     Toolbar,
     Shortcuts,
     QuickNotes,
@@ -38,8 +41,9 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::General,
+        Self::Appearance,
         Self::Toolbar,
         Self::Shortcuts,
         Self::QuickNotes,
@@ -51,6 +55,7 @@ impl Section {
     const fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Appearance => "Appearance",
             Self::Toolbar => "Toolbar",
             Self::Shortcuts => "Shortcuts",
             Self::QuickNotes => "Quick notes and tray",
@@ -63,6 +68,7 @@ impl Section {
     const fn icon(self) -> IconName {
         match self {
             Self::General => IconName::Settings,
+            Self::Appearance => IconName::Palette,
             Self::Toolbar => IconName::PanelTop,
             Self::Shortcuts => IconName::Keyboard,
             Self::QuickNotes => IconName::Zap,
@@ -113,6 +119,10 @@ pub(crate) struct SettingsView {
     search: Entity<InputState>,
     emoji_name: Entity<InputState>,
     adding: Adding,
+    /// The names of the user's pictures for the glass look.
+    backdrops: Vec<String>,
+    adding_backdrop: Adding,
+    listing: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -141,15 +151,20 @@ impl SettingsView {
                 InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
             }),
         ];
-        Self {
+        let mut this = Self {
             library,
             section: Section::General,
             keys: Keys::Ready,
             search,
             emoji_name,
             adding: Adding::No,
+            backdrops: Vec::new(),
+            adding_backdrop: Adding::No,
+            listing: None,
             _subscriptions: subscriptions,
-        }
+        };
+        this.list_backdrops(cx);
+        this
     }
 
     fn settings<'a>(&self, cx: &'a App) -> &'a Settings {
@@ -384,19 +399,9 @@ impl SettingsView {
 
     fn general(&self, cx: &mut Context<Self>) -> Div {
         let settings = self.settings(cx).clone();
-        let themes = ThemeChoice::ALL.map(|theme| (theme.label().into(), theme));
         let sizes = TEXT_SIZES.map(|size| (size.to_string().into(), size));
         let styles = NewNoteStyle::ALL.map(|style| (style.label().into(), style));
         v_flex()
-            .child(Self::line("Theme").child(select(
-                "theme",
-                &settings.theme,
-                themes.into(),
-                cx,
-                |this: &mut Self, theme, _, cx| {
-                    this.change(cx, |settings| settings.theme = theme);
-                },
-            )))
             .child(Self::line("Text size of notes").child(select(
                 "text-size",
                 &settings.text_size,
@@ -786,7 +791,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = Section::ALL.map(|section| {
             let is_open = self.section == section;
             Button::new(section.label())
@@ -807,6 +812,7 @@ impl Render for SettingsView {
         });
         let content = match self.section {
             Section::General => self.general(cx),
+            Section::Appearance => self.appearance(window, cx),
             Section::Toolbar => self.toolbar(cx),
             Section::Shortcuts => self.shortcuts(cx),
             Section::QuickNotes => self.quick_notes(cx),

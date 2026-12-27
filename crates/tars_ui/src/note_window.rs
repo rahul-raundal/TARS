@@ -16,7 +16,7 @@ use crate::{
     history::History,
     library::{Library, LibraryEvent},
     note_pane::{FocusOnOpen, NotePane, NotePaneEvent},
-    settings_view,
+    settings_view, theme,
 };
 
 /// A window with one note and nothing else.
@@ -146,10 +146,11 @@ impl Render for NoteWindow {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, window, cx| this.go(true, window, cx)),
             )
-            .bg(cx.theme().background)
+            .relative()
             .text_color(cx.theme().foreground)
+            .child(theme::window_surface(cx))
             .child(
-                TitleBar::new().child(
+                theme::title_bar(cx).child(
                     div()
                         .flex_1()
                         .px_2()
@@ -159,7 +160,10 @@ impl Render for NoteWindow {
                         .children(title.map(gpui::SharedString::from)),
                 ),
             )
-            .child(div().flex_1().min_h_0().child(self.note.clone()))
+            .child(
+                theme::around_panes(div().flex_1().min_h_0(), cx)
+                    .child(theme::pane(self.note.clone(), cx)),
+            )
     }
 }
 

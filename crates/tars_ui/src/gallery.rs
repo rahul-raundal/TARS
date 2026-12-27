@@ -17,6 +17,7 @@ use crate::{
     icons::{SmallPicture, page_icon, thumbnail},
     library::{Library, Source},
     settings::NotesView,
+    theme,
 };
 
 /// The narrowest a card gets, in rems.
@@ -171,7 +172,7 @@ impl Gallery {
                         .border_1()
                         .border_color(theme.border)
                         .hover(|card| card.border_color(hover))
-                        .bg(theme.popover)
+                        .bg(theme::card(cx))
                         .text_size(rems(0.5))
                         .line_height(rems(0.75))
                         .child(

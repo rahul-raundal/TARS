@@ -34,6 +34,7 @@ wry.workspace = true
 [dev-dependencies]
 image.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

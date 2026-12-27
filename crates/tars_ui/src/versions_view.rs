@@ -21,6 +21,7 @@ use crate::{
     actions::{self, CloseVersions},
     dates,
     library::Library,
+    theme::{self, Headed as _},
 };
 
 pub(crate) enum VersionsEvent {
@@ -189,7 +190,7 @@ impl VersionsView {
                 .cursor_pointer()
                 .map(|row| {
                     if is_shown {
-                        row.bg(crate::theme::selected_note(cx))
+                        row.bg(theme::selected_note(cx))
                     } else {
                         row.hover(move |row| row.bg(hover))
                     }
@@ -224,7 +225,7 @@ impl Render for VersionsView {
             .inset_0()
             .occlude()
             .items_stretch()
-            .bg(theme.background)
+            .child(theme::sheet(cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -240,6 +241,7 @@ impl Render for VersionsView {
                             .when_some(self.width, |title, width| title.max_w(width))
                             .truncate()
                             .text_2xl()
+                            .in_heading_font(cx)
                             .font_weight(gpui::FontWeight::BOLD)
                             .child(title)
                     }))

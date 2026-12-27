@@ -25,7 +25,9 @@ use crate::{
     library::{Library, Source, transfer::ExportScope},
     locks,
     note_pane::copy_page_link,
-    note_window, theme, transfer_view,
+    note_window,
+    theme::{self, Headed as _},
+    transfer_view,
 };
 
 /// Roughly how tall a note's row is, in rems. The scrollbar uses it for rows
@@ -453,7 +455,7 @@ impl NotesList {
                 .text_sm()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(cx.theme().muted_foreground)
-                .child(label.clone())
+                .child(theme::label(label, cx))
                 .into_any_element(),
             Some(Row::Note(id)) => match self.library.read(cx).note(*id).cloned() {
                 Some(note) => self.render_note(&note, window, cx),
@@ -551,6 +553,7 @@ impl NotesList {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .children(icon)
                                     .child(div().flex_1().min_w_0().truncate().child(title))
+                                    .children(selected.then(|| theme::light(cx)).flatten())
                                     .when(locked, |row| {
                                         row.child(
                                             Icon::new(IconName::Lock).xsmall().text_color(muted),
@@ -701,6 +704,7 @@ impl NotesList {
                         div()
                             .truncate()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .in_heading_font(cx)
                             .child(name),
                     )
                     .child(

@@ -520,7 +520,7 @@ impl DatabaseView {
                             .rounded_full()
                             .when(is_other, |label| label.text_color(muted.opacity(0.6)))
                             .when(is_today, |label| {
-                                label.bg(theme::link(cx)).text_color(gpui::white())
+                                label.bg(theme::link(cx)).text_color(theme::on_link(cx))
                             })
                             .child(SharedString::from(label)),
                     ),
@@ -710,7 +710,7 @@ impl DatabaseView {
                 .px_1p5()
                 .border_1()
                 .border_color(border)
-                .bg(theme.background)
+                .bg(theme::card(cx))
                 .shadow_xs()
                 .map(|item| {
                     // An open end shows that it goes on.

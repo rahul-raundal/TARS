@@ -4,8 +4,10 @@
 //! This crate knows nothing about notes or the window. It is slow compared with
 //! drawing text, so call it away from the UI thread.
 
+mod backdrop;
 mod code;
 mod diagram;
+mod dot_font;
 mod equation;
 mod pdf;
 mod pdf_text;
@@ -13,8 +15,10 @@ mod player;
 mod thumbnail;
 mod web;
 
+pub use backdrop::{Backdrop, BackdropSource, Scene, Tone, backdrop, luminance, scene_thumbnail};
 pub use code::{Token, highlight, language_name, languages};
 pub use diagram::{chart, chart_png, diagram, diagram_svg};
+pub use dot_font::{DOT_FONT, dot_fonts};
 pub use equation::{Equation, EquationStyle, equation, equation_svg};
 pub use pdf::Pdf;
 pub use player::{Player, PlayerState};

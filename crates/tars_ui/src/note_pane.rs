@@ -977,9 +977,10 @@ impl NotePane {
                 this.peek_neighbour(false, window, cx);
             }))
             .occlude()
-            .bg(theme.background)
+            .relative()
             .border_color(theme.border)
             .shadow_lg()
+            .child(theme::sheet(cx))
             .child(bar)
             .child(div().flex_1().min_h_0().child(peek.pane.clone()));
         let layer = match peek.how {
@@ -1712,9 +1713,12 @@ impl NotePane {
     fn date_line(&self, page: PageId, cx: &mut Context<Self>) -> impl IntoElement {
         let library = self.library.read(cx);
         let shown = library.settings().note_date;
-        let text = library.note(page).map(|note| match shown {
-            NoteDate::Edited => dates::long(note.edited_at),
-            NoteDate::Created => format!("Created: {}", dates::long(note.created_at)),
+        let text = library.note(page).map(|note| {
+            let text = match shown {
+                NoteDate::Edited => dates::long(note.edited_at),
+                NoteDate::Created => format!("Created: {}", dates::long(note.created_at)),
+            };
+            theme::label(&text, cx)
         });
         div().flex_none().child(
             div()
@@ -1997,7 +2001,7 @@ impl Render for NotePane {
                     )
                     .when_some(style.font, |title, font| title.font_family(font))
                     .child(self.icon_row(icon.as_ref(), has_cover, read_only, cx))
-                    .child(
+                    .child(div().when_some(style.heading_font, |title, font| title.font_family(font)).child(
                     Input::new(&self.title)
                         .appearance(false)
                         .readonly(read_only)
@@ -2007,7 +2011,15 @@ impl Render for NotePane {
                         // The default is too short for text this large.
                         .line_height(gpui::relative(1.35))
                         .font_weight(gpui::FontWeight::BOLD),
-                )
+                ))
+                    .children(
+                        theme::title_line(
+                            self.title.read(cx).value(),
+                            window.rem_size() * (text_size * 1.7),
+                            cx,
+                        )
+                        .map(|line| div().px(Rems(TITLE_PADDING)).child(line)),
+                    )
                     .children(
                         self.backlinks(page, cx)
                             .map(|button| h_flex().px(Rems(0.25)).child(button)),

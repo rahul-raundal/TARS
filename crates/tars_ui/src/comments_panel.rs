@@ -705,7 +705,6 @@ impl Render for CommentsPanel {
                 cx.notify();
             }))
             .size_full()
-            .bg(theme.background)
             .border_l_1()
             .border_color(theme.border)
             .child(

@@ -255,12 +255,14 @@ impl DatabaseView {
         self.sideways.set_offset(offset);
     }
 
-    /// Puts cells in a line. The first ones stay when the table scrolls.
+    /// Puts cells in a line. The first ones stay when the table scrolls. `tint`
+    /// is the background of the line, which has to cover that part again.
     fn line(
         &self,
         shape: &TableShape,
         gutter: AnyElement,
         mut cells: Vec<AnyElement>,
+        tint: Option<Hsla>,
         cx: &Context<Self>,
     ) -> Div {
         let rest = cells.split_off(shape.frozen.min(cells.len()));
@@ -274,6 +276,7 @@ impl DatabaseView {
             // The left, although the order is reversed.
             .justify_start()
             .items_stretch()
+            .when_some(tint, |line, color| line.bg(color))
             .child(h_flex().items_stretch().children(rest))
             .child(
                 h_flex()
@@ -282,7 +285,8 @@ impl DatabaseView {
                     .items_stretch()
                     .when(is_frozen, |part| {
                         part.left(scrolled)
-                            .bg(cx.theme().background)
+                            .child(theme::cover(cx))
+                            .children(tint.map(|color| div().absolute().inset_0().bg(color)))
                             .when(scrolled > px(0.), |part| {
                                 part.border_r_1().border_color(border)
                             })
@@ -316,7 +320,7 @@ impl DatabaseView {
                     this.new_property_menu(None, event.position(), window, cx);
                 }))
         });
-        let line = self.line(shape, Self::gutter().into_any_element(), cells, cx);
+        let line = self.line(shape, Self::gutter().into_any_element(), cells, None, cx);
         h_flex()
             .flex_none()
             .child(line.border_b_1().border_t_1().border_color(border))
@@ -501,11 +505,10 @@ impl DatabaseView {
         let background = colors
             .and_then(|colors| colors.row)
             .map(|color| row_color(color, cx));
-        self.line(shape, gutter, cells, cx)
+        self.line(shape, gutter, cells, background, cx)
             .id(SharedString::from(format!("row-{}-{row}", at.name())))
             .role(Role::Row)
             .aria_label(label)
-            .when_some(background, |line, color| line.bg(color))
             .group(ROW)
             .border_b_1()
             .border_color(border)
@@ -1179,7 +1182,7 @@ impl DatabaseView {
             })
             .collect();
         let count = can_change && totals.is_empty();
-        self.line(shape, Self::gutter().into_any_element(), cells, cx)
+        self.line(shape, Self::gutter().into_any_element(), cells, None, cx)
             .flex_none()
             .debug_selector(|| "totals".into())
             .when(!count, |line| line.border_t_1().border_color(border))

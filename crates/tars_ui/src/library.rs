@@ -1,3 +1,4 @@
+mod backdrops;
 mod clock;
 pub(crate) mod databases;
 mod emoji;
@@ -10,6 +11,7 @@ mod tags;
 pub(crate) mod transfer;
 mod versions;
 
+pub(crate) use self::backdrops::backdrop_path;
 use self::clock::Automatic;
 pub(crate) use self::clock::start_clock;
 #[cfg(test)]

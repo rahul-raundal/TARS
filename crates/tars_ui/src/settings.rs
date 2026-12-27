@@ -18,6 +18,10 @@ const DEFAULT_ZOOM: u16 = 100;
 #[serde(default)]
 pub(crate) struct Settings {
     pub theme: ThemeChoice,
+    pub look: Look,
+    /// What is behind the window in the glass look.
+    pub backdrop: BackdropChoice,
+    pub frost: Frost,
     pub sort: NoteSort,
     pub group_by_date: bool,
     pub show_counts: bool,
@@ -61,6 +65,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::default(),
+            look: Look::default(),
+            backdrop: BackdropChoice::default(),
+            frost: Frost::default(),
             sort: NoteSort::default(),
             group_by_date: true,
             show_counts: true,
@@ -122,11 +129,98 @@ pub(crate) enum ThemeChoice {
 impl ThemeChoice {
     pub(crate) const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
-    pub(crate) fn label(self) -> &'static str {
+    /// The colours that a look can have.
+    pub(crate) fn of(look: Look) -> &'static [Self] {
+        match look {
+            Look::Classic | Look::Dots | Look::Glass => &Self::ALL,
+            Look::Blueprint => &[Self::System, Self::Light],
+        }
+    }
+
+    pub(crate) fn label(self, look: Look) -> &'static str {
+        match (look, self) {
+            (Look::Classic | Look::Dots, Self::System) => "Same as Windows",
+            (Look::Glass, Self::System) => "Same as the picture",
+            (Look::Classic | Look::Dots | Look::Glass, Self::Light) => "Light",
+            (Look::Classic | Look::Dots | Look::Glass, Self::Dark) => "Dark",
+            (Look::Blueprint, Self::System | Self::Dark) => "Blue paper",
+            (Look::Blueprint, Self::Light) => "White paper",
+        }
+    }
+}
+
+/// How the whole app is drawn. Each look has its own light and dark colours.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Look {
+    #[default]
+    Classic,
+    /// Black, white and red, with headings made of dots.
+    Dots,
+    /// Frosted panes in front of a picture.
+    Glass,
+    /// White lines on blue paper.
+    Blueprint,
+}
+
+impl Look {
+    pub(crate) const ALL: [Self; 4] = [Self::Classic, Self::Dots, Self::Glass, Self::Blueprint];
+
+    pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::System => "Same as Windows",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::Classic => "Classic",
+            Self::Dots => "Dot matrix",
+            Self::Glass => "Glass",
+            Self::Blueprint => "Blueprint",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BackdropChoice {
+    #[default]
+    Clouds,
+    Aurora,
+    Hills,
+    Silk,
+    /// The name of a picture in the backdrops folder.
+    Own(String),
+}
+
+impl BackdropChoice {
+    pub(crate) const SCENES: [Self; 4] = [Self::Clouds, Self::Aurora, Self::Hills, Self::Silk];
+
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            Self::Clouds => "Evening clouds",
+            Self::Aurora => "Northern lights",
+            Self::Hills => "Misty hills",
+            Self::Silk => "Silk",
+            Self::Own(name) => name.rsplit_once('.').map_or(name, |(name, _)| name),
+        }
+    }
+}
+
+/// How much of the picture can be seen through the glass. Text stays readable
+/// with any of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Frost {
+    Clear,
+    #[default]
+    Balanced,
+    Frosted,
+}
+
+impl Frost {
+    pub(crate) const ALL: [Self; 3] = [Self::Clear, Self::Balanced, Self::Frosted];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Clear => "Clear",
+            Self::Balanced => "Balanced",
+            Self::Frosted => "Frosted",
         }
     }
 }
@@ -286,5 +380,16 @@ mod tests {
         assert_eq!(settings.zoom, 70);
         settings.reset_zoom();
         assert_eq!(settings.zoom, 100);
+    }
+
+    #[test]
+    fn settings_from_before_there_were_looks_still_open() {
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!((old.theme, old.look), (ThemeChoice::Dark, Look::Classic));
+        let mut new = old;
+        new.look = Look::Glass;
+        new.backdrop = BackdropChoice::Own("Lake.png".into());
+        let kept = serde_json::to_string(&new).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&kept).unwrap(), new);
     }
 }

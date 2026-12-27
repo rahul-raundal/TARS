@@ -9,16 +9,7 @@ const MOST_BYTES: u64 = 400 * 1024 * 1024;
 
 /// A small copy of a picture, cut to fill a square of `size` pixels.
 pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
-    let mut reader = ImageReader::new(BufReader::new(File::open(path)?)).with_guessed_format()?;
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(MOST_BYTES);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder()?;
-    // Phones store photos on their side and say how to turn them.
-    let turned = decoder.orientation()?;
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(turned);
-    let small = square(&image, size);
+    let small = square(&open_picture(path)?, size);
     let mut pixels = small.into_rgba8();
     let (width, height) = pixels.dimensions();
     for pixel in pixels.pixels_mut() {
@@ -29,6 +20,20 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
         height,
         pixels: pixels.into_raw(),
     })
+}
+
+/// Reads a picture the right way up.
+pub(crate) fn open_picture(path: &Path) -> Result<DynamicImage> {
+    let mut reader = ImageReader::new(BufReader::new(File::open(path)?)).with_guessed_format()?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MOST_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder()?;
+    // Phones store photos on their side and say how to turn them.
+    let turned = decoder.orientation()?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(turned);
+    Ok(image)
 }
 
 fn square(image: &DynamicImage, size: u32) -> DynamicImage {

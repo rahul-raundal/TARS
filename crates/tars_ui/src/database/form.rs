@@ -37,7 +37,7 @@ use crate::{
     drag::DragLabel,
     icons::symbol,
     library::databases::NewRow,
-    theme,
+    theme::{self, Headed as _},
     value_box::{ValueBox, ValueChanged},
 };
 
@@ -359,6 +359,7 @@ impl DatabaseView {
             .child(
                 div()
                     .text_xl()
+                    .in_heading_font(cx)
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(self.form_title(form, cx)),
             )
@@ -711,6 +712,7 @@ impl DatabaseView {
             .child(
                 div()
                     .text_xl()
+                    .in_heading_font(cx)
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(SharedString::from(form.thanks.clone())),
             )
@@ -781,6 +783,7 @@ impl DatabaseView {
                 Input::new(&input)
                     .appearance(false)
                     .text_xl()
+                    .in_heading_font(cx)
                     .font_weight(gpui::FontWeight::BOLD)
             }))
             .children(about.map(|input| Input::new(&input).small()))

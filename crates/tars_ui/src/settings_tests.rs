@@ -2,10 +2,15 @@
 //! using Tars without a mouse or a screen.
 
 use gpui::TestAppContext;
+use gpui_component::ActiveTheme as _;
 use tars_core::{Block, Media, PageLink, plain_text};
 use tars_editor::NewFile;
 
-use crate::{main_window::tests::Harness, note_pane::NotePaneEvent, settings::ToolbarButton};
+use crate::{
+    main_window::tests::Harness,
+    note_pane::NotePaneEvent,
+    settings::{BackdropChoice, Look, ThemeChoice, ToolbarButton},
+};
 
 async fn with_three_notes(cx: &mut TestAppContext) -> Harness {
     let mut window = Harness::new(cx).await;
@@ -123,6 +128,79 @@ async fn the_toolbar_shows_what_was_chosen(cx: &mut TestAppContext) {
     });
     assert!(window.is_shown("toolbar-NewTab") && window.is_shown("toolbar-Theme"));
     assert!(!window.is_shown("toolbar-Search"));
+}
+
+#[gpui::test]
+async fn a_look_changes_the_window_and_is_kept(cx: &mut TestAppContext) {
+    let mut window = with_three_notes(cx).await;
+    let colors = |window: &mut Harness| {
+        window.cx.update(|_, cx| {
+            let theme = cx.theme();
+            (theme.background, theme.radius, theme.radius_lg)
+        })
+    };
+    let before = colors(&mut window);
+    window.keys("ctrl-,");
+    window.click("settings-Appearance");
+    for name in ["look-Dots", "look-Glass", "look-Blueprint"] {
+        window.click(name);
+        assert_ne!(colors(&mut window), before, "{name}");
+    }
+    let mut window = window.reopen(cx).await;
+    assert_ne!(colors(&mut window), before);
+    let look = window.update_library(|library, _| library.settings().look);
+    assert_eq!(look, Look::Blueprint);
+    // The classic look comes back as it was.
+    window.keys("ctrl-,");
+    window.click("settings-Appearance");
+    window.click("look-Classic");
+    assert_eq!(colors(&mut window), before);
+}
+
+#[gpui::test]
+async fn text_on_glass_follows_the_picture(cx: &mut TestAppContext) {
+    let mut window = with_three_notes(cx).await;
+    let folder = tempfile::tempdir().unwrap();
+    let add = |window: &mut Harness, name: &str, shade: u8| {
+        let path = folder.path().join(name);
+        let picture = image::RgbImage::from_pixel(40, 20, image::Rgb([shade; 3]));
+        picture.save(&path).unwrap();
+        let added = window.update_library(|library, cx| library.add_backdrop(path, cx));
+        let name = window.wait_for(added).unwrap();
+        window.update_library(|library, cx| {
+            library.update_settings(cx, |settings| {
+                settings.look = Look::Glass;
+                settings.theme = ThemeChoice::System;
+                settings.backdrop = BackdropChoice::Own(name);
+            });
+        });
+        window.settle();
+        window.cx.update(|_, cx| cx.theme().foreground)
+    };
+    assert_eq!(add(&mut window, "night.png", 20), gpui::white());
+    assert!(add(&mut window, "snow.png", 240).l < 0.2);
+    assert_eq!(add(&mut window, "night.png", 20), gpui::white());
+
+    // The copies are listed, and something else is refused.
+    window.keys("ctrl-,");
+    window.click("settings-Appearance");
+    let names = window.update_library(|library, cx| library.backdrops(cx));
+    let names = window.wait_for(names);
+    assert_eq!(names, ["night 2.png", "night.png", "snow.png"]);
+    let text = folder.path().join("words.txt");
+    std::fs::write(&text, "words").unwrap();
+    let added = window.update_library(|library, cx| library.add_backdrop(text, cx));
+    assert!(window.wait_for(added).is_err());
+
+    // Without its file, one of the scenes takes its place.
+    let removed = window.update_library(|library, cx| library.remove_backdrop("night 2.png", cx));
+    window.wait_for(removed);
+    let mut window = window.reopen(cx).await;
+    window.settle();
+    assert_eq!(
+        window.cx.update(|_, cx| cx.theme().foreground),
+        gpui::white()
+    );
 }
 
 #[gpui::test]

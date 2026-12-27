@@ -26,7 +26,7 @@ use crate::{
     drag::{DragLabel, DraggedFolder, DraggedNote},
     icons::page_icon,
     library::{Counts, Library, LibraryEvent, Source, transfer::ExportScope},
-    settings::{NewNoteStyle, TEXT_SIZES, ThemeChoice},
+    settings::{Look, NewNoteStyle, TEXT_SIZES, ThemeChoice},
     settings_view, shortcuts,
     smart_folder_form::SmartFolderForm,
     theme, transfer_view,
@@ -530,7 +530,7 @@ impl Sidebar {
             .rounded(theme.radius)
             .map(|row| {
                 if is_open {
-                    row.bg(theme.sidebar_accent)
+                    row.bg(theme::open_place(cx))
                 } else {
                     row.hover(|row| row.bg(hover))
                 }
@@ -555,8 +555,9 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let count = self.count(&source, cx);
+        let color = theme::place_icon(self.place == Place::Notes(source.clone()), cx);
         self.row(label, label.into(), source, cx)
-            .child(Icon::new(icon).small().text_color(theme::accent(cx)))
+            .child(Icon::new(icon).small().text_color(color))
             .child(div().flex_1().truncate().child(label))
             .children(count)
     }
@@ -680,10 +681,24 @@ impl Sidebar {
         )
         .separator()
         .submenu("Theme", window, cx, move |menu, _, _| {
-            ThemeChoice::ALL.into_iter().fold(menu, |menu, choice| {
+            let menu = Look::ALL.into_iter().fold(menu, |menu, look| {
                 let library = themes.clone();
                 menu.item(
-                    PopupMenuItem::new(choice.label())
+                    PopupMenuItem::new(look.label())
+                        .checked(settings.look == look)
+                        .on_click(move |_, _, cx| {
+                            library.update(cx, |library, cx| {
+                                library.update_settings(cx, |settings| settings.look = look);
+                            });
+                        }),
+                )
+            });
+            let menu = menu.separator();
+            let choices = ThemeChoice::of(settings.look).iter().copied();
+            choices.fold(menu, |menu, choice| {
+                let library = themes.clone();
+                menu.item(
+                    PopupMenuItem::new(choice.label(settings.look))
                         .checked(settings.theme == choice)
                         .on_click(move |_, _, cx| {
                             library.update(cx, |library, cx| {
@@ -826,7 +841,7 @@ impl Sidebar {
             .text_xs()
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(cx.theme().muted_foreground)
-            .child(label)
+            .child(theme::label(label, cx))
     }
 
     fn favorites(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

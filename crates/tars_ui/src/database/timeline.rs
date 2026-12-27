@@ -370,7 +370,7 @@ impl DatabaseView {
                         .rounded_full()
                         .whitespace_nowrap()
                         .when(is_now, |name| {
-                            name.bg(theme::link(cx)).text_color(gpui::white())
+                            name.bg(theme::link(cx)).text_color(theme::on_link(cx))
                         })
                         .child(SharedString::from(small[index].label.clone())),
                 )
@@ -432,7 +432,7 @@ impl DatabaseView {
                             .absolute()
                             .right_0()
                             .top_0()
-                            .bg(theme.background)
+                            .child(theme::cover(cx))
                             .child(toggle)
                     })),
             )
@@ -614,7 +614,7 @@ impl DatabaseView {
     ) -> Vec<AnyElement> {
         let (start, end) = shape.ends(&date);
         let theme = cx.theme();
-        let (muted, border, surface) = (theme.muted_foreground, theme.border, theme.background);
+        let (muted, border, surface) = (theme.muted_foreground, theme.border, theme::card(cx));
         let is_before = end < 0.;
         if is_before || start > shape.width {
             let scale = shape.scale;

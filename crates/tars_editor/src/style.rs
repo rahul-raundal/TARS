@@ -7,6 +7,8 @@ use tars_media::Token;
 pub struct EditorStyle {
     /// Uses the window's font if there is none.
     pub font: Option<SharedString>,
+    /// Headings use the font of the text if there is none.
+    pub heading_font: Option<SharedString>,
     pub text_size: Rems,
     /// Height of a line compared with the text size.
     pub line_height: f32,

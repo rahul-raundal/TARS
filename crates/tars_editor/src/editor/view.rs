@@ -174,6 +174,9 @@ impl Editor {
             line_height: window.pixel_snap(text_size * self.style.line_height),
         };
         font.weight = FontWeight::SEMIBOLD;
+        if let Some(family) = &self.style.heading_font {
+            font.family = family.clone();
+        }
         let headings = [1.875, 1.5, 1.25].map(|scale| Metrics {
             font: font.clone(),
             font_size: text_size * scale,

@@ -455,7 +455,7 @@ impl DatabaseView {
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
-            .bg(theme.background)
+            .bg(theme::card(cx))
             .when_some(color, |card, color| card.bg(color))
             .shadow_xs()
             .hover(move |card| card.bg(hover))

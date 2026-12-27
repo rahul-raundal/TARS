@@ -207,6 +207,14 @@ Typing never waits for the disk.
 - GPUI doesn't tell screen readers about plain text, so the editor hands its text over itself, 200 blocks before and after the cursor, with words such as "Heading 1" and "To do".
 - F6 and Shift+F6 go between the sidebar, the list and the note, because Tab belongs to the text.
 
+**Looks**
+
+- `theme/palette.rs` in `tars_ui` decides the colours of a look, and `theme/surface.rs` paints the window and its panes. A view takes its background from `theme`, never from a look directly.
+- `backdrop.rs` in `tars_media` draws the four pictures or opens the user's own, blurs a copy and measures its colours. That happens on another thread.
+- Glass gets denser until grey text, and text on a selected row, have a contrast of 4.5 to 1 on the brightest and darkest part of the picture. `readable` moves only the lightness of a colour, so it keeps its hue.
+- The user's own pictures are copied to `backdrops` in the data folder. The chosen look is part of the settings.
+- The font with dot letters is made by `dot_font.rs` in `tars_media` when Tars starts, so no font file is shipped.
+
 **Files and web pages**
 
 - Attachments have no extension on disk. To open one in another program, Tars copies it to the temporary folder with its name, read-only. It never opens programs or scripts.

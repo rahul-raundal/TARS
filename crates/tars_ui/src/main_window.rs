@@ -14,7 +14,7 @@ use gpui_component::{
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     notification::Notification,
-    resizable::{ResizableState, h_resizable, resizable_panel},
+    resizable::{ResizableState, resizable_panel},
     v_flex,
 };
 use gpui_kit_assets::IconName;
@@ -96,7 +96,8 @@ pub(crate) fn go_to(page: PageId, window: &mut Window, cx: &mut App) {
 impl MainWindow {
     fn new(library: Entity<Library>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = library.read(cx).settings().clone();
-        theme::apply(&settings, cx);
+        let folder = library.read(cx).data_folder();
+        theme::apply(&settings, &folder, cx);
 
         let sidebar = cx.new(|cx| Sidebar::new(library.clone(), cx));
         let list = cx.new(|cx| NotesList::new(library.clone(), Source::AllNotes, window, cx));
@@ -149,7 +150,10 @@ impl MainWindow {
                 },
             ),
             cx.subscribe_in(&list, window, Self::list_event),
-            cx.observe_window_appearance(window, |this, _, cx| theme::apply(&this.applied, cx)),
+            cx.observe_window_appearance(window, |this, _, cx| {
+                let folder = this.library.read(cx).data_folder();
+                theme::apply(&this.applied, &folder, cx);
+            }),
             // Without a focused element, shortcuts would not reach this window.
             cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
         ];
@@ -191,8 +195,9 @@ impl MainWindow {
         if settings == self.applied {
             return;
         }
-        if settings.theme != self.applied.theme || settings.zoom != self.applied.zoom {
-            theme::apply(&settings, cx);
+        if theme::changes(&settings, &self.applied) {
+            let folder = library.read(cx).data_folder();
+            theme::apply(&settings, &folder, cx);
         }
         if settings.zoom != self.applied.zoom {
             self.list.read(cx).zoom_changed(cx);
@@ -462,7 +467,7 @@ impl MainWindow {
                 .tooltip(tooltip)
         };
         let can_go = |forward| self.history.can_go(forward, |page| self.exists(page, cx));
-        TitleBar::new().child(
+        theme::title_bar(cx).child(
             h_flex()
                 .flex_1()
                 .min_w_0()
@@ -628,14 +633,14 @@ impl MainWindow {
     }
 
     fn notes_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_resizable("note-columns")
+        theme::columns("note-columns", cx)
             .with_state(&self.note_columns)
             .child(
                 resizable_panel()
                     .size(px(self.applied.list_width))
                     .size_range(px(200.)..px(480.))
                     .fixed()
-                    .child(self.list.clone()),
+                    .child(theme::pane(self.list.clone(), cx)),
             )
             .child(
                 resizable_panel()
@@ -650,21 +655,21 @@ impl MainWindow {
     /// The open note, with the graph around it if that is wanted.
     fn note_with_graph(&self, cx: &mut Context<Self>) -> AnyElement {
         if !self.applied.local_graph_open {
-            return self.note.clone().into_any_element();
+            return theme::pane(self.note.clone(), cx).into_any_element();
         }
-        h_resizable("graph-columns")
+        theme::columns("graph-columns", cx)
             .with_state(&self.graph_columns)
             .child(
                 resizable_panel()
                     .size_range(px(240.)..gpui::Pixels::MAX)
-                    .child(self.note.clone()),
+                    .child(theme::pane(self.note.clone(), cx)),
             )
             .child(
                 resizable_panel()
                     .size(px(self.applied.local_graph_width))
                     .size_range(px(200.)..px(800.))
                     .fixed()
-                    .child(self.local_graph.clone()),
+                    .child(theme::pane(self.local_graph.clone(), cx)),
             )
             .on_resize(Self::remember_width(cx, 1, |settings, width| {
                 settings.local_graph_width = width;
@@ -707,14 +712,16 @@ impl Render for MainWindow {
             .update(cx, |note, cx| note.set_covered(covered, cx));
         let content = match self.sidebar.read(cx).place() {
             Place::Notes(_) if let Some((attachments, _)) = &self.attachments => {
-                self.cards(attachments.clone()).into_any_element()
+                theme::pane(self.cards(attachments.clone()), cx).into_any_element()
             }
             Place::Notes(_) => match self.applied.notes_view {
                 NotesView::List => self.notes_area(cx).into_any_element(),
                 NotesView::Gallery if self.note_covers_gallery => self.note_with_graph(cx),
-                NotesView::Gallery => self.cards(self.gallery.clone()).into_any_element(),
+                NotesView::Gallery => {
+                    theme::pane(self.cards(self.gallery.clone()), cx).into_any_element()
+                }
             },
-            Place::Graph => self.graph.clone().into_any_element(),
+            Place::Graph => theme::pane(self.graph.clone(), cx).into_any_element(),
         };
         let search = self.search.as_ref().map(|(search, _)| {
             h_flex()
@@ -743,7 +750,7 @@ impl Render for MainWindow {
                         .child(search.clone()),
                 )
         });
-        let columns = h_resizable("sidebar-columns")
+        let columns = theme::columns("sidebar-columns", cx)
             .with_state(&self.sidebar_columns)
             .child(
                 resizable_panel()
@@ -751,7 +758,7 @@ impl Render for MainWindow {
                     .size_range(px(160.)..px(400.))
                     .fixed()
                     .visible(self.applied.sidebar_open)
-                    .child(self.sidebar.clone()),
+                    .child(theme::pane(self.sidebar.clone(), cx)),
             )
             .child(resizable_panel().child(content))
             .on_resize(Self::remember_width(cx, 0, |settings, width| {
@@ -834,10 +841,10 @@ impl Render for MainWindow {
                 cx.listener(|this, _, window, cx| this.go(true, window, cx)),
             )
             .relative()
-            .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .child(theme::window_surface(cx))
             .child(self.title_bar(cx))
-            .child(div().flex_1().min_h_0().child(columns))
+            .child(theme::around_panes(div().flex_1().min_h_0(), cx).child(columns))
             .children(search)
     }
 }
