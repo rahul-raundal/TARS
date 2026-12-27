@@ -994,6 +994,7 @@ fn january(from: i8, to: i8) -> DateValue {
     DateValue {
         start: day(from),
         end: (to != from).then(|| day(to)),
+        remind: None,
     }
 }
 

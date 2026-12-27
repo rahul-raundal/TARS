@@ -1,11 +1,16 @@
 //! The menu with the look of a page and how much is on it.
 
-use gpui::{App, Context, Entity, prelude::FluentBuilder as _};
+use gpui::{App, Context, Entity, WeakEntity, prelude::FluentBuilder as _};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use tars_core::{PageFont, PageId, PageLook, TextCount};
 use tars_data::{Layout, Schema};
 
-use crate::{library::Library, note_pane::copy_page_link, note_window};
+use crate::{
+    library::{Library, transfer::ExportScope},
+    locks,
+    note_pane::{NotePane, copy_page_link},
+    note_window, transfer_view,
+};
 
 type Change = fn(&mut PageLook);
 
@@ -17,6 +22,7 @@ fn count(number: usize, name: &str) -> String {
 pub(crate) fn page_menu(
     menu: PopupMenu,
     library: &Entity<Library>,
+    pane: &WeakEntity<NotePane>,
     page: PageId,
     size: TextCount,
     is_blank: bool,
@@ -28,6 +34,9 @@ pub(crate) fn page_menu(
     let schema = library.read(cx).schema(page).cloned();
     let is_template = note.is_some_and(|note| note.is_template);
     let is_row = library.read(cx).database_of(page).is_some();
+    let sealed = note.is_some_and(|note| note.sealed);
+    let archived = note.is_some_and(|note| note.archived_at.is_some());
+    let can_be_locked = schema.is_none() && !is_template && !is_row;
     let favorite = note.is_some_and(|note| note.favorite.is_some());
     let action = |label: &'static str, is_on, run: fn(&Entity<Library>, PageId, &mut App)| {
         let library = library.clone();
@@ -95,7 +104,7 @@ pub(crate) fn page_menu(
                 library.update(cx, |library, cx| library.toggle_lock(page, cx));
             })),
         })
-        .when(is_blank && schema.is_none() && !locked, |menu| {
+        .when(is_blank && schema.is_none() && !locked && !sealed, |menu| {
             menu.item(action("Turn into database", false, |library, page, cx| {
                 library.update(cx, |library, cx| {
                     library.turn_into_database(page, Schema::new(Layout::Table), cx);
@@ -109,13 +118,62 @@ pub(crate) fn page_menu(
         .item(action("Copy link", false, |_, page, cx| {
             copy_page_link(page, cx);
         }))
-        .when(!is_template && !is_row, |menu| {
+        .when(schema.is_none(), |menu| {
+            let pane = pane.clone();
+            menu.item(
+                PopupMenuItem::new("Version history").on_click(move |_, window, cx| {
+                    // An error here only means the window is closing.
+                    pane.update(cx, |pane, cx| pane.show_versions(window, cx))
+                        .ok();
+                }),
+            )
+        })
+        .when(can_be_locked, |menu| {
+            let library = library.clone();
+            let label = if sealed {
+                "Remove password lock…"
+            } else {
+                "Lock with password…"
+            };
+            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                if sealed {
+                    locks::unlock_for_good(&library, page, window, cx);
+                } else {
+                    locks::lock(&library, page, window, cx);
+                }
+            }))
+        })
+        .item(action("Archive", archived, |library, page, cx| {
+            library.update(cx, |library, cx| {
+                let is_archived = library.note(page).is_some_and(|note| !note.is_listed());
+                if is_archived {
+                    library.unarchive(page, cx);
+                } else {
+                    library.archive(page, cx);
+                }
+            });
+        }))
+        .when(!is_template && !is_row && !sealed, |menu| {
             menu.item(action("Save as template", false, |library, page, cx| {
                 library.update(cx, |library, cx| library.save_as_template(page, cx));
             }))
         })
         .item(action("Open in new window", false, |library, page, cx| {
             note_window::open(library.clone(), page, cx);
+        }))
+        .separator()
+        .item({
+            let library = library.clone();
+            PopupMenuItem::new("Export…").on_click(move |_, window, cx| {
+                let scope = ExportScope::Page {
+                    page,
+                    with_inside: true,
+                };
+                transfer_view::open_export(&library, scope, window, cx);
+            })
+        })
+        .item(action("Print…", false, |library, page, cx| {
+            transfer_view::print(library, page, cx);
         }))
         .separator()
         .label(count(size.words, "word"))

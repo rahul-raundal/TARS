@@ -8,13 +8,14 @@ mod code;
 mod diagram;
 mod equation;
 mod pdf;
+mod pdf_text;
 mod player;
 mod thumbnail;
 mod web;
 
 pub use code::{Token, highlight, language_name, languages};
-pub use diagram::{chart, chart_png, diagram};
-pub use equation::{Equation, EquationStyle, equation};
+pub use diagram::{chart, chart_png, diagram, diagram_svg};
+pub use equation::{Equation, EquationStyle, equation, equation_svg};
 pub use pdf::Pdf;
 pub use player::{Player, PlayerState};
 pub use thumbnail::thumbnail;

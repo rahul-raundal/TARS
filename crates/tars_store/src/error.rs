@@ -20,6 +20,14 @@ pub enum StoreError {
     BrokenReferences,
     #[error("a stored setting is not valid")]
     Setting(#[from] serde_json::Error),
+    #[error("the note is locked")]
+    Locked,
+    #[error(transparent)]
+    CannotLock(#[from] crate::CannotLock),
+    #[error("some saved data is damaged")]
+    Damaged,
+    #[error("the system has no random numbers for a key")]
+    Random,
     #[error("could not start the storage thread")]
     Thread(#[source] io::Error),
     #[error("storage has stopped")]

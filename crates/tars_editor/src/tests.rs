@@ -43,6 +43,7 @@ fn style() -> EditorStyle {
         popover: color,
         hover: color,
         found: color,
+        comment: color,
         found_now: color,
         code_text: color,
         code_background: color,

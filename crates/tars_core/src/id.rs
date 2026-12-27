@@ -69,6 +69,11 @@ define_id!(
     "page"
 );
 define_id!(
+    /// Permanent ID of something that a database does on its own.
+    AutomationId,
+    "automation"
+);
+define_id!(
     /// Permanent ID of a folder.
     FolderId,
     "folder"
@@ -82,6 +87,11 @@ define_id!(
     /// Permanent ID of blocks that are shown in more than one place.
     SyncId,
     "sync"
+);
+define_id!(
+    /// Permanent ID of a comment, or of a comment with its replies.
+    CommentId,
+    "comment"
 );
 define_id!(
     /// Permanent ID of a property of a database.

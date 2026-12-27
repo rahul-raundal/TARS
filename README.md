@@ -2,7 +2,7 @@
 
 A desktop notes app for Windows, written in Rust with [GPUI](https://gpui.rs). Notes are stored on your computer only.
 
-**Status:** Phases 1 to 8 are built: notes in folders, with a Notion-style block editor, media, links between pages, tags, smart folders, search, a graph of all notes, and databases with formulas, relations, calendars, timelines, charts and forms. Some checks are still open. See the [roadmap](docs/roadmap.md).
+**Status:** all nine phases are built: notes in folders, with a Notion-style block editor, media, links between pages, tags, smart folders, search, a graph of all notes, databases, locked notes, comments, version history, reminders, automations, tabs, import and export. Some checks are still open, and the installer has only been tried on one PC. See the [roadmap](docs/roadmap.md).
 
 ## Set up
 
@@ -24,6 +24,21 @@ The first build compiles all of GPUI and takes several minutes. Later builds are
 | `TARS_LOG` | Log detail, for example `debug`. The default is `info`. |
 
 Logs go to `logs` in the data folder, and crash reports to `crashes`. Nothing is uploaded.
+
+## Make an installer
+
+1. Install [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+2. Run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File script\package.ps1
+```
+
+This makes `dist\Tars-<version>-setup.exe`. The first build takes about 40 minutes. It installs Tars for one user, without administrator rights. A newer installer updates Tars, and uninstalling keeps the notes.
+
+The installer isn't signed, so Windows shows a warning the first time it is run on a PC.
+
+The app icon is drawn in `crates/tars/assets/tars.svg`. After changing it, run `cargo run -p tars_media --example make_icon`.
 
 ## Check
 
@@ -58,10 +73,13 @@ crates/
   tars_core/   document model, with no UI or storage code
   tars_data/   properties, filters, sorts and groups, with no UI code
   tars_media/  equations, diagrams, PDF, video and pictures, with no UI code
-  tars_store/  SQLite database, migrations and backups
+  tars_store/  SQLite database, migrations, backups and encryption
+  tars_system/ tray icon, notifications, spell check and keys of Windows
+  tars_transfer/ import and export, with no UI or storage code
+installer/     script for the Windows installer
 docker/        image and script for the container checks
 docs/          product spec, roadmap, architecture
 script/        Windows helper scripts
 ```
 
-More crates arrive with their phases. See the [architecture](docs/architecture.md).
+See the [architecture](docs/architecture.md).

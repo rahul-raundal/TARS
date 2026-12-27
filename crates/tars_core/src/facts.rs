@@ -2,11 +2,11 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime};
 
 use crate::{
     Block, BlockId, BlockKind, FileHash, MediaKind, Mention, PageId, PageLink, PageRole, RichText,
-    StoredFile, Style, SyncId, SyncRole, Tag, TextKind, date_label,
+    StoredFile, Style, SyncId, SyncRole, Tag, TextKind, moment_label,
 };
 
 /// What the notes list and the links between pages need from a page's content.
@@ -19,6 +19,14 @@ pub struct PageFacts {
     pub files: Vec<PageFile>,
     /// The synced blocks that the page shows, once for each place.
     pub synced: Vec<(SyncId, SyncRole)>,
+    pub reminders: Vec<Reminder>,
+}
+
+/// A date in the text that the user wants to be reminded of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reminder {
+    pub block: BlockId,
+    pub at: DateTime,
 }
 
 /// A file or web page that a page shows.
@@ -108,7 +116,13 @@ impl PageFacts {
                 facts.synced.push(place);
                 synced = Some(block);
             }
+            let reminders = facts.reminders.len();
             facts.read(block, synced.unwrap_or(block).id, &mut tags);
+            // Only the original of a synced block reminds, not every copy.
+            let place = synced.and_then(Block::synced);
+            if place.is_some_and(|(_, role)| role == SyncRole::Copy) {
+                facts.reminders.truncate(reminders);
+            }
         }
         facts.tags = tags.into_iter().collect();
         facts
@@ -156,9 +170,17 @@ impl PageFacts {
             }
             BlockKind::Text { text, .. } => {
                 for mention in text.mentions() {
-                    if let Mention::Web { url, title, icon } = mention {
-                        self.files.push(website(url, Some(title)));
-                        self.files.extend(icon.iter().map(preview));
+                    match mention {
+                        Mention::Web { url, title, icon } => {
+                            self.files.push(website(url, Some(title)));
+                            self.files.extend(icon.iter().map(preview));
+                        }
+                        Mention::Emoji { hash, .. } => self.files.push(preview(hash)),
+                        Mention::Page { .. }
+                        | Mention::NoPage { .. }
+                        | Mention::Date { .. }
+                        | Mention::Tag(_)
+                        | Mention::Equation { .. } => {}
                     }
                 }
             }
@@ -220,7 +242,22 @@ impl PageFacts {
                 }
                 Some(Mention::NoPage { title }) => link(None, title, LinkKind::Mention),
                 Some(Mention::Tag(tag)) => _ = tags.insert(tag.clone()),
-                Some(Mention::Date { .. } | Mention::Equation { .. } | Mention::Web { .. })
+                Some(Mention::Date {
+                    date,
+                    time,
+                    remind: Some(remind),
+                    ..
+                }) => self.reminders.extend(
+                    remind
+                        .at(*date, *time)
+                        .map(|at| Reminder { block: place, at }),
+                ),
+                Some(
+                    Mention::Date { .. }
+                    | Mention::Equation { .. }
+                    | Mention::Emoji { .. }
+                    | Mention::Web { .. },
+                )
                 | None => {}
             }
             // One link can be several runs, such as when a word in it is bold.
@@ -267,12 +304,13 @@ pub fn relabel(
                 for mention in text.mentions_mut() {
                     is_changed |= match mention {
                         Mention::Page { link, title: slot } => refresh(slot, title(link.page)),
-                        Mention::Date { date, label } => {
-                            refresh(label, Some(date_label(*date, today).into()))
-                        }
+                        Mention::Date {
+                            date, label, time, ..
+                        } => refresh(label, Some(moment_label(*date, *time, today).into())),
                         Mention::NoPage { .. }
                         | Mention::Tag(_)
                         | Mention::Equation { .. }
+                        | Mention::Emoji { .. }
                         | Mention::Web { .. } => false,
                     };
                 }
@@ -327,6 +365,7 @@ pub fn find_missing_page(
             | Mention::Date { .. }
             | Mention::Tag(_)
             | Mention::Equation { .. }
+            | Mention::Emoji { .. }
             | Mention::Web { .. } => None,
         };
         if missing.is_some_and(|missing| is_same_title(missing, title)) {

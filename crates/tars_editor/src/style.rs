@@ -27,6 +27,8 @@ pub struct EditorStyle {
     /// Behind text that is being looked for, and behind the one shown now.
     pub found: Hsla,
     pub found_now: Hsla,
+    /// Behind text with a comment.
+    pub comment: Hsla,
     pub code_text: Hsla,
     pub code_background: Hsla,
     pub code_font: SharedString,

@@ -24,13 +24,13 @@ impl Marked {
 }
 
 /// Finds rows of other databases by their titles.
-struct Titles<'a> {
-    library: &'a Library,
-    known: RefCell<HashMap<PageId, HashMap<String, PageId>>>,
+pub(super) struct Titles<'a> {
+    pub library: &'a Library,
+    pub known: RefCell<HashMap<PageId, HashMap<String, PageId>>>,
 }
 
 impl Titles<'_> {
-    fn find(&self, property: &Property, title: &str) -> Option<PageId> {
+    pub(super) fn find(&self, property: &Property, title: &str) -> Option<PageId> {
         let database = property.kind.relation()?.database?;
         let mut known = self.known.borrow_mut();
         let titles = known.entry(database).or_insert_with(|| {

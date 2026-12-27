@@ -8,7 +8,7 @@ use jiff::{
     tz::TimeZone,
 };
 use serde::{Deserialize, Serialize};
-use tars_core::{OptionId, PageId, StoredFile, date_label, parse_date};
+use tars_core::{OptionId, PageId, Remind, StoredFile, date_label, parse_date};
 
 use crate::{
     DateFormat, NumberFormat, NumberStyle, Piece, Problem, Property, PropertyKind, rich::plain,
@@ -68,6 +68,9 @@ pub struct DateValue {
     pub start: Moment,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Moment>,
+    /// When to remind the user, counted from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind: Option<Remind>,
 }
 
 /// A day, with a time if it has one. It means the same day everywhere, so it
@@ -103,7 +106,16 @@ impl From<Date> for Moment {
 
 impl DateValue {
     pub const fn on(start: Moment) -> Self {
-        Self { start, end: None }
+        Self {
+            start,
+            end: None,
+            remind: None,
+        }
+    }
+
+    /// When to remind the user, if they want it.
+    pub fn reminder(&self) -> Option<DateTime> {
+        self.remind?.at(self.start.date, self.start.time)
     }
 
     pub fn of_time(time: Timestamp, zone: &TimeZone) -> Self {
@@ -126,6 +138,7 @@ impl DateValue {
             Some(end) if end < self.start => Self {
                 start: end,
                 end: Some(self.start),
+                ..self
             },
             Some(_) | None => self,
         }
@@ -303,7 +316,13 @@ impl Property {
                     None => (text, None),
                 };
                 let start = parse_moment(start, today)?;
-                Some(Value::Date(DateValue { start, end }.in_order()))
+                Some(Value::Date(
+                    DateValue {
+                        end,
+                        ..DateValue::on(start)
+                    }
+                    .in_order(),
+                ))
             }
             PropertyKind::Checkbox => is_yes(text)?.then_some(Value::Checked),
             PropertyKind::Files
@@ -375,6 +394,7 @@ mod tests {
                 time: Some(time(9, 30, 0, 0)),
             },
             end: Some(date(2027, 1, 1).into()),
+            remind: None,
         });
         for format in DateFormat::ALL {
             // Day and month can't be told apart when the month comes first.
@@ -398,10 +418,12 @@ mod tests {
         let value = DateValue {
             start: day(9),
             end: Some(day(2)),
+            remind: None,
         };
         let expected = DateValue {
             start: day(2),
             end: Some(day(9)),
+            remind: None,
         };
         assert_eq!(value.in_order(), expected);
     }

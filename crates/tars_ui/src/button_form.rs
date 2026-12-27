@@ -17,8 +17,8 @@ use gpui_component::{
 use gpui_kit_assets::IconName;
 use tars_core::{PageId, PropertyId};
 use tars_data::{
-    EditPages, FilterGroup, InsertPlace, Kind, Open, Property, SetCell, SetTo, Step, StepType,
-    Variable,
+    Automation, EditPages, FilterGroup, InsertPlace, Kind, Open, Property, SetCell, SetTo, Step,
+    StepType, Variable,
 };
 
 use crate::{
@@ -37,10 +37,31 @@ pub(crate) type ButtonDone = Rc<dyn Fn(tars_data::Button, &mut Window, &mut App)
 /// What a button can do depends on where it is.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ButtonPlace {
-    /// The database of the page or row that has the button.
+    /// The database of the page or row that has the button, or of the page that
+    /// starts an automation.
     pub database: Option<PageId>,
-    /// Whether it is between the blocks of a page.
-    pub is_block: bool,
+    pub kind: ButtonKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ButtonKind {
+    /// Between the blocks of a page.
+    Block,
+    /// A property of a row.
+    Property,
+    /// Not a button: the steps of an automation.
+    Automation,
+}
+
+impl ButtonKind {
+    fn can(self, step: StepType) -> bool {
+        match self {
+            Self::Block => step != StepType::Archive,
+            // There is nothing around the button of a row.
+            Self::Property => !matches!(step, StepType::Archive | StepType::Insert),
+            Self::Automation => Automation::STEPS.contains(&step),
+        }
+    }
 }
 
 /// One value that is set, with its field.
@@ -69,6 +90,8 @@ enum StepForm {
         pages: Option<EditIn>,
         set: Vec<SetForm>,
     },
+    Archive(Option<EditIn>),
+    Notify(Entity<InputState>),
     Confirm(Entity<InputState>),
     Open {
         open: Open,
@@ -107,6 +130,8 @@ pub(crate) fn open_button_form(
         dialog
             .title("Button")
             .w(px(640.))
+            // Enter in a field must not close it.
+            .on_ok(|_, _, _| false)
             .child(
                 div()
                     .id("button-form")
@@ -144,14 +169,27 @@ fn line(label: &'static str) -> Div {
 }
 
 impl ButtonForm {
-    fn new(
+    pub(crate) const fn label(&self) -> &Entity<InputState> {
+        &self.label
+    }
+
+    pub(crate) fn set_place(&mut self, place: ButtonPlace, cx: &mut Context<Self>) {
+        self.place = place;
+        cx.notify();
+    }
+
+    pub(crate) fn new(
         library: Entity<Library>,
         place: ButtonPlace,
         button: &tars_data::Button,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let label = Self::input(&button.label, "What the button says", window, cx);
+        let hint = match place.kind {
+            ButtonKind::Block | ButtonKind::Property => "What the button says",
+            ButtonKind::Automation => "Name of the automation",
+        };
+        let label = Self::input(&button.label, hint, window, cx);
         let steps = button
             .steps
             .iter()
@@ -163,6 +201,10 @@ impl ButtonForm {
             label,
             steps,
         }
+    }
+
+    pub(crate) fn name_box(&self) -> Input {
+        Input::new(&self.label).small()
     }
 
     fn input(
@@ -187,6 +229,14 @@ impl ButtonForm {
             });
             forms.collect()
         };
+        let edit_in = |pages: &EditPages| match pages {
+            EditPages::This => None,
+            EditPages::In { database, filter } => Some(EditIn {
+                database: *database,
+                filter: filter.clone(),
+                form: None,
+            }),
+        };
         match step {
             Step::Insert { place, text } => StepForm::Insert {
                 place: *place,
@@ -202,16 +252,13 @@ impl ButtonForm {
                 set: set_forms(set),
             },
             Step::Edit { pages, set } => StepForm::Edit {
-                pages: match pages {
-                    EditPages::This => None,
-                    EditPages::In { database, filter } => Some(EditIn {
-                        database: *database,
-                        filter: filter.clone(),
-                        form: None,
-                    }),
-                },
+                pages: edit_in(pages),
                 set: set_forms(set),
             },
+            Step::Archive(pages) => StepForm::Archive(edit_in(pages)),
+            Step::Notify { text } => {
+                StepForm::Notify(Self::input(text, "What it says", window, cx))
+            }
             Step::Confirm { text } => {
                 StepForm::Confirm(Self::input(text, "The question", window, cx))
             }
@@ -237,7 +284,7 @@ impl ButtonForm {
         }
     }
 
-    fn button(&self, cx: &App) -> tars_data::Button {
+    pub(crate) fn button(&self, cx: &App) -> tars_data::Button {
         let steps = self.steps.iter().map(|step| Self::read_step(step, cx));
         tars_data::Button {
             label: self.label.read(cx).value().trim().into(),
@@ -253,6 +300,13 @@ impl ButtonForm {
             });
             cells.collect()
         };
+        let read_pages = |pages: &Option<EditIn>| match pages {
+            None => EditPages::This,
+            Some(pages) => EditPages::In {
+                database: pages.database,
+                filter: pages.filter.clone(),
+            },
+        };
         match step {
             StepForm::Insert { place, text } => Step::Insert {
                 place: *place,
@@ -263,14 +317,12 @@ impl ButtonForm {
                 set: cells(set),
             },
             StepForm::Edit { pages, set } => Step::Edit {
-                pages: match pages {
-                    None => EditPages::This,
-                    Some(pages) => EditPages::In {
-                        database: pages.database,
-                        filter: pages.filter.clone(),
-                    },
-                },
+                pages: read_pages(pages),
                 set: cells(set),
+            },
+            StepForm::Archive(pages) => Step::Archive(read_pages(pages)),
+            StepForm::Notify(text) => Step::Notify {
+                text: text.read(cx).value().trim().into(),
             },
             StepForm::Confirm(text) => Step::Confirm {
                 text: text.read(cx).value().trim().into(),
@@ -342,6 +394,21 @@ impl ButtonForm {
         match self.steps.get_mut(step)? {
             StepForm::Add { set, .. } | StepForm::Edit { set, .. } => Some(set),
             StepForm::Insert { .. }
+            | StepForm::Archive(_)
+            | StepForm::Notify(_)
+            | StepForm::Confirm(_)
+            | StepForm::Open { .. }
+            | StepForm::Define(_) => None,
+        }
+    }
+
+    /// Which pages a step changes, where `None` is the page of the button.
+    fn pages_mut(&mut self, step: usize) -> Option<&mut Option<EditIn>> {
+        match self.steps.get_mut(step)? {
+            StepForm::Edit { pages, .. } | StepForm::Archive(pages) => Some(pages),
+            StepForm::Insert { .. }
+            | StepForm::Add { .. }
+            | StepForm::Notify(_)
             | StepForm::Confirm(_)
             | StepForm::Open { .. }
             | StepForm::Define(_) => None,
@@ -352,11 +419,12 @@ impl ButtonForm {
     fn target(&self, step: usize) -> Option<PageId> {
         match self.steps.get(step)? {
             StepForm::Add { database, .. } => *database,
-            StepForm::Edit { pages, .. } => match pages {
+            StepForm::Edit { pages, .. } | StepForm::Archive(pages) => match pages {
                 Some(pages) => pages.database,
                 None => self.place.database,
             },
-            StepForm::Insert { .. }
+            StepForm::Notify(_)
+            | StepForm::Insert { .. }
             | StepForm::Confirm(_)
             | StepForm::Open { .. }
             | StepForm::Define(_) => None,
@@ -564,12 +632,7 @@ impl ButtonForm {
 
     fn filter_form(&mut self, step: usize, cx: &mut Context<Self>) -> Option<Entity<FilterForm>> {
         let library = self.library.clone();
-        let StepForm::Edit {
-            pages: Some(pages), ..
-        } = self.steps.get_mut(step)?
-        else {
-            return None;
-        };
+        let pages = self.pages_mut(step)?.as_mut()?;
         if let Some((form, _)) = &pages.form {
             return Some(form.clone());
         }
@@ -577,10 +640,7 @@ impl ButtonForm {
         let form = cx.new(|_| FilterForm::new(library, database, filter));
         let changes = cx.subscribe(&form, move |this, _, event, _| {
             let FilterChanged(new) = event;
-            if let Some(StepForm::Edit {
-                pages: Some(pages), ..
-            }) = this.steps.get_mut(step)
-            {
+            if let Some(Some(pages)) = this.pages_mut(step) {
                 pages.filter = new.clone();
             }
         });
@@ -659,7 +719,7 @@ impl ButtonForm {
                     .when(is_ready, |area| area.child(self.set_lines(step, cx)))
                     .into_any_element()
             }
-            StepForm::Edit { pages, .. } => {
+            StepForm::Edit { pages, .. } | StepForm::Archive(pages) => {
                 let now = pages.as_ref().map(|pages| pages.database);
                 let mut options: Vec<(SharedString, Option<Option<PageId>>)> = databases
                     .into_iter()
@@ -674,18 +734,21 @@ impl ButtonForm {
                     options,
                     cx,
                     move |this: &mut Self, new, _, cx| {
-                        if let Some(StepForm::Edit { pages, set }) = this.steps.get_mut(step) {
+                        if let Some(pages) = this.pages_mut(step) {
                             *pages = new.map(|database| EditIn {
                                 database,
                                 filter: FilterGroup::default(),
                                 form: None,
                             });
+                        }
+                        if let Some(set) = this.sets(step) {
                             set.clear();
                         }
                         cx.notify();
                     },
                 );
                 let is_ready = now.unwrap_or(own).is_some();
+                let is_edit = matches!(form, StepForm::Edit { .. });
                 let filter = self.filter_form(step, cx);
                 let hint = cx.theme().muted_foreground;
                 v_flex()
@@ -699,10 +762,14 @@ impl ButtonForm {
                         )
                         .child(filter)
                     })
-                    .when(is_ready, |area| area.child(self.set_lines(step, cx)))
+                    .when(is_ready && is_edit, |area| {
+                        area.child(self.set_lines(step, cx))
+                    })
                     .into_any_element()
             }
-            StepForm::Confirm(text) => Input::new(text).small().into_any_element(),
+            StepForm::Confirm(text) | StepForm::Notify(text) => {
+                Input::new(text).small().into_any_element()
+            }
             StepForm::Open { open, page, url } => {
                 let now = match open {
                     Open::Page(_) => 0,
@@ -882,6 +949,8 @@ const fn step_icon(kind: StepType) -> &'static str {
         StepType::Edit => "pencil",
         StepType::Confirm => "circle-question-mark",
         StepType::Open => "arrow-up-right",
+        StepType::Archive => "archive",
+        StepType::Notify => "bell",
         StepType::Define => "variable",
     }
 }
@@ -957,17 +1026,23 @@ impl Render for ButtonForm {
                 })
                 .collect();
         let form = cx.weak_entity();
-        let is_block = self.place.is_block;
+        let place = self.place.kind;
+        let hint = match place {
+            ButtonKind::Block | ButtonKind::Property => {
+                "Add what should happen when the button is clicked."
+            }
+            ButtonKind::Automation => "Add what should happen.",
+        };
         v_flex()
             .gap_2()
             .text_sm()
-            .child(Input::new(&self.label).small())
+            .children(match place {
+                ButtonKind::Block | ButtonKind::Property => Some(self.name_box()),
+                // Its form shows the name at the top.
+                ButtonKind::Automation => None,
+            })
             .when(count == 0, |area| {
-                area.child(
-                    div()
-                        .text_color(muted)
-                        .child("Add what should happen when the button is clicked."),
-                )
+                area.child(div().text_color(muted).child(hint))
             })
             .children(steps)
             .child(
@@ -978,9 +1053,8 @@ impl Render for ButtonForm {
                         .label("Add a step")
                         .dropdown_menu(move |menu, _, _| {
                             let kinds = StepType::ALL.into_iter();
-                            // There is nothing around the button of a row.
                             kinds
-                                .filter(|kind| is_block || *kind != StepType::Insert)
+                                .filter(|kind| place.can(*kind))
                                 .fold(menu, |menu, kind| {
                                     menu.item(
                                         PopupMenuItem::new(kind.label())

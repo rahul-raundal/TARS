@@ -154,6 +154,7 @@ pub(crate) fn editor(text_size: f32, look: PageLook, cx: &App) -> EditorStyle {
         border: theme.border,
         popover: theme.popover,
         hover: theme.accent,
+        comment: hsla(45. / 360., 0.95, 0.55, if dark { 0.22 } else { 0.30 }),
         found: hsla(48. / 360., 1., 0.55, if dark { 0.30 } else { 0.40 }),
         found_now: hsla(28. / 360., 1., 0.55, if dark { 0.65 } else { 0.60 }),
         code_text: if dark {

@@ -1,4 +1,8 @@
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff::{
+    Timestamp,
+    civil::{Date, DateTime},
+    tz::TimeZone,
+};
 use tars_core::DateGroup;
 
 /// How long notes stay in Recently Deleted.
@@ -7,6 +11,16 @@ const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 
 pub(crate) fn today() -> Date {
     local_date(Timestamp::now())
+}
+
+/// The time that the clock on the wall shows.
+pub(crate) fn now_here() -> DateTime {
+    TimeZone::system().to_datetime(Timestamp::now())
+}
+
+/// A date as the user can type it, such as `6 Mar 2026`.
+pub(crate) fn typed(date: Date) -> String {
+    date.strftime("%-d %b %Y").to_string()
 }
 
 pub(crate) fn local_date(time: Timestamp) -> Date {
@@ -31,6 +45,11 @@ pub(crate) fn long(time: Timestamp) -> String {
     time.to_zoned_datetime(TimeZone::system())
         .strftime("%-d %B %Y at %H:%M")
         .to_string()
+}
+
+/// Such as `6 March 2026`.
+pub(crate) fn day(time: Timestamp) -> String {
+    local_date(time).strftime("%-d %B %Y").to_string()
 }
 
 /// Notes deleted before this moment are removed for good.

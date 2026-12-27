@@ -90,9 +90,20 @@ pub(crate) fn open_formula(
         };
         let is_ready = stored.is_some();
         let done = done.clone();
+        // Gives whether it could be saved.
+        let save = Rc::new(move |window: &mut Window, cx: &mut App| {
+            if let Some(stored) = &stored {
+                done(stored.clone(), window, cx);
+            }
+            stored.is_some()
+        });
         dialog
             .title("Formula")
             .w(px(720.))
+            .on_ok({
+                let save = save.clone();
+                move |_, window, cx| save(window, cx)
+            })
             .child(editor.clone())
             .footer(
                 h_flex()
@@ -110,9 +121,8 @@ pub(crate) fn open_formula(
                             .label("Done")
                             .disabled(!is_ready)
                             .on_click(move |_, window, cx| {
-                                if let Some(stored) = &stored {
+                                if save(window, cx) {
                                     window.close_dialog(cx);
-                                    done(stored.clone(), window, cx);
                                 }
                             }),
                     ),

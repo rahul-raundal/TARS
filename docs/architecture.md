@@ -16,7 +16,11 @@ This is the plan, and each phase builds part of it. Update this file when a deci
 | Code colours | `syntect` with `two-face` | |
 | PDF | `hayro` | Pages take 2 to 11 ms |
 | Video and sound | Windows' own media player | Only the formats that Windows can play |
-| Live web pages | `gpui-webview` 1.1.0 with `wry` | Uses the WebView2 that comes with Windows |
+| Live web pages, printing | `gpui-webview` 1.1.0 with `wry` | Uses the WebView2 that comes with Windows |
+| Locked notes | `argon2` and `chacha20poly1305` | Argon2id for the password, XChaCha20-Poly1305 for the notes |
+| Tray, notifications, spell check | `windows` | Windows' own parts |
+| Import and export | `zip`, `csv`, `quick-xml` | PDF files are made by Microsoft Edge, without a window |
+| Installer | Inno Setup 6 | Per user, not signed |
 
 **Checked:** Cargo resolves all three UI crates to a single copy of `gpui` 0.3.0.
 **Checked:** the C++ build tools link Rust programs on this PC, and `rusqlite` with `bundled` includes working FTS5 search.
@@ -42,18 +46,24 @@ Tars/
     tars_editor/  block editor view, text input, selection, slash menu
     tars_graph/   graph layout maths and the graph view
     tars_core/    document model, edits, undo, links, Markdown   (no GPUI)
-    tars_store/   SQLite, migrations, search, attachments         (no GPUI)
+    tars_store/   SQLite, migrations, search, attachments,
+                  encryption, versions                            (no GPUI)
     tars_media/   equations, diagrams, code colours, PDF, video,
                   small pictures, downloads                       (no GPUI)
-    tars_data/    properties, filters, sorts, formulas, charts    (no GPUI)
+    tars_data/    properties, filters, sorts, formulas, charts,
+                  automations                                     (no GPUI)
+    tars_system/  tray, notifications, spell check, global keys   (no GPUI)
+    tars_transfer/ import and export of files                     (no GPUI)
   docs/
 ```
 
-- `tars_core`, `tars_store`, `tars_media` and `tars_data` must never depend on GPUI. They are tested without a window.
+- `tars_core`, `tars_store`, `tars_media`, `tars_data`, `tars_system` and `tars_transfer` must never depend on GPUI. They are tested without a window.
+- `tars_transfer` knows neither the database nor the window. It gets pages and gives files back, or the other way round. `tars_ui` connects it to the library.
+- `tars_system` only does something on Windows. The app crate hands it to `tars_ui` through the `Desktop` trait.
 - In `tars_graph`, the data, layout and camera modules don't import GPUI. Only the view and the drawing do.
 - `tars_core` depends on no other Tars crate.
 - Create a crate when its phase starts, not before. All of these exist now.
-- `deny.toml` lists the crates allowed to use GPUI. Never add `tars_core`, `tars_store`, `tars_media` or `tars_data`.
+- `deny.toml` lists the crates allowed to use GPUI. Never add one of the six above.
 - `tars_media` turns a source or a file into plain pixels. The editor turns those into pictures for the screen.
 
 ## Checks
@@ -90,15 +100,15 @@ Permanent IDs and operations also leave the door open for sync later. Sync itsel
 
 ## Storage
 
-`pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. `0004_files_and_synced_blocks.sql` added icons, covers, files and synced blocks. `0005_databases.sql` added databases. `0006_templates_and_linked_databases.sql` added templates, the settings of a database, and databases that show the rows of another one. Columns below that it lacks come with the phase that needs them.
+`pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. `0004_files_and_synced_blocks.sql` added icons, covers, files and synced blocks. `0005_databases.sql` added databases. `0006_templates_and_linked_databases.sql` added templates, the settings of a database, and databases that show the rows of another one. `0007_history_locks_and_comments.sql` added the archive, locked notes, versions, comments, reminders, own emoji and the text of PDF files. Columns below that it lacks come with the phase that needs them.
 
 One database in the user's local app data folder, plus an `attachments` folder with files named by content hash.
 
 | Table | Holds |
 |---|---|
-| `pages` | Title, icon, cover, folder or parent page, created, edited, deleted, last opened, pinned, place among the favourites, checklist state, font, small text, full width, edit lock (P05), whether it is a template, encrypted flag (L25) |
+| `pages` | Title, icon, cover, folder or parent page, created, edited, deleted, last opened, pinned, place among the favourites, checklist state, font, small text, full width, edit lock (P05), whether it is a template, when it was archived |
 | `folders` | Name, parent, sort settings, and rules when it is a smart folder |
-| `blocks` | Page, position, depth, type, JSON body with a version number. Bodies are version 7, which added buttons. Older versions still open |
+| `blocks` | Page, position, depth, type, JSON body with a version number. Bodies are version 8, which added times, reminders, own emoji and commented text. Older versions still open |
 | `settings` | One JSON value for each key |
 | `links` | From page and block, to page (may be empty) and block, typed title, kind. A copy of what is in the blocks |
 | `page_tags` | The tags of each page, also a copy. A tag exists while a page has it, so there is no `tags` table |
@@ -112,7 +122,14 @@ One database in the user's local app data folder, plus an `attachments` folder w
 | `views` | Name, layout and order, with its columns, filters, sorts, groups and totals as JSON |
 | `database_rows` | Unique ID and place of each row. The row itself is an entry in `pages`, with the database as its parent |
 | `property_values` | One JSON value for each cell that is not empty |
-| `page_versions` | Snapshots, added in Phase 9 |
+| `page_versions`, `version_files` | What pages said before, and the files that those versions need |
+| `vaults` | One row for each password that notes were locked with: its hint, and a random key that is encrypted with the password |
+| `sealed_pages`, `sealed_files` | The encrypted content of locked notes, and the files they need |
+| `page_comments` | All comments of a page, encrypted if the note is locked |
+| `reminders` | When to remind the user, a copy of what is in the blocks and cells |
+| `schedule_runs` | When repeating templates and scheduled automations last ran |
+| `custom_emoji` | Names and pictures of the user's own emoji |
+| `file_text`, `file_search` | The text inside PDF files, and its FTS5 index |
 | `search` | FTS5 index of `page_text`, kept up to date by triggers |
 
 Rules:
@@ -135,7 +152,25 @@ Rules:
 - Migrations are numbered, only move forward, and each has a test. Back up the database file before migrating.
 - Save within 400 ms of an edit, and always on page switch and on exit. Continuous typing is saved every 400 ms.
 - The app locks `tars.lock` in the data folder, so two copies never open the same notes.
-- Locked notes (Phase 9) are encrypted with a well-reviewed crate, and their text is kept out of the search index. There is no recovery if the password is lost, so the app must say so clearly.
+
+**Locked notes**
+
+- A locked note has no rows in `blocks`, or in anything worked out from them such as links, tags and search. Its content is one encrypted value in `sealed_pages`. The title stays readable.
+- The password makes a key with Argon2id. That key only opens a second, random one, which encrypts the notes. A new password therefore doesn't mean encrypting every note again.
+- Neither the password nor an open key is written to disk. There is no recovery if the password is lost, and the app says so where a password is set.
+- Notes lock again when Tars wasn't used for 15 minutes, which can be changed, and when Tars closes.
+- Attached files are not encrypted. Neither are backups that were made before a note was locked.
+
+**Versions**
+
+- A page gets a version every 10 minutes while it is edited, and 2 minutes after the last edit. Restoring one first keeps what the page says now, so it can be undone.
+- Versions hold the title and the blocks, not the properties of a row.
+
+**Reminders, templates and automations**
+
+- `Library` looks every 20 seconds at what is due, on the same clock for all windows. Nothing happens while Tars is closed. What was missed runs once at the next start.
+- Times are stored as clocks show them, without a time zone.
+- An automation waits 3 seconds after an edit, so several edits count as one. What an automation changes doesn't start another one. What a button changes does.
 
 ## How data moves
 
@@ -153,6 +188,24 @@ Typing never waits for the disk.
 - Each step runs on another thread while the last one is shown. The step's result appears with the next frame.
 - A change to the notes marks the graph as out of date. It reads the library again a quarter of a second later, and dots that were there stay where they are.
 - Dots, lines and arrows are small pictures that the graphics card stretches. Drawing 10,000 lines as paths managed 13 frames a second, and as pictures 57.
+
+**Import and export**
+
+- An export first lists every page it needs, then writes the files on another thread. What the format can't hold is counted and shown at the end.
+- An import turns files into pages in memory, and saves them all in one transaction. If one file can't be read, the others still arrive, and it is listed.
+- Nothing is downloaded during an import. Pictures that are only on the web stay links.
+
+**Outside the windows**
+
+- With the tray icon on, Tars goes on after its last window closes. A second start of Tars shows the running one, which it finds by the data folder.
+- Windows tells Tars to end when it shuts down, and so does the installer. Tars saves first, and has 4.5 seconds for it.
+- Spell check uses Windows' own dictionaries, on its own thread. Nothing is sent anywhere.
+
+**Screen readers and keys**
+
+- Everything that can be clicked has a role and a name, given by `pressable` in `tars_ui` or by the widget library.
+- GPUI doesn't tell screen readers about plain text, so the editor hands its text over itself, 200 blocks before and after the cursor, with words such as "Heading 1" and "To do".
+- F6 and Shift+F6 go between the sidebar, the list and the note, because Tab belongs to the text.
 
 **Files and web pages**
 
@@ -182,4 +235,5 @@ These are goals I'm proposing. They get measured in the phase that introduces th
 | `gpui-component` may lag or change | Wrap its widgets in `tars_ui` so replacing one touches one place. |
 | Video, sound and web pages use parts of Windows | They sit behind small interfaces in `tars_media` and `tars_ui`, which other systems can fill in later. |
 | Losing notes | Transactions, backups before migration, crash tests from Phase 1. |
+| A forgotten password | Nothing can be done. The app says so when a password is set, and asks for a hint. |
 | Scope is very large | Every phase ends with an app you can use. |

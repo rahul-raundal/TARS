@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, MouseButton, SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*, px,
 };
 use tars_core::{Block, BlockId, BlockKind};
 use tars_data::{Button, InsertPlace};
@@ -86,6 +86,8 @@ impl Editor {
             .child(
                 div()
                     .id(("button-block", row))
+                    .role(Role::Button)
+                    .aria_label(label.clone())
                     .debug_selector(move || format!("button-block-{row}"))
                     .max_w_full()
                     .px(self.em() * 0.75)
@@ -111,14 +113,19 @@ impl Editor {
             )
             .when(self.can_edit(), |line| {
                 line.child(
-                    self.icon_button(("button-settings", row), "icons/settings-2.svg", false)
-                        .debug_selector(move || format!("button-settings-{row}"))
-                        .invisible()
-                        .group_hover("button-block", |button| button.visible())
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            let steps = change.clone();
-                            cx.emit(EditorEvent::EditButton { block: id, steps });
-                        })),
+                    self.icon_button(
+                        ("button-settings", row),
+                        "icons/settings-2.svg",
+                        "Change what the button does",
+                        false,
+                    )
+                    .debug_selector(move || format!("button-settings-{row}"))
+                    .invisible()
+                    .group_hover("button-block", |button| button.visible())
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        let steps = change.clone();
+                        cx.emit(EditorEvent::EditButton { block: id, steps });
+                    })),
                 )
             })
             .into_any_element()

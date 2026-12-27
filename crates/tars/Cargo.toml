@@ -20,10 +20,17 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 arboard.workspace = true
+async-channel.workspace = true
+futures-channel.workspace = true
+tars_core.workspace = true
+tars_system.workspace = true
 
 [dev-dependencies]
 tars_core.workspace = true
 tempfile.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true
 
 [lints]
 workspace = true

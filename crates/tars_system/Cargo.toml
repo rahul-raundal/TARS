@@ -1,0 +1,15 @@
+[package]
+name = "tars_system"
+description = "What Tars uses of Windows outside its windows: tray, notifications, a key that works everywhere, spelling. No GPUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+windows.workspace = true
+
+[lints]
+workspace = true

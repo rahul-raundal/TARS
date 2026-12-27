@@ -3,8 +3,8 @@
 use std::{ops::Range, sync::Arc};
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, ObjectFit, Pixels, SharedString,
-    Window, div, img, prelude::*, px,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, ObjectFit, Pixels, Role,
+    SharedString, Window, div, img, prelude::*, px,
 };
 use tars_core::{
     BlockId, BlockKind, Bookmark, EditKind, Embed, Level, Mention, PageId, PageLink, Position,
@@ -416,16 +416,21 @@ impl Editor {
             div()
                 .flex()
                 .child(
-                    self.icon_button(("open-web", row), "icons/external-link.svg", false)
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            if is_safe_link(&open) {
-                                cx.open_url(&open);
-                            }
-                        })),
+                    self.icon_button(
+                        ("open-web", row),
+                        "icons/external-link.svg",
+                        "Open in the browser",
+                        false,
+                    )
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        if is_safe_link(&open) {
+                            cx.open_url(&open);
+                        }
+                    })),
                 )
                 .when(self.can_edit(), |buttons| {
                     buttons.child(
-                        self.icon_button(("web-more", row), "icons/ellipsis.svg", false)
+                        self.icon_button(("web-more", row), "icons/ellipsis.svg", "More", false)
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.focus(window, cx);
                                 this.open_menu(MenuKind::Web(id), MenuPlace::Block(id), cx);
@@ -828,14 +833,14 @@ impl Editor {
                 )
             })
             .child(
-                self.icon_button(("sync-copy", row), "icons/copy.svg", false)
+                self.icon_button(("sync-copy", row), "icons/copy.svg", "Copy and sync", false)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.copy_synced(id, window, cx);
                     })),
             )
             .when(self.can_edit(), |bar| {
                 bar.child(
-                    self.icon_button(("sync-more", row), "icons/ellipsis.svg", false)
+                    self.icon_button(("sync-more", row), "icons/ellipsis.svg", "More", false)
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.focus(window, cx);
                             this.open_menu(MenuKind::Synced(id), MenuPlace::Block(id), cx);
@@ -1037,6 +1042,8 @@ impl Editor {
             let step = f32::from(heading.level.number() - 1);
             div()
                 .id(("contents", row * 10_000 + index))
+                .role(Role::Link)
+                .aria_label(heading.title.clone())
                 .pl(em * 1.5 * step + px(2.))
                 .py(em * 0.15)
                 .rounded(px(3.))
@@ -1077,6 +1084,8 @@ impl Editor {
                 .child(
                     div()
                         .id(("breadcrumb", row * 1000 + index))
+                        .role(Role::Link)
+                        .aria_label(page.title.clone())
                         .flex()
                         .items_center()
                         .gap(em * 0.3)
@@ -1086,8 +1095,8 @@ impl Editor {
                         .cursor_pointer()
                         .hover(|part| part.bg(self.style.hover))
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            cx.emit(EditorEvent::OpenPage(link));
+                        .on_click(cx.listener(move |_, click: &ClickEvent, _, cx| {
+                            Self::follow(link, click.modifiers(), cx);
                         }))
                         .child(self.render_page_icon(page.page, em, cx))
                         .child(div().truncate().child(SharedString::from(page.title))),

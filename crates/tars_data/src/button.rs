@@ -49,6 +49,12 @@ pub enum Step {
         text: Arc<str>,
     },
     Open(Open),
+    /// Moves pages to the archive.
+    Archive(EditPages),
+    /// Shows a notification of Windows.
+    Notify {
+        text: Arc<str>,
+    },
     /// Names for values, which later steps can use in their formulas.
     Define(Vec<Variable>),
 }
@@ -126,16 +132,21 @@ pub enum StepType {
     Edit,
     Confirm,
     Open,
+    Archive,
+    Notify,
     Define,
 }
 
 impl StepType {
-    pub const ALL: [Self; 6] = [
+    /// What a button can do.
+    pub const ALL: [Self; 8] = [
         Self::Insert,
         Self::Add,
         Self::Edit,
         Self::Confirm,
         Self::Open,
+        Self::Archive,
+        Self::Notify,
         Self::Define,
     ];
 
@@ -146,6 +157,8 @@ impl StepType {
             Self::Edit => "Edit pages in…",
             Self::Confirm => "Show confirmation",
             Self::Open => "Open page or URL",
+            Self::Archive => "Archive pages",
+            Self::Notify => "Send a notification",
             Self::Define => "Define variables",
         }
     }
@@ -170,6 +183,8 @@ impl Step {
                 text: "Are you sure?".into(),
             },
             StepType::Open => Self::Open(Open::Page(None)),
+            StepType::Archive => Self::Archive(EditPages::default()),
+            StepType::Notify => Self::Notify { text: "".into() },
             StepType::Define => Self::Define(vec![Variable {
                 name: "variable1".into(),
                 formula: "".into(),
@@ -184,6 +199,8 @@ impl Step {
             Self::Edit { .. } => StepType::Edit,
             Self::Confirm { .. } => StepType::Confirm,
             Self::Open(_) => StepType::Open,
+            Self::Archive(_) => StepType::Archive,
+            Self::Notify { .. } => StepType::Notify,
             Self::Define(_) => StepType::Define,
         }
     }

@@ -23,28 +23,37 @@ static FONTS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
 /// is wrong with it.
 pub fn diagram(source: &str, is_dark: bool, scale: f32) -> Result<Picture> {
     guarded(|| {
-        let look = if is_dark {
-            Appearance::Dark
-        } else {
-            Appearance::Light
-        };
-        let preset = BuiltinPreset::from_id("studio")
-            .ok_or_else(|| MediaError::Source("The diagram's colours are missing".into()))?;
-        let mut request =
-            SvgRequest::default().with_native_theme(ThemeSelection::preset(preset, Some(look)));
-        request.pipeline = Some(SvgPipeline::resvg_safe());
-        let request = RenderRequest::svg(source, OperationControl::new(), request);
-        let svg = match Renderer::new().render(request) {
-            Ok(RenderOutput::Svg(Some(svg))) => with_fonts(&without_background(svg.svg())),
-            Ok(_) => {
-                return Err(MediaError::Source(
-                    "This is not a diagram that Tars knows".into(),
-                ));
-            }
-            Err(error) => return Err(MediaError::Source(error.to_string())),
-        };
-        draw_svg(&usvg::Tree::from_str(&svg, &FONTS)?, scale)
+        draw_svg(
+            &usvg::Tree::from_str(&write_svg(source, is_dark)?, &FONTS)?,
+            scale,
+        )
     })
+}
+
+/// A Mermaid diagram as an SVG file with light colours.
+pub fn diagram_svg(source: &str) -> Result<String> {
+    guarded(|| write_svg(source, false))
+}
+
+fn write_svg(source: &str, is_dark: bool) -> Result<String> {
+    let look = if is_dark {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    };
+    let preset = BuiltinPreset::from_id("studio")
+        .ok_or_else(|| MediaError::Source("The diagram's colours are missing".into()))?;
+    let mut request =
+        SvgRequest::default().with_native_theme(ThemeSelection::preset(preset, Some(look)));
+    request.pipeline = Some(SvgPipeline::resvg_safe());
+    let request = RenderRequest::svg(source, OperationControl::new(), request);
+    match Renderer::new().render(request) {
+        Ok(RenderOutput::Svg(Some(svg))) => Ok(with_fonts(&without_background(svg.svg()))),
+        Ok(_) => Err(MediaError::Source(
+            "This is not a diagram that Tars knows".into(),
+        )),
+        Err(error) => Err(MediaError::Source(error.to_string())),
+    }
 }
 
 /// Draws the SVG of a chart at `scale` times its own size.

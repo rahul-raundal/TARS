@@ -1,7 +1,9 @@
-use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px, rems};
+use gpui::{Context, Entity, Role, SharedString, Subscription, Window, div, prelude::*, px, rems};
 use gpui_component::{ActiveTheme as _, v_flex};
 use tars_core::{BlockId, Level};
 use tars_editor::{Editor, Heading};
+
+use crate::access::pressable;
 
 /// The most lines that fit without looking like a barcode.
 const MOST_LINES: usize = 24;
@@ -64,6 +66,7 @@ impl Outline {
             let is_current = current == Some(id);
             div()
                 .id(SharedString::from(format!("outline-{id}")))
+                .map(|row| pressable(row, Role::Link, heading.title.clone(), cx))
                 .px_2()
                 .py_1()
                 .pl(rems(0.5 + 0.75 * indent(heading.level)))

@@ -252,6 +252,7 @@ impl DateValue {
         Some(Self {
             start: moved(self.start, minutes)?,
             end,
+            remind: self.remind,
         })
     }
 
@@ -266,6 +267,7 @@ impl DateValue {
         Some(Self {
             start,
             end: (end != start).then_some(end),
+            remind: self.remind,
         })
     }
 }
@@ -355,6 +357,7 @@ pub fn time_of_row(
     let date = DateValue {
         start: from.start,
         end: end.filter(|end| *end != from.start),
+        remind: None,
     };
     Some(date.in_order())
 }
@@ -377,6 +380,7 @@ mod tests {
         let days = DateValue {
             start: date(2026, 12, 30).into(),
             end: Some(date(2027, 1, 2).into()),
+            remind: None,
         };
         // Less than half a day is not a move.
         assert_eq!(days.moved(600), Some(days));
@@ -386,6 +390,7 @@ mod tests {
         let meeting = DateValue {
             start: timed(5, 22),
             end: Some(timed(5, 23)),
+            remind: None,
         };
         let moved = meeting.moved(90).unwrap();
         assert_eq!(moved.start.time, Some(time(23, 30, 0, 0)));

@@ -10,6 +10,7 @@ use tars_core::{
 use crate::{
     Database, Result,
     database::{read_block, read_id, title_of, write_content},
+    vault::Keys,
 };
 
 /// What a page contains now that synced content on it has changed.
@@ -214,6 +215,7 @@ fn pages_with(connection: &Connection, sync: SyncId) -> Result<Vec<PageId>> {
 /// Works out again what pages with changed content contain.
 pub(crate) fn update_pages(
     connection: &Connection,
+    keys: &Keys,
     saved: PageId,
     synced: &[(SyncId, Vec<Block>)],
 ) -> Result<Vec<ChangedPage>> {
@@ -226,7 +228,7 @@ pub(crate) fn update_pages(
         .into_iter()
         .map(|page| {
             let blocks = read_page(connection, page)?;
-            rewrite(connection, page, &blocks)
+            rewrite(connection, keys, page, &blocks)
         })
         .collect()
 }
@@ -241,9 +243,14 @@ pub(crate) fn read_page(connection: &Connection, page: PageId) -> Result<Vec<Blo
     fill(connection, page, blocks)
 }
 
-fn rewrite(connection: &Connection, page: PageId, blocks: &[Block]) -> Result<ChangedPage> {
+fn rewrite(
+    connection: &Connection,
+    keys: &Keys,
+    page: PageId,
+    blocks: &[Block],
+) -> Result<ChangedPage> {
     let title = title_of(connection, page)?;
-    let facts = write_content(connection, page, &title, blocks)?;
+    let facts = write_content(connection, keys, page, &title, blocks)?;
     let preview = preview(blocks);
     connection
         .prepare_cached("UPDATE pages SET preview = ?2 WHERE id = ?1")?
@@ -272,7 +279,7 @@ impl Database {
                 continue;
             }
             let blocks = end_sync_in(read_page(&transaction, page)?, sync, copies);
-            changed.push(rewrite(&transaction, page, &blocks)?);
+            changed.push(rewrite(&transaction, &self.keys, page, &blocks)?);
         }
         remove_unused(&transaction)?;
         transaction.commit()?;

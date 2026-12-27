@@ -7,10 +7,10 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, App, ClipboardItem, Context, DismissEvent, Entity, EventEmitter,
-    Focusable as _, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rems, SharedString,
-    Subscription, Task, WeakEntity, Window, anchored, canvas, deferred, div, prelude::*, px,
-    relative, rems,
+    Anchor, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, DismissEvent, Entity,
+    EventEmitter, Focusable as _, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rems,
+    Role, SharedString, Subscription, Task, WeakEntity, Window, anchored, canvas, deferred, div,
+    point, prelude::*, px, relative, rems,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, WindowExt as _,
@@ -28,27 +28,32 @@ use tars_core::{
     Tag, count_text, find_missing_page, preview, relabel, replace_tag,
 };
 use tars_data::OpenIn;
-use tars_editor::{Editor, EditorEvent, LinkRequest, Question};
-use tars_store::Copies;
+use tars_editor::{DateRequest, Editor, EditorEvent, LinkRequest, Question};
+use tars_store::{Copies, StoreError};
 
 use crate::{
+    access::pressable,
     actions::{self, ClosePeek, NextRow, PreviousRow},
     ask_prompt::{AskClosed, AskPrompt},
-    button_form::{ButtonPlace, open_button_form},
+    button_form::{ButtonKind, ButtonPlace, open_button_form},
     button_run::{self, Pressed},
-    database::{DatabaseView, OpenRow, Opener, Place},
-    dates,
+    comments_panel::{CommentsEvent, CommentsPanel},
+    database::{DatabaseView, OpenRow, Opener, Place, popup_box},
+    date_box::{DateBox, DateBoxEvent},
+    dates, desktop,
     find_bar::{FindBar, FindClosed},
     icons::page_icon,
     library::{Library, LibraryEvent},
     link_prompt::{LinkPrompt, LinkPromptEvent},
+    locks::{PasswordForm, locked_note},
     outline::Outline,
     page_head::{PagePicker, PickerClosed, PickerKind, render_cover},
     page_host::{Databases, LibraryHost},
     page_options::page_menu,
     picture_view::{PictureClosed, PictureView},
     settings::NoteDate,
-    theme,
+    shortcuts, theme,
+    versions_view::{VersionsEvent, VersionsView},
 };
 
 /// The longest that typed text waits before it is saved.
@@ -77,6 +82,8 @@ pub(crate) enum FocusOnOpen {
 pub(crate) enum NotePaneEvent {
     /// The user followed a link to a page.
     OpenPage(PageLink),
+    /// The user held Ctrl, as in a browser.
+    OpenPageInTab(PageLink),
     /// The user clicked a tag.
     OpenTag(Tag),
     /// The user wants a new note like this one.
@@ -93,9 +100,22 @@ enum OpenNote {
     Ready {
         page: PageId,
     },
+    /// It needs a password first.
+    Locked {
+        page: PageId,
+        form: Entity<PasswordForm>,
+    },
     Failed {
         page: PageId,
     },
+}
+
+/// The box that changes a date in the text.
+struct OpenDate {
+    view: Entity<DateBox>,
+    /// Where the date is.
+    bounds: Bounds<Pixels>,
+    _subscription: Subscription,
 }
 
 /// The cover's picture while the user drags it to show another part.
@@ -139,6 +159,7 @@ pub(crate) struct NotePane {
     /// Notes edited earlier, kept so undo still works after coming back.
     edited_before: HashMap<PageId, Document>,
     link_prompt: Option<(Entity<LinkPrompt>, Subscription)>,
+    date_box: Option<OpenDate>,
     ask_prompt: Option<(Entity<AskPrompt>, Subscription)>,
     picker: Option<(Entity<PagePicker>, Subscription)>,
     /// Where the pickers open: the bottom left of the icon and the title.
@@ -149,6 +170,9 @@ pub(crate) struct NotePane {
     /// Whether the window shows something else over the note, or instead of it.
     is_covered: bool,
     find: Option<(Entity<FindBar>, Subscription)>,
+    comments: Entity<CommentsPanel>,
+    shows_comments: bool,
+    versions: Option<(Entity<VersionsView>, Subscription)>,
     page_menu: Option<(Entity<PopupMenu>, Subscription)>,
     /// Where the page menu opens: the bottom right of its button.
     page_menu_place: Point<Pixels>,
@@ -162,7 +186,7 @@ pub(crate) struct NotePane {
     peek: Option<Peek>,
     /// Whether this pane is itself a peek over another page.
     is_peek: bool,
-    _subscriptions: [Subscription; 10],
+    _subscriptions: [Subscription; 11],
 }
 
 impl EventEmitter<NotePaneEvent> for NotePane {}
@@ -184,6 +208,7 @@ impl NotePane {
                 .ok();
         });
         let inline_databases = Databases::default();
+        let comments = cx.new(|cx| CommentsPanel::new(library.clone(), window, cx));
         let host = Rc::new(LibraryHost {
             library: library.clone(),
             page: host_page.clone(),
@@ -234,6 +259,7 @@ impl NotePane {
                 EditorEvent::Folded => this.save_soon(cx),
                 EditorEvent::EditLink(request) => this.ask_for_link(request.clone(), window, cx),
                 EditorEvent::OpenPage(link) => cx.emit(NotePaneEvent::OpenPage(*link)),
+                EditorEvent::OpenPageInTab(link) => cx.emit(NotePaneEvent::OpenPageInTab(*link)),
                 EditorEvent::OpenTag(tag) => cx.emit(NotePaneEvent::OpenTag(tag.clone())),
                 EditorEvent::LeftTop => {
                     this.title.update(cx, |title, cx| title.focus(window, cx));
@@ -257,7 +283,26 @@ impl NotePane {
                 EditorEvent::EditButton { block, steps } => {
                     this.edit_button(*block, steps, window, cx);
                 }
+                EditorEvent::Comment {
+                    id,
+                    about,
+                    reaction,
+                } => {
+                    this.shows_comments = true;
+                    this.comments.update(cx, |comments, cx| {
+                        comments.comment(*id, about.clone(), reaction.as_deref(), window, cx);
+                    });
+                    cx.notify();
+                }
+                EditorEvent::OpenComment(id) => {
+                    this.shows_comments = true;
+                    this.comments
+                        .update(cx, |comments, cx| comments.show_thread(*id, cx));
+                    cx.notify();
+                }
+                EditorEvent::EditDate(request) => this.edit_date(request, window, cx),
             }),
+            cx.subscribe_in(&comments, window, Self::comments_event),
             cx.on_app_quit(|this, cx| {
                 this.save(cx);
                 async {}
@@ -274,6 +319,7 @@ impl NotePane {
             editor,
             edited_before: HashMap::new(),
             link_prompt: None,
+            date_box: None,
             ask_prompt: None,
             picker: None,
             picker_place: Point::default(),
@@ -282,6 +328,9 @@ impl NotePane {
             outline,
             is_covered: false,
             find: None,
+            comments,
+            shows_comments: false,
+            versions: None,
             page_menu: None,
             page_menu_place: Point::default(),
             database: None,
@@ -309,6 +358,7 @@ impl NotePane {
             OpenNote::None => None,
             OpenNote::Loading { page, .. }
             | OpenNote::Ready { page, .. }
+            | OpenNote::Locked { page, .. }
             | OpenNote::Failed { page } => Some(*page),
         }
     }
@@ -341,6 +391,7 @@ impl NotePane {
             // An error here only means the window is closing.
             this.update_in(cx, |this, window, cx| match content {
                 Ok(blocks) => this.show(page, blocks, focus, window, cx),
+                Err(StoreError::Locked) => this.show_locked(page, window, cx),
                 Err(error) => {
                     tracing::error!(
                         error = &error as &dyn std::error::Error,
@@ -358,6 +409,7 @@ impl NotePane {
     /// Empties the editor, keeping the note's undo history for later.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.link_prompt = None;
+        self.date_box = None;
         self.ask_prompt = None;
         self.picker = None;
         self.picture = None;
@@ -366,6 +418,9 @@ impl NotePane {
         self.database = None;
         self.properties = None;
         self.peek = None;
+        self.versions = None;
+        self.comments
+            .update(cx, |comments, cx| comments.open(None, cx));
         self.inline_databases.borrow_mut().clear();
         let blank = Document::new(Vec::new());
         let old = self.editor.update(cx, |editor, cx| editor.open(blank, cx));
@@ -376,10 +431,18 @@ impl NotePane {
         }
         self.host_page.set(None);
         self.sub_pages.clear();
-        // Notes that were deleted for good can't come back.
+        // Notes that were deleted for good can't come back, and those with a
+        // password must not stay in memory.
         let library = self.library.read(cx);
         self.edited_before
-            .retain(|page, _| library.note(*page).is_some());
+            .retain(|page, _| library.note(*page).is_some_and(|note| !note.sealed));
+    }
+
+    fn show_locked(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        let form = cx.new(|cx| PasswordForm::enter(library, window, cx));
+        self.note = OpenNote::Locked { page, form };
+        cx.notify();
     }
 
     /// Passes on settings, the theme, and whether the note can be edited.
@@ -391,12 +454,15 @@ impl NotePane {
             .map(|note| note.look)
             .unwrap_or_default();
         let sort_checked = library.settings().sort_checked;
+        let has_checker = desktop::desktop(cx).is_some();
+        let checks_spelling = has_checker && library.settings().check_spelling;
         let style = theme::editor(text_size(&self.library, cx), look, cx);
         let read_only = self.page().is_some_and(|page| self.is_read_only(page, cx));
         self.editor.update(cx, |editor, cx| {
             editor.set_style(style, cx);
             editor.set_read_only(read_only, cx);
             editor.set_sort_checked(sort_checked);
+            editor.set_spelling(checks_spelling, cx);
             editor.relabel(cx);
         });
     }
@@ -435,11 +501,29 @@ impl NotePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let (LibraryEvent::NotesUnlocked, OpenNote::Locked { page, .. }) = (event, &self.note) {
+            let page = *page;
+            self.note = OpenNote::None;
+            return self.open(Some(page), FocusOnOpen::Text, window, cx);
+        }
         let OpenNote::Ready { page: open } = self.note else {
             return;
         };
         match event {
-            LibraryEvent::SaveFailed | LibraryEvent::Notice(_) => {}
+            LibraryEvent::SaveFailed
+            | LibraryEvent::Notice(_)
+            | LibraryEvent::NotesUnlocked
+            | LibraryEvent::CommentsChanged { .. } => {}
+            LibraryEvent::SaveNow => self.save(cx),
+            LibraryEvent::NotesLocked => {
+                if self.library.read(cx).is_sealed(open) {
+                    self.save(cx);
+                    self.close(cx);
+                    self.title
+                        .update(cx, |title, cx| title.set_value("", window, cx));
+                    self.show_locked(open, window, cx);
+                }
+            }
             LibraryEvent::SyncedChanged { changed, by } => {
                 if *by != Some(cx.entity_id()) {
                     self.editor.update(cx, |editor, cx| {
@@ -530,6 +614,17 @@ impl NotePane {
         blocks.iter().filter_map(Block::sub_page).collect()
     }
 
+    /// Puts the keys into whatever this shows.
+    pub(crate) fn focus_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let OpenNote::Locked { form, .. } = &self.note {
+            form.update(cx, |form, cx| form.focus(window, cx));
+        } else if let Some(database) = &self.database {
+            database.focus_handle(cx).focus(window, cx);
+        } else {
+            self.focus_on(FocusOnOpen::Text, window, cx);
+        }
+    }
+
     fn focus_on(&self, focus: FocusOnOpen, window: &mut Window, cx: &mut Context<Self>) {
         match focus {
             FocusOnOpen::Unchanged => {}
@@ -587,6 +682,8 @@ impl NotePane {
             .update(cx, |editor, cx| editor.open(document, cx));
         self.note = OpenNote::Ready { page };
         self.host_page.set(Some(page));
+        self.comments
+            .update(cx, |comments, cx| comments.open(Some(page), cx));
         self.update_databases(window, cx);
         self.update_editor(cx);
         self.sub_pages = self.sub_pages_now(cx);
@@ -759,6 +856,7 @@ impl NotePane {
         };
         let events = cx.subscribe(&pane, |_, _, event: &NotePaneEvent, cx| match event {
             NotePaneEvent::OpenPage(link) => cx.emit(NotePaneEvent::OpenPage(*link)),
+            NotePaneEvent::OpenPageInTab(link) => cx.emit(NotePaneEvent::OpenPageInTab(*link)),
             NotePaneEvent::OpenTag(tag) => cx.emit(NotePaneEvent::OpenTag(tag.clone())),
             NotePaneEvent::UseTemplate(page) => cx.emit(NotePaneEvent::UseTemplate(*page)),
         });
@@ -973,11 +1071,13 @@ impl NotePane {
         let covered = has_menu
             || self.is_covered
             || self.link_prompt.is_some()
+            || self.date_box.is_some()
             || self.ask_prompt.is_some()
             || self.picker.is_some()
             || self.picture.is_some()
             || self.page_menu.is_some()
             || self.peek.is_some()
+            || self.versions.is_some()
             || self.find.is_some();
         self.editor
             .update(cx, |editor, cx| editor.cover_web_pages(covered, cx));
@@ -1036,7 +1136,7 @@ impl NotePane {
         let library = self.library.read(cx);
         let place = ButtonPlace {
             database: self.page().and_then(|page| library.database_of(page)),
-            is_block: true,
+            kind: ButtonKind::Block,
         };
         let editor = self.editor.clone();
         let done = Rc::new(
@@ -1185,6 +1285,116 @@ impl NotePane {
             editor.end_sync(sync, block, deletes_original, deletes_copies, window, cx);
         });
         // At once, so that what is stored fits together.
+        self.edited(cx);
+        self.save(cx);
+    }
+
+    fn edit_date(&mut self, request: &DateRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| DateBox::new(request, window, cx));
+        let at = request.at;
+        let subscription =
+            cx.subscribe_in(
+                &view,
+                window,
+                move |this, _, event, window, cx| match event {
+                    DateBoxEvent::Changed(moment) => this.editor.update(cx, |editor, cx| {
+                        editor.set_date(at, moment.date, moment.time, moment.remind, window, cx);
+                    }),
+                    DateBoxEvent::Closed => {
+                        this.date_box = None;
+                        this.focus_on(FocusOnOpen::Text, window, cx);
+                        cx.notify();
+                    }
+                },
+            );
+        self.date_box = Some(OpenDate {
+            view,
+            bounds: request.bounds,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    // Comments and old versions
+
+    fn comments_event(
+        &mut self,
+        comments: &Entity<CommentsPanel>,
+        event: &CommentsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            CommentsEvent::MarksChanged => {
+                let marks = comments.read(cx).marks();
+                self.editor
+                    .update(cx, |editor, cx| editor.set_comments(marks, cx));
+                cx.notify();
+            }
+            CommentsEvent::Removed(id) => self
+                .editor
+                .update(cx, |editor, cx| editor.remove_comment(*id, window, cx)),
+            CommentsEvent::GoTo(id, about) => self.editor.update(cx, |editor, cx| {
+                editor.go_to_comment(*id, about, window, cx);
+            }),
+            CommentsEvent::Close => self.toggle_comments(window, cx),
+        }
+    }
+
+    pub(crate) fn toggle_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shows_comments = !self.shows_comments;
+        if !self.shows_comments {
+            self.focus_on(FocusOnOpen::Text, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn show_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let OpenNote::Ready { page } = self.note else {
+            return;
+        };
+        self.save(cx);
+        let library = self.library.clone();
+        let look = library.read(cx).note(page).map(|note| note.look);
+        let style = theme::editor(text_size(&library, cx), look.unwrap_or_default(), cx);
+        let host = Rc::new(LibraryHost {
+            library: library.clone(),
+            page: Rc::new(Cell::new(Some(page))),
+            files: library.read(cx).files(),
+            databases: Databases::default(),
+            opener: self.opener.clone(),
+        });
+        let view = cx.new(|cx| VersionsView::new(library, page, style, host, window, cx));
+        let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            this.versions = None;
+            if let VersionsEvent::Restore(title, blocks) = event {
+                this.restore(title, blocks.clone(), window, cx);
+            }
+            this.focus_on(FocusOnOpen::Text, window, cx);
+            cx.notify();
+        });
+        self.versions = Some((view, subscription));
+        cx.notify();
+    }
+
+    fn restore(
+        &mut self,
+        title: &str,
+        blocks: Vec<Block>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let OpenNote::Ready { page } = self.note else {
+            return;
+        };
+        self.save(cx);
+        self.library
+            .update(cx, |library, cx| library.keep_version(page, cx));
+        self.editor
+            .update(cx, |editor, cx| editor.restore(blocks, window, cx));
+        self.title.update(cx, |input, cx| {
+            input.set_value(title.to_owned(), window, cx);
+        });
         self.edited(cx);
         self.save(cx);
     }
@@ -1362,6 +1572,7 @@ impl NotePane {
             .children(picture.map(|picture| {
                 div()
                     .id("page-icon")
+                    .map(|area| pressable(area, Role::Button, "Page icon", cx))
                     .p_1()
                     .rounded(cx.theme().radius)
                     .child(picture)
@@ -1430,8 +1641,11 @@ impl NotePane {
         let size = count_text(document.blocks());
         let is_blank = document.document().is_blank();
         let library = self.library.clone();
-        let menu = PopupMenu::build(window, cx, |menu, _, cx| {
-            page_menu(menu, &library, page, size, is_blank, cx)
+        let pane = cx.weak_entity();
+        let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+            // Otherwise it's half the window, which cuts it off.
+            let menu = menu.max_h(window.viewport_size().height * 0.9);
+            page_menu(menu, &library, &pane, page, size, is_blank, cx)
         });
         let before = window.focused(cx);
         window.focus(&menu.focus_handle(cx), cx);
@@ -1456,6 +1670,7 @@ impl NotePane {
             .absolute()
             .right_2()
             .top_2()
+            .flex()
             // It can be over a cover of any colour.
             .rounded(cx.theme().radius)
             .bg(cx.theme().background.opacity(0.7))
@@ -1469,16 +1684,29 @@ impl NotePane {
                 .absolute()
                 .size_full(),
             )
+            .child(self.comments_button(cx))
             .child(
                 Button::new("page-options")
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Ellipsis))
-                    .tooltip("Page Options (Ctrl+Shift+O)")
+                    .tooltip(shortcuts::tip("Page options", "Ctrl+Shift+O", cx))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.open_page_options(window, cx)),
                     ),
             )
+    }
+
+    fn comments_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let count = self.comments.read(cx).open_count();
+        Button::new("comments")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::MessageSquare))
+            .when(count > 0, |button| button.label(count.to_string()))
+            .tooltip("Show or hide comments")
+            .debug_selector(|| "comments-button".into())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx)))
     }
 
     fn date_line(&self, page: PageId, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1491,6 +1719,7 @@ impl NotePane {
         div().flex_none().child(
             div()
                 .id("note-date")
+                .map(|line| pressable(line, Role::Button, text.clone().unwrap_or_default(), cx))
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .cursor_pointer()
@@ -1530,17 +1759,35 @@ impl NotePane {
                         .update(cx, |library, cx| library.toggle_lock(page, cx));
                 }))
         });
+        let sealed = self.library.read(cx).is_sealed(page).then(|| {
+            Button::new("lock-now")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::LockOpen))
+                .label("Lock now")
+                .tooltip("Close every locked note")
+                .debug_selector(|| "lock-now".into())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.library.update(cx, |library, cx| library.lock_all(cx));
+                }))
+        });
         let crumbs = around.into_iter().flat_map(|(id, title, icon)| {
             let crumb = h_flex()
                 .id(SharedString::from(format!("crumb-{id}")))
+                .map(|crumb| pressable(crumb, Role::Link, title.clone(), cx))
                 .max_w(rems(10.))
                 .gap_1()
                 .cursor_pointer()
                 .hover(|crumb| crumb.underline())
                 .children(icon)
                 .child(div().min_w_0().truncate().child(title))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(NotePaneEvent::OpenPage(PageLink::page(id)));
+                .on_click(cx.listener(move |_, click: &ClickEvent, _, cx| {
+                    let link = PageLink::page(id);
+                    cx.emit(if click.modifiers().secondary(cx) {
+                        NotePaneEvent::OpenPageInTab(link)
+                    } else {
+                        NotePaneEvent::OpenPage(link)
+                    });
                 }));
             [
                 crumb.into_any_element(),
@@ -1560,7 +1807,8 @@ impl NotePane {
                     .text_xs()
                     .text_color(muted)
                     .children(crumbs)
-                    .children(locked),
+                    .children(locked)
+                    .children(sealed),
             )
             .child(self.date_line(page, cx))
             // As wide as the other side, so the date stays in the middle.
@@ -1628,6 +1876,38 @@ impl NotePane {
             )
     }
 
+    fn archived_banner(
+        &self,
+        page: PageId,
+        date: jiff::Timestamp,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .mx_6()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .text_sm()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().muted)
+            .child(div().flex_1().min_w_0().child(format!(
+                "Archived on {}. It is hidden from lists and search, but links to it still work.",
+                dates::day(date)
+            )))
+            .child(
+                Button::new("unarchive")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(IconName::Undo2))
+                    .label("Take out of the archive")
+                    .debug_selector(|| "unarchive".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.library
+                            .update(cx, |library, cx| library.unarchive(page, cx));
+                    })),
+            )
+    }
+
     fn message(text: &'static str, cx: &Context<Self>) -> gpui::Div {
         v_flex()
             .size_full()
@@ -1652,6 +1932,12 @@ impl Render for NotePane {
             // Loading takes a moment at most, so a label would only flicker.
             OpenNote::Loading { .. } => return v_flex().size_full(),
             OpenNote::Failed { .. } => return Self::message("This note could not be opened", cx),
+            OpenNote::Locked { page, form } => {
+                let title = self.library.read(cx).title(*page).unwrap_or_default();
+                let title = SharedString::from(title.to_string());
+                let content = locked_note(title, form.clone(), cx);
+                return v_flex().size_full().child(content);
+            }
             OpenNote::Ready { page } => *page,
         };
         let deleted = self.is_deleted(page, cx);
@@ -1660,6 +1946,7 @@ impl Render for NotePane {
         let library = self.library.read(cx);
         let shows_outline = library.settings().show_outline;
         let is_template = library.note(page).is_some_and(|note| note.is_template);
+        let archived = library.note(page).and_then(|note| note.archived_at);
         let (look, icon, cover) = library
             .note(page)
             .map(|note| (note.look, note.icon.clone(), note.cover.clone()))
@@ -1672,14 +1959,19 @@ impl Render for NotePane {
         let has_cover = cover.is_some();
         let cover = cover.map(|cover| self.cover(&cover, read_only, window, cx));
 
-        v_flex()
-            .size_full()
+        let content = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .relative()
             .when(!has_cover, |pane| pane.pt_3())
             .gap_2()
             .children(cover)
             .child(self.top_line(page, cx))
             .when(deleted, |pane| pane.child(self.deleted_banner(page, cx)))
+            .when_some(archived.filter(|_| !deleted), |pane, date| {
+                pane.child(self.archived_banner(page, date, cx))
+            })
             .when(is_template && !deleted, |pane| {
                 pane.child(self.template_banner(page, cx))
             })
@@ -1709,6 +2001,7 @@ impl Render for NotePane {
                     Input::new(&self.title)
                         .appearance(false)
                         .readonly(read_only)
+                        .aria_label("Title")
                         .h(rems(text_size * 2.6))
                         .text_size(rems(text_size * 1.7))
                         // The default is too short for text this large.
@@ -1753,6 +2046,17 @@ impl Render for NotePane {
                     .map(|(find, _)| div().absolute().right_4().top_10().child(find.clone())),
             )
             .children(self.link_prompt.as_ref().map(|(prompt, _)| prompt.clone()))
+            .children(self.date_box.as_ref().map(|open| {
+                let place = open.bounds.bottom_left() + point(px(0.), px(4.));
+                let content = popup_box(cx).child(open.view.clone());
+                deferred(
+                    anchored()
+                        .position(place)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(content),
+                )
+                .with_priority(1)
+            }))
             .children(self.ask_prompt.as_ref().map(|(prompt, _)| prompt.clone()))
             .children(self.picker.as_ref().map(|(picker, _)| picker.clone()))
             .children(self.picture.as_ref().map(|(picture, _)| picture.clone()))
@@ -1765,7 +2069,21 @@ impl Render for NotePane {
                         .child(menu.clone()),
                 )
             }))
-            .children(self.render_peek(cx))
+            .children(self.render_peek(cx));
+        let comments = self.shows_comments.then(|| {
+            div()
+                .flex_none()
+                .w(rems(18.))
+                .h_full()
+                .child(self.comments.clone())
+        });
+        div()
+            .flex()
+            .size_full()
+            .relative()
+            .child(content)
+            .children(comments)
+            .children(self.versions.as_ref().map(|(view, _)| view.clone()))
     }
 }
 

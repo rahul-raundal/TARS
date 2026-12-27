@@ -2,7 +2,7 @@
 
 use jiff::{
     ToSpan as _,
-    civil::{Date, Weekday},
+    civil::{Date, Time, Weekday},
 };
 
 const WEEKDAYS: [(&str, Weekday); 7] = [
@@ -38,6 +38,15 @@ pub fn date_label(date: Date, today: Date) -> String {
         1 => "Tomorrow".into(),
         -1 => "Yesterday".into(),
         _ => date.strftime("%-d %B %Y").to_string(),
+    }
+}
+
+/// Like [`date_label`], with the time if there is one.
+pub fn moment_label(date: Date, time: Option<Time>, today: Date) -> String {
+    let date = date_label(date, today);
+    match time {
+        Some(time) => format!("{date} {}", time.strftime("%H:%M")),
+        None => date,
     }
 }
 
@@ -120,20 +129,22 @@ fn numbers(word: &str, today: Date) -> Option<Date> {
     Date::new(year, month.try_into().ok()?, day.try_into().ok()?).ok()
 }
 
+/// The number of a month that is written out or shortened.
+pub(crate) fn month_number(word: &str) -> Option<i8> {
+    let index = MONTHS
+        .iter()
+        .position(|name| word.len() >= SHORTEST && name.starts_with(word))?;
+    i8::try_from(index + 1).ok()
+}
+
 /// "27 December", "Dec 27" and the same with a year.
 fn day_and_month(first: &str, second: &str, year: Option<&str>, today: Date) -> Option<Date> {
-    let month = |word: &str| {
-        let index = MONTHS
-            .iter()
-            .position(|name| word.len() >= SHORTEST && name.starts_with(word))?;
-        i8::try_from(index + 1).ok()
-    };
     let day = |word: &str| -> Option<i8> {
         word.trim_end_matches(|char: char| char.is_ascii_alphabetic())
             .parse()
             .ok()
     };
-    let (month, day) = match (month(first), month(second)) {
+    let (month, day) = match (month_number(first), month_number(second)) {
         (Some(month), _) => (month, day(second)?),
         (None, Some(month)) => (month, day(first)?),
         (None, None) => return None,

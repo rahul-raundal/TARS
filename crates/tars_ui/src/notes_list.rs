@@ -2,8 +2,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    ListAlignment, ListState, Pixels, SharedString, Subscription, Window, canvas, div, img, list,
-    prelude::*, px, rems,
+    ListAlignment, ListState, Pixels, Role, SharedString, Subscription, Window, canvas, div, img,
+    list, prelude::*, px, rems,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
@@ -17,13 +17,15 @@ use gpui_kit_assets::IconName;
 use tars_core::{DateGroup, NoteSort, NoteSummary, PageId, TagFilter, now};
 
 use crate::{
-    actions::{self, DeleteNote, NextNote, PreviousNote},
+    access::{ring_color, with_ring},
+    actions::{self, DeleteNote, NextNote, OpenNote, PreviousNote},
     dates,
     drag::{DragLabel, DraggedNote},
     icons::{SmallPicture, page_icon, thumbnail},
-    library::{Library, Source},
+    library::{Library, Source, transfer::ExportScope},
+    locks,
     note_pane::copy_page_link,
-    note_window, theme,
+    note_window, theme, transfer_view,
 };
 
 /// Roughly how tall a note's row is, in rems. The scrollbar uses it for rows
@@ -49,6 +51,9 @@ pub(crate) enum NotesListEvent {
     /// A note was selected, or there is none left to select.
     Selected(Option<PageId>),
     Duplicate(PageId),
+    OpenInTab(PageId),
+    /// The keys should go to the note now.
+    Enter,
 }
 
 pub(crate) struct NotesList {
@@ -330,6 +335,9 @@ impl NotesList {
         let id = note.id;
         let pinned = note.pinned;
         let favorite = note.favorite.is_some();
+        let archived = note.archived_at.is_some();
+        let sealed = note.sealed;
+        let can_be_locked = !note.is_template;
         let item = |label, icon, action: fn(&mut Self, PageId, &mut Window, &mut Context<Self>)| {
             PopupMenuItem::new(label)
                 .icon(Icon::new(icon))
@@ -370,6 +378,9 @@ impl NotesList {
             },
         ))
         .separator()
+        .item(item("Open in New Tab", IconName::Plus, |_, id, _, cx| {
+            cx.emit(NotesListEvent::OpenInTab(id));
+        }))
         .item(item(
             "Open in New Window",
             IconName::AppWindow,
@@ -378,10 +389,53 @@ impl NotesList {
         .item(item("Copy Link", IconName::Link, |_, id, _, cx| {
             copy_page_link(id, cx);
         }))
-        .item(item("Duplicate Note", IconName::Copy, |_, id, _, cx| {
-            cx.emit(NotesListEvent::Duplicate(id));
-        }))
+        .when(!sealed, |menu| {
+            menu.item(item("Duplicate Note", IconName::Copy, |_, id, _, cx| {
+                cx.emit(NotesListEvent::Duplicate(id));
+            }))
+        })
+        .when(!sealed, |menu| {
+            menu.item(item(
+                "Export…",
+                IconName::Download,
+                |this, id, window, cx| {
+                    let scope = ExportScope::Page {
+                        page: id,
+                        with_inside: true,
+                    };
+                    transfer_view::open_export(&this.library, scope, window, cx);
+                },
+            ))
+            .item(item("Print…", IconName::Printer, |this, id, _, cx| {
+                transfer_view::print(&this.library, id, cx);
+            }))
+        })
         .separator()
+        .when(!sealed && can_be_locked, |menu| {
+            menu.item(item(
+                "Lock with Password…",
+                IconName::Lock,
+                |this, id, window, cx| locks::lock(&this.library, id, window, cx),
+            ))
+        })
+        .item(item(
+            if archived {
+                "Take Out of Archive"
+            } else {
+                "Archive"
+            },
+            IconName::Archive,
+            |this, id, _, cx| {
+                this.library.update(cx, |library, cx| {
+                    let is_listed = library.note(id).is_some_and(NoteSummary::is_listed);
+                    if is_listed {
+                        library.archive(id, cx);
+                    } else {
+                        library.unarchive(id, cx);
+                    }
+                });
+            },
+        ))
         .item(item("Delete Note", IconName::Trash, Self::delete).danger())
     }
 
@@ -432,7 +486,9 @@ impl NotesList {
                 dates::short(sort.date(note).unwrap_or(note.edited_at), dates::today())
             }
         };
-        let preview = if note.preview.is_empty() {
+        let preview = if note.sealed {
+            "Locked".into()
+        } else if note.preview.is_empty() {
             "No additional text".into()
         } else {
             SharedString::from(note.preview.clone())
@@ -444,8 +500,16 @@ impl NotesList {
             page_icon(Some(icon), 1., color, self.library.read(cx), cx)
         });
         let note = note.clone();
-        let locked = note.locked;
+        let locked = note.locked || note.sealed;
+        let spoken = SharedString::from(match (pinned && !deleted, locked) {
+            (true, true) => format!("{date}, pinned, locked. {preview}"),
+            (true, false) => format!("{date}, pinned. {preview}"),
+            (false, true) => format!("{date}, locked. {preview}"),
+            (false, false) => format!("{date}. {preview}"),
+        });
+        let has_keys = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let theme = cx.theme();
+        let ring = ring_color(cx);
         let hover = theme.list_hover;
         let muted = if selected {
             theme.foreground.opacity(0.7)
@@ -458,6 +522,12 @@ impl NotesList {
             .child(
                 h_flex()
                     .id(SharedString::from(id.to_string()))
+                    .role(Role::ListBoxOption)
+                    .aria_label(title.clone())
+                    .aria_description(spoken)
+                    .aria_selected(selected)
+                    .when(selected, |row| row.aria_active_descendant())
+                    .when(selected && has_keys, |row| with_ring(row, ring))
                     .px_3()
                     .py_2()
                     .gap_2()
@@ -550,6 +620,7 @@ impl NotesList {
             | Source::Notes
             | Source::Tags(_)
             | Source::Templates
+            | Source::Archive
             | Source::RecentlyDeleted => None,
         };
         let mut options: Vec<(String, Option<NoteSort>)> = NoteSort::ALL
@@ -602,6 +673,7 @@ impl NotesList {
             Source::AllNotes => "All Notes".into(),
             Source::Notes => "Notes".into(),
             Source::Templates => "Templates".into(),
+            Source::Archive => "Archive".into(),
             Source::RecentlyDeleted => "Recently Deleted".into(),
             Source::Folder(id) => library
                 .folder(*id)
@@ -657,12 +729,23 @@ impl Render for NotesList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.rows.is_empty();
         v_flex()
+            .id("notes-list")
+            .role(Role::ListBox)
+            .aria_label("Notes")
             .size_full()
             .key_context(actions::NOTES_LIST)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::next_note))
             .on_action(cx.listener(Self::previous_note))
             .on_action(cx.listener(Self::delete_selected))
+            .on_action(cx.listener(|this, _: &OpenNote, window, cx| {
+                // Otherwise it's for a button in here, such as the one that sorts.
+                if this.focus.is_focused(window) {
+                    cx.emit(NotesListEvent::Enter);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .child(self.header(cx))
             .map(|column| {
                 if empty {

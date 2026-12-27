@@ -1,0 +1,23 @@
+[package]
+name = "tars_transfer"
+description = "Moves notes between Tars and files of other apps: Markdown, HTML, CSV, Word and ZIP."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+csv.workspace = true
+jiff.workspace = true
+quick-xml.workspace = true
+tars_core.workspace = true
+tars_data.workspace = true
+thiserror.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

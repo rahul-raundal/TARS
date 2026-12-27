@@ -6,8 +6,9 @@ use jiff::Timestamp;
 use tars_core::{OptionId, PageId, PropertyId, ViewId};
 
 use crate::{
-    CardPreview, ChartAxis, Dependencies, EditPages, Filter, Form, GroupKey, GroupUnit, Grouping,
-    Layout, Property, PropertyKind, PropertyType, SetTo, Step, SubItems, Total, View,
+    Automation, CardPreview, ChartAxis, Dependencies, EditPages, Filter, Form, GroupKey, GroupUnit,
+    Grouping, Layout, Property, PropertyKind, PropertyType, RepeatingTemplate, SetTo, Step,
+    SubItems, Total, View,
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -26,6 +27,8 @@ pub struct Schema {
     pub dependencies: Option<Dependencies>,
     /// What new rows start with.
     pub template: Option<PageId>,
+    pub repeats: Vec<RepeatingTemplate>,
+    pub automations: Vec<Automation>,
 }
 
 impl Schema {
@@ -83,6 +86,11 @@ impl Schema {
                 Some(id)
             }
         };
+        let in_copy = |other: Option<PageId>, filter: &mut Filter| {
+            let id = of(other, filter.property);
+            filter.property = id.unwrap_or(filter.property);
+            id.is_some()
+        };
         let formula = |source: &str| -> Arc<str> {
             let mut source = source.to_owned();
             for (old, new) in &ids {
@@ -124,12 +132,16 @@ impl Schema {
                                 set,
                             } => {
                                 let other = *database;
-                                filter.retain(&mut |filter| {
-                                    let id = of(other, filter.property);
-                                    filter.property = id.unwrap_or(filter.property);
-                                    id.is_some()
-                                });
+                                filter.retain(&mut |filter| in_copy(other, filter));
                                 (other, set)
+                            }
+                            Step::Archive(EditPages::In {
+                                database: other,
+                                filter,
+                            }) => {
+                                filter.retain(&mut |filter| in_copy(*other, filter));
+                                *other = other.map(database);
+                                continue;
                             }
                             Step::Define(variables) => {
                                 for variable in variables {
@@ -137,7 +149,11 @@ impl Schema {
                                 }
                                 continue;
                             }
-                            Step::Insert { .. } | Step::Confirm { .. } | Step::Open(_) => continue,
+                            Step::Insert { .. }
+                            | Step::Confirm { .. }
+                            | Step::Open(_)
+                            | Step::Archive(EditPages::This)
+                            | Step::Notify { .. } => continue,
                         };
                         set.retain_mut(|cell| {
                             let id = of(of_step, cell.property);

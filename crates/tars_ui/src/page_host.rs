@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    ops::Range,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -18,7 +19,7 @@ use tars_store::Files;
 
 use crate::{
     database::{DatabaseView, Opener, Place},
-    dates,
+    dates, desktop,
     library::{Library, files},
     web_view,
 };
@@ -93,6 +94,42 @@ impl PageHost for LibraryHost {
         let mut tags = self.library.read(cx).tags_like(typed);
         tags.truncate(TAGS_IN_MENU);
         tags
+    }
+
+    fn find_emoji(&self, typed: &str, cx: &App) -> Vec<(Arc<str>, FileHash)> {
+        self.library.read(cx).emoji_like(typed)
+    }
+
+    fn check_spelling(&self, text: &str, cx: &mut App) -> Task<Vec<Range<usize>>> {
+        let Some(desktop) = desktop::desktop(cx) else {
+            return Task::ready(Vec::new());
+        };
+        let wrong = desktop.check_spelling(text.to_owned());
+        // Without an answer, the checker has stopped.
+        cx.background_spawn(async move { wrong.await.unwrap_or_default() })
+    }
+
+    fn spelling_suggestions(&self, word: &str, cx: &mut App) -> Task<Vec<String>> {
+        let Some(desktop) = desktop::desktop(cx) else {
+            return Task::ready(Vec::new());
+        };
+        let words = desktop.spelling_suggestions(word.to_owned());
+        cx.background_spawn(async move { words.await.unwrap_or_default() })
+    }
+
+    fn learn_word(&self, word: &str, for_good: bool, cx: &mut App) {
+        if let Some(desktop) = desktop::desktop(cx) {
+            desktop.learn_word(word.to_owned(), for_good);
+        }
+    }
+
+    fn now(&self) -> jiff::civil::DateTime {
+        dates::now_here()
+    }
+
+    fn holds_only_text(&self, cx: &App) -> bool {
+        let library = self.library.read(cx);
+        self.page.get().is_some_and(|page| library.is_sealed(page))
     }
 
     fn create_page(
@@ -194,6 +231,9 @@ impl PageHost for LibraryHost {
     }
 
     fn add_file(&self, file: NewFile, cx: &mut App) -> Task<Result<StoredFile, Failure>> {
+        if self.holds_only_text(cx) {
+            return Task::ready(Err("Locked notes can't hold files.".into()));
+        }
         self.library
             .update(cx, |library, cx| library.add_file(file, cx))
     }

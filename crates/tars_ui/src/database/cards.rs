@@ -3,8 +3,8 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, ObjectFit, SharedString,
-    Stateful, Window, div, img, list, prelude::*, rems,
+    AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, ObjectFit, Role,
+    SharedString, Stateful, Window, div, img, list, prelude::*, rems,
 };
 use gpui_component::{
     ActiveTheme as _, Sizable as _,
@@ -29,6 +29,7 @@ use super::{
     table::row_color,
 };
 use crate::{
+    access::pressable,
     drag::DragLabel,
     icons::{SmallPicture, page_icon, symbol, thumbnail},
     library::databases::clock,
@@ -344,7 +345,8 @@ impl DatabaseView {
             row: page,
             groups: keys.clone(),
         };
-        area.cursor_pointer()
+        pressable(area, Role::Button, label.clone(), cx)
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_row(page, this.open_in(cx), window, cx);
             }))

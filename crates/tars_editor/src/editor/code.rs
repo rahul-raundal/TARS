@@ -204,7 +204,7 @@ impl Editor {
                 .flex()
                 .items_center()
                 .child(
-                    self.icon_button(("copy-code", row), "icons/copy.svg", false)
+                    self.icon_button(("copy-code", row), "icons/copy.svg", "Copy the code", false)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if let Some(text) = this.document.text(block).map(RichText::as_str) {
                                 let text = text.to_owned();
@@ -215,16 +215,30 @@ impl Editor {
                 .when(self.can_edit(), |buttons| {
                     buttons
                         .child(
-                            self.icon_button(("wrap-code", row), "icons/text-wrap.svg", wrap)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            self.icon_button(
+                                ("wrap-code", row),
+                                "icons/text-wrap.svg",
+                                "Wrap long lines",
+                                wrap,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
                                     this.change_code(id, window, cx, |_, wrap, _| *wrap = !*wrap);
-                                })),
+                                },
+                            )),
                         )
                         .child(
-                            self.icon_button(("caption-code", row), "icons/captions.svg", false)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            self.icon_button(
+                                ("caption-code", row),
+                                "icons/captions.svg",
+                                "Caption",
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
                                     this.add_caption(id, window, cx);
-                                })),
+                                },
+                            )),
                         )
                 })
         });

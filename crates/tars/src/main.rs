@@ -3,6 +3,8 @@
 
 mod app_paths;
 mod crash;
+#[cfg(windows)]
+mod desktop;
 mod logging;
 
 use std::{
@@ -13,7 +15,7 @@ use std::{
     rc::Rc,
 };
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use gpui::{App, QuitMode};
 use gpui_kit_assets::AllAssets;
 use tars_store::Store;
@@ -50,7 +52,13 @@ fn run() -> Result<ExitCode> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
 
     let (notes, library) = match open_notes(paths.root()) {
-        Ok((notes, library)) => (Some(notes), Ok(library)),
+        Ok(Opened::Here(notes, library)) => (Some(notes), Ok(*library)),
+        #[cfg(windows)]
+        Ok(Opened::Elsewhere) if tars_system::show_running(&desktop::name_of(paths.root())) => {
+            tracing::info!("showed the copy that is already open");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Ok(Opened::Elsewhere) => (None, Err(anyhow::anyhow!("Tars is already open."))),
         Err(error) => (None, Err(error)),
     };
     let failed = Rc::new(Cell::new(false));
@@ -59,7 +67,8 @@ fn run() -> Result<ExitCode> {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run({
             let failed = failed.clone();
-            move |cx| start(library, failed, cx)
+            let folder = paths.root().to_owned();
+            move |cx| start(library, &folder, failed, cx)
         });
 
     if let Some(notes) = notes {
@@ -77,19 +86,26 @@ fn run() -> Result<ExitCode> {
     })
 }
 
-fn open_notes(folder: &Path) -> Result<(OpenNotes, Library)> {
+enum Opened {
+    Here(OpenNotes, Box<Library>),
+    /// Another copy of Tars has these notes open.
+    Elsewhere,
+}
+
+fn open_notes(folder: &Path) -> Result<Opened> {
     fs::create_dir_all(folder).context("the notes folder could not be created")?;
     let lock = File::create(folder.join("tars.lock")).context("the notes folder is read-only")?;
     match lock.try_lock() {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => bail!("Tars is already open."),
+        Err(TryLockError::WouldBlock) => return Ok(Opened::Elsewhere),
         Err(TryLockError::Error(error)) => {
             return Err(error).context("the notes folder could not be locked");
         }
     }
     let store = Store::open(folder.to_owned())?;
     let library = Library::load(store.clone())?;
-    Ok((OpenNotes { store, _lock: lock }, library))
+    let notes = OpenNotes { store, _lock: lock };
+    Ok(Opened::Here(notes, Box::new(library)))
 }
 
 /// Web content on the clipboard, if there is any.
@@ -106,12 +122,20 @@ fn web_content() -> Option<String> {
     }
 }
 
-fn start(library: Result<Library>, failed: Rc<Cell<bool>>, cx: &mut App) {
+#[cfg_attr(
+    not(windows),
+    expect(unused_variables, reason = "only Windows has a tray")
+)]
+fn start(library: Result<Library>, folder: &Path, failed: Rc<Cell<bool>>, cx: &mut App) {
     tars_ui::init(cx);
     #[cfg(windows)]
     tars_ui::set_html_reader(cx, web_content);
     let window = match library {
-        Ok(library) => tars_ui::open_main_window(library, cx),
+        Ok(library) => {
+            #[cfg(windows)]
+            desktop::start(folder, cx);
+            tars_ui::open_main_window(library, cx)
+        }
         Err(error) => {
             tracing::error!("could not open the notes: {error:#}");
             failed.set(true);

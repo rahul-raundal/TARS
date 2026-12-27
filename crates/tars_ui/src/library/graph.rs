@@ -71,7 +71,7 @@ impl Library {
         let mut rows: HashMap<PageId, Vec<PageId>> = HashMap::new();
         for note in self.notes.values() {
             if let Some(database) = note.parent.filter(|parent| self.is_database(*parent))
-                && note.deleted_at.is_none()
+                && note.is_listed()
                 && !note.is_template
             {
                 rows.entry(database).or_default().push(note.id);
@@ -79,7 +79,7 @@ impl Library {
         }
         self.notes
             .values()
-            .filter(|note| note.deleted_at.is_none() && !note.is_template)
+            .filter(|note| note.is_listed() && !note.is_template)
             .map(|note| GraphPage {
                 page: note.id,
                 title: note.display_title().into(),

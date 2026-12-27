@@ -1,9 +1,9 @@
 //! What the editor needs to know about other pages.
 
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{AnyView, App, SharedString, Task, Window};
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime};
 use tars_core::{
     Block, BlockId, Bookmark, FileHash, PageIcon, PageId, PageLink, StoredFile, SyncId, Tag,
 };
@@ -64,6 +64,11 @@ pub trait PageHost {
     /// The day it is where the user is.
     fn today(&self) -> Date;
 
+    /// The time it is where the user is.
+    fn now(&self) -> DateTime {
+        self.today().at(0, 0, 0, 0)
+    }
+
     /// Pages whose title fits what was typed, best first and without the open
     /// one. With nothing typed, the ones used last.
     fn find_pages(&self, typed: &str, cx: &App) -> Vec<FoundPage>;
@@ -79,6 +84,11 @@ pub trait PageHost {
 
     /// Tags in use that start with what was typed.
     fn find_tags(&self, typed: &str, cx: &App) -> Vec<Tag>;
+
+    /// Whether the open page can hold text but no files, pages or databases.
+    fn holds_only_text(&self, _: &App) -> bool {
+        false
+    }
 
     /// Makes a page with this ID, inside the open one or beside it.
     fn create_page(
@@ -147,6 +157,26 @@ pub trait PageHost {
 
     /// Asks where to save a copy of a file.
     fn save_file(&self, _: &StoredFile, _: &mut App) {}
+
+    /// Emoji that the user made, whose name fits what was typed.
+    fn find_emoji(&self, _: &str, _: &App) -> Vec<(Arc<str>, FileHash)> {
+        Vec::new()
+    }
+
+    // Spelling
+
+    /// The words of a text that no dictionary has.
+    fn check_spelling(&self, _: &str, _: &mut App) -> Task<Vec<Range<usize>>> {
+        Task::ready(Vec::new())
+    }
+
+    /// Words that the user may have meant, the likeliest first.
+    fn spelling_suggestions(&self, _: &str, _: &mut App) -> Task<Vec<String>> {
+        Task::ready(Vec::new())
+    }
+
+    /// Accepts a word, for good or until Tars closes.
+    fn learn_word(&self, _: &str, _for_good: bool, _: &mut App) {}
 
     // The web
 

@@ -18,11 +18,14 @@ use tars_data::{
 use super::{
     DatabaseView, Place, act,
     cell::type_icon,
+    csv_form,
     filters::can_filter,
     panels::{Panel, Which},
     toolbar::layout_icon,
 };
-use crate::{library::databases::NewRow, note_pane::copy_page_link};
+use crate::{
+    automation_form::open_automations, library::databases::NewRow, note_pane::copy_page_link,
+};
 
 pub(crate) fn icon(name: &str) -> Icon {
     Icon::empty().path(format!("icons/{name}.svg"))
@@ -213,6 +216,22 @@ impl DatabaseView {
                         .disabled(!access.properties)
                         .on_click(act(&view, move |this, window, cx| {
                             this.open_panel(Panel::Dependencies, place, window, cx);
+                        })),
+                )
+                .item(
+                    PopupMenuItem::new("Automations")
+                        .icon(icon("zap"))
+                        .disabled(!access.properties)
+                        .on_click(act(&view, |this, window, cx| {
+                            open_automations(this.library.clone(), this.page, window, cx);
+                        })),
+                )
+                .item(
+                    PopupMenuItem::new("Import CSV…")
+                        .icon(icon("file-down"))
+                        .disabled(!access.rows)
+                        .on_click(act(&view, |this, window, cx| {
+                            csv_form::open(this.library.clone(), this.page, window, cx);
                         })),
                 )
                 .separator()

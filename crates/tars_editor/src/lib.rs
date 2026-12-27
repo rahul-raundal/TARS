@@ -16,6 +16,8 @@ mod input;
 mod layout;
 mod movement;
 #[cfg(test)]
+mod note_tests;
+#[cfg(test)]
 mod page_tests;
 #[cfg(test)]
 mod rich_tests;
@@ -23,11 +25,11 @@ mod style;
 #[cfg(test)]
 mod tests;
 
-pub use actions::init;
+pub use actions::{init, set_changed_keys, shown_keys};
 pub use clipboard::set_html_reader;
 pub use editor::{
-    Ask, DrawnPicture, Editor, EditorEvent, Heading, LinkRequest, Question, equation_preview,
-    size_label, to_image,
+    Ask, BlockComments, CommentMarks, DateRequest, DrawnPicture, Editor, EditorEvent, Heading,
+    LinkRequest, Question, equation_preview, size_label, to_image,
 };
 pub use emoji::search_emojis;
 pub use host::{Failure, FoundPage, NewDatabase, NewFile, PageHost, Show, WebPage};

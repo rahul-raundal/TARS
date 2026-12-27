@@ -52,7 +52,7 @@ impl Editor {
             .any(|row| chosen.blocks.contains(&self.rows[row].id))
     }
 
-    fn row_of_id(&self, id: BlockId) -> Option<usize> {
+    pub(super) fn row_of_id(&self, id: BlockId) -> Option<usize> {
         self.rows.iter().position(|row| row.id == id)
     }
 

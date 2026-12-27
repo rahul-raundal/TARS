@@ -2,7 +2,7 @@
 //! in a form.
 
 use gpui::{
-    Context, Entity, EventEmitter, MouseButton, SharedString, Subscription, Window, anchored,
+    Context, Entity, EventEmitter, MouseButton, Role, SharedString, Subscription, Window, anchored,
     deferred, div, prelude::*, px, rems,
 };
 use gpui_component::{ActiveTheme as _, h_flex};
@@ -10,6 +10,7 @@ use tars_core::{PageId, PropertyId};
 use tars_data::{PageLink, Property, PropertyType, Value};
 
 use crate::{
+    access::pressable,
     database::{CellEditor, CellEvent, Lines, checkbox, render_value},
     library::Library,
 };
@@ -135,6 +136,7 @@ impl Render for ValueBox {
         });
         h_flex()
             .id(SharedString::from(format!("value-{}", property.id)))
+            .map(|field| pressable(field, Role::Button, property.name.to_string(), cx))
             .debug_selector(|| format!("value-{}", property.name))
             .relative()
             .w_full()

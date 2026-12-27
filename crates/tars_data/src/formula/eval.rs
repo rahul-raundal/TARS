@@ -773,7 +773,10 @@ impl<'a> Evaluator<'a> {
                     return Ok(Data::Empty);
                 };
                 let end = date.end.and_then(to);
-                Ok(Data::Date(DateValue { start, end }))
+                Ok(Data::Date(DateValue {
+                    end,
+                    ..DateValue::on(start)
+                }))
             }
             Function::DateBetween => {
                 let unit = text(2);
@@ -799,6 +802,7 @@ impl<'a> Evaluator<'a> {
                     let range = DateValue {
                         start: start.start,
                         end: Some(end.last()),
+                        remind: None,
                     };
                     Data::Date(range.in_order())
                 }

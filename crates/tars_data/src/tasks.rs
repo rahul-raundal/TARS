@@ -284,7 +284,7 @@ fn shifted(date: DateValue, by: SignedDuration, avoid_weekends: bool) -> Option<
             end = Some(off_weekend(moved(old, extra)?, true)?);
         }
     }
-    Some(DateValue { start, end })
+    Some(DateValue { start, end, ..date })
 }
 
 /// The new dates of everything that waits for an item whose date changed.

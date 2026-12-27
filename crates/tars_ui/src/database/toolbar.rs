@@ -1,7 +1,7 @@
 //! The views of a database, and the buttons that change what they show.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, SharedString, Window, div,
+    AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, Role, SharedString, Window, div,
     prelude::*, rems,
 };
 use gpui_component::{
@@ -16,7 +16,7 @@ use tars_core::{PageId, ViewId};
 use tars_data::{Layout, OpenIn, Schema, View};
 
 use super::{DatabaseView, Place, cell::type_icon, filters::filter_text, panels::Panel};
-use crate::{drag::DragLabel, icons::symbol, library::databases::NewRow, theme};
+use crate::{access::pressable, drag::DragLabel, icons::symbol, library::databases::NewRow, theme};
 
 /// A view being dragged to another place among the tabs.
 #[derive(Clone, Copy)]
@@ -231,6 +231,8 @@ impl DatabaseView {
         let database = self.page;
         h_flex()
             .id(SharedString::from(format!("view-{id}")))
+            .map(|tab| pressable(tab, Role::Tab, name.clone(), cx))
+            .aria_selected(is_open)
             .debug_selector(|| format!("view-{name}"))
             .flex_none()
             .max_w(rems(12.))
@@ -290,6 +292,7 @@ impl DatabaseView {
             let color = if is_on { blue } else { muted };
             h_flex()
                 .id(id)
+                .map(|chip| pressable(chip, Role::Button, label.clone(), cx))
                 .max_w(rems(18.))
                 .gap_1()
                 .px_2()

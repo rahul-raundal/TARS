@@ -5,7 +5,7 @@ use std::ops::Range;
 use gpui::{
     Anchor, AnyElement, App, Background, Bounds, ClickEvent, Context, Entity, EventEmitter,
     FocusHandle, PathPromptOptions, Pixels, Point, SharedString, Subscription,
-    UniformListScrollHandle, Window, anchored, canvas, deferred, div, linear_color_stop,
+    UniformListScrollHandle, Window, anchored, canvas, deferred, div, img, linear_color_stop,
     linear_gradient, prelude::*, px, rems, rgb, uniform_list,
 };
 use gpui_component::{
@@ -374,9 +374,24 @@ impl PagePicker {
 
     fn emoji_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.emojis.len().div_ceil(COLUMNS);
+        let library = self.library.read(cx);
+        let own = library.emoji_like(&self.search.read(cx).value());
+        let own: Vec<_> = own
+            .into_iter()
+            .map(|(name, hash)| {
+                Self::cell(format!("own-emoji-{name}"), cx)
+                    .child(img(library.file_path(&hash)).size(rems(1.4)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_icon(Some(PageIcon::Image(hash.clone())), cx);
+                    }))
+            })
+            .collect();
         v_flex()
             .gap_2()
             .child(Input::new(&self.search).small())
+            .when(!own.is_empty(), |tab| {
+                tab.child(h_flex().flex_wrap().children(own))
+            })
             .child(
                 div()
                     .relative()

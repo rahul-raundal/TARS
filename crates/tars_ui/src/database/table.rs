@@ -4,7 +4,7 @@ use std::{rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    SharedString, Stateful, Window, div, list, prelude::*, px, rems,
+    Role, SharedString, Stateful, Window, div, list, prelude::*, px, rems,
 };
 use gpui_component::{
     ActiveTheme as _, Sizable as _,
@@ -26,6 +26,7 @@ use super::{
     panels::Which,
 };
 use crate::{
+    access::pressable,
     dates,
     drag::DragLabel,
     icons::{page_icon, symbol},
@@ -191,6 +192,8 @@ impl DatabaseView {
         let is_page = self.place == Place::Page;
         div()
             .id("table")
+            .role(Role::Table)
+            .aria_label("Rows")
             .debug_selector(|| "table".into())
             .when(is_page, |area| area.flex_1().min_h_0())
             .w_full()
@@ -358,6 +361,7 @@ impl DatabaseView {
             );
         h_flex()
             .id(SharedString::from(format!("column-{id}")))
+            .map(|cell| pressable(cell, Role::ColumnHeader, name.clone(), cx))
             .debug_selector(|| format!("column-{name}"))
             .group(HEADER)
             .relative()
@@ -492,12 +496,15 @@ impl DatabaseView {
             })
             .collect();
         let gutter = self.row_handle(&values, at, shape, cx);
+        let label = self.row_label(&values);
         let keys = self.keys_at(at);
         let background = colors
             .and_then(|colors| colors.row)
             .map(|color| row_color(color, cx));
         self.line(shape, gutter, cells, cx)
             .id(SharedString::from(format!("row-{}-{row}", at.name())))
+            .role(Role::Row)
+            .aria_label(label)
             .when_some(background, |line, color| line.bg(color))
             .group(ROW)
             .border_b_1()
@@ -542,6 +549,9 @@ impl DatabaseView {
             .child(
                 div()
                     .id("toggle-row")
+                    .role(Role::DisclosureTriangle)
+                    .aria_label("Rows inside")
+                    .aria_expanded(nest.is_open)
                     .debug_selector(move || format!("toggle-row-{row}"))
                     .rounded(px(3.))
                     .cursor_pointer()
@@ -733,34 +743,41 @@ impl DatabaseView {
             div().min_w_0().children(shown).into_any_element()
         };
         let title = row.title.clone();
-        let button = |id: &'static str, icon: &'static str, label: &'static str| {
-            h_flex()
-                .id(id)
-                .debug_selector(move || format!("{id}-{title}"))
-                .absolute()
-                .right_1()
-                .top(rems(0.3))
-                .gap_1()
-                .px_1()
-                .py_0p5()
-                .invisible()
-                .group_hover("cell", |button| button.visible())
-                .rounded(radius)
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(background)
-                .text_xs()
-                .text_color(muted)
-                .cursor_pointer()
-                .hover(move |button| button.bg(hover))
-                .child(symbol(icon, 0.8, muted))
-                .when(!label.is_empty(), |button| button.child(label))
-        };
+        let spoken = window.is_a11y_active().then(|| match value.as_deref() {
+            Some(value) => property.text(value, dates::today()),
+            None => "Empty".into(),
+        });
+        let button =
+            |id: &'static str, name: &'static str, icon: &'static str, label: &'static str| {
+                h_flex()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(name)
+                    .debug_selector(move || format!("{id}-{title}"))
+                    .absolute()
+                    .right_1()
+                    .top(rems(0.3))
+                    .gap_1()
+                    .px_1()
+                    .py_0p5()
+                    .invisible()
+                    .group_hover("cell", |button| button.visible())
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(background)
+                    .text_xs()
+                    .text_color(muted)
+                    .cursor_pointer()
+                    .hover(move |button| button.bg(hover))
+                    .child(symbol(icon, 0.8, muted))
+                    .when(!label.is_empty(), |button| button.child(label))
+            };
         let extra = match (kind, value.as_deref()) {
             (PropertyType::Title, _) if !matches!(self.place, Place::Row(_)) => {
                 let how = self.open_in(cx);
                 Some(
-                    button("open-row", "panel-right", "OPEN").on_click(cx.listener(
+                    button("open-row", "Open", "panel-right", "OPEN").on_click(cx.listener(
                         move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_popup(window, cx);
@@ -770,15 +787,23 @@ impl DatabaseView {
                 )
             }
             (_, Some(Value::Text(text))) => address(property, text).map(|address| {
-                button("open-link", "arrow-up-right", "").on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    cx.open_url(&address);
-                })
+                button("open-link", "Open the link", "arrow-up-right", "").on_click(
+                    move |_, _, cx| {
+                        cx.stop_propagation();
+                        cx.open_url(&address);
+                    },
+                )
             }),
             _ => None,
         };
         div()
             .id(SharedString::from(format!("cell-{page}-{id}")))
+            .role(Role::Cell)
+            .when_some(spoken, |cell, text| {
+                cell.aria_label(property.name.to_string()).aria_value(text)
+            })
+            .aria_selected(is_selected || is_marked)
+            .when(is_selected, |cell| cell.aria_active_descendant())
             .debug_selector(|| format!("cell-{}-{}", row.title, property.name))
             .group("cell")
             .relative()
@@ -864,6 +889,9 @@ impl DatabaseView {
             .child(
                 div()
                     .id("toggle")
+                    .role(Role::DisclosureTriangle)
+                    .aria_label("Group")
+                    .aria_expanded(!is_closed)
                     .rounded(px(3.))
                     .cursor_pointer()
                     .hover(move |button| button.bg(hover))
@@ -1029,6 +1057,7 @@ impl DatabaseView {
             .child(
                 h_flex()
                     .id(SharedString::from(format!("new-{name}")))
+                    .map(|line| pressable(line, Role::Button, "New row", cx))
                     .debug_selector(|| format!("new-{name}"))
                     .h(rems(ROW_HEIGHT))
                     .px_2()

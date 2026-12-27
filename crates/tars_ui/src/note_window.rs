@@ -9,10 +9,14 @@ use gpui_component::{
 use tars_core::{PageId, PageLink};
 
 use crate::{
-    actions::{self, CopyPageLink, FindInPage, GoBack, GoForward, GoUp, OpenPageOptions},
+    actions::{
+        self, CloseTab, CopyPageLink, FindInPage, GoBack, GoForward, GoUp, OpenPageOptions,
+        OpenSettings,
+    },
     history::History,
     library::{Library, LibraryEvent},
     note_pane::{FocusOnOpen, NotePane, NotePaneEvent},
+    settings_view,
 };
 
 /// A window with one note and nothing else.
@@ -40,6 +44,8 @@ impl NoteWindow {
             }),
             cx.subscribe_in(&note, window, |this, _, event, window, cx| match event {
                 NotePaneEvent::OpenPage(link) => this.open(*link, window, cx),
+                // There are no tabs here either.
+                NotePaneEvent::OpenPageInTab(link) => open(this.library.clone(), link.page, cx),
                 // There is no list of notes here.
                 NotePaneEvent::OpenTag(_) => {}
                 // A window of its own has no list for the new note.
@@ -107,7 +113,7 @@ impl Render for NoteWindow {
             .update(cx, |note, cx| note.set_covered(covered, cx));
         let page = self.note.read(cx).page();
         let title = page.and_then(|page| self.library.read(cx).title(page));
-        v_flex()
+        watch_use(v_flex(), &self.library)
             .size_full()
             .key_context(actions::MAIN_WINDOW)
             .track_focus(&self.focus)
@@ -121,6 +127,13 @@ impl Render for NoteWindow {
             }))
             .on_action(cx.listener(|this, _: &CopyPageLink, _, cx| {
                 this.note.update(cx, |note, cx| note.copy_link(cx));
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.note.update(cx, |note, cx| note.save(cx));
+                window.remove_window();
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                settings_view::open(&this.library, window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go(false, window, cx)))
             .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go(true, window, cx)))
@@ -179,12 +192,29 @@ pub(crate) fn show_problems<T: 'static>(
                 Notification::warning(text.clone()).id::<Library>()
             }
             LibraryEvent::ContentChanged { .. }
+            | LibraryEvent::SaveNow
+            | LibraryEvent::NotesLocked
+            | LibraryEvent::NotesUnlocked
+            | LibraryEvent::CommentsChanged { .. }
             | LibraryEvent::SyncedChanged { .. }
             | LibraryEvent::TagReplaced { .. }
             | LibraryEvent::MissingPageMade { .. } => return,
         };
         window.push_notification(notification, cx);
     })
+}
+
+/// Tells the library that somebody is there, so that notes stay unlocked.
+pub(crate) fn watch_use(window: gpui::Div, library: &Entity<Library>) -> gpui::Div {
+    let used = |library: &Entity<Library>| {
+        let library = library.clone();
+        move |cx: &mut App| library.update(cx, |library, cx| library.was_used(cx))
+    };
+    let (key, button, wheel) = (used(library), used(library), used(library));
+    window
+        .capture_key_down(move |_, _, cx| key(cx))
+        .capture_any_mouse_down(move |_, _, cx| button(cx))
+        .on_scroll(move |_, _, cx| wheel(cx))
 }
 
 /// Saves the open note when the user closes its window.
@@ -195,6 +225,28 @@ pub(crate) fn save_when_closed(note: &Entity<NotePane>, window: &mut Window, cx:
         note.update(cx, |note, cx| note.save(cx)).ok();
         true
     });
+}
+
+/// Brings the window of a note to the front, or opens one.
+pub(crate) fn show(library: &Entity<Library>, page: PageId, cx: &mut App) {
+    for window in cx.windows() {
+        let Some(root) = window.downcast::<Root>() else {
+            continue;
+        };
+        let has_page = root.update(cx, |root, window, cx| {
+            let note = root.view().clone().downcast::<NoteWindow>();
+            let is_it = note.is_ok_and(|view| view.read(cx).note.read(cx).page() == Some(page));
+            if is_it {
+                window.activate_window();
+            }
+            is_it
+        });
+        // An error here means the window was closed.
+        if has_page.unwrap_or(false) {
+            return;
+        }
+    }
+    open(library.clone(), page, cx);
 }
 
 /// Opens a note in a window of its own.

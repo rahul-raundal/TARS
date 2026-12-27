@@ -560,6 +560,7 @@ impl World {
             Some(Figure::Dates(start, end)) => Data::Date(DateValue {
                 start,
                 end: (start != end).then_some(end),
+                remind: None,
             }),
         }
     }

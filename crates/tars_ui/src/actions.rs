@@ -2,6 +2,7 @@ use gpui::{App, KeyBinding, actions};
 
 pub(crate) const MAIN_WINDOW: &str = "MainWindow";
 pub(crate) const NOTES_LIST: &str = "NotesList";
+pub(crate) const SIDEBAR: &str = "Sidebar";
 pub(crate) const FOLDER_NAME: &str = "FolderName";
 pub(crate) const LINK_PROMPT: &str = "LinkPrompt";
 pub(crate) const ASK_PROMPT: &str = "AskPrompt";
@@ -14,6 +15,9 @@ pub(crate) const CELL_EDITOR: &str = "CellEditor";
 /// A cell editor with a list of options.
 pub(crate) const CELL_OPTIONS: &str = "CellEditor CellOptions";
 pub(crate) const PEEK: &str = "Peek";
+pub(crate) const COMMENTS: &str = "Comments";
+pub(crate) const DATE_BOX: &str = "DateBox";
+pub(crate) const VERSIONS: &str = "Versions";
 
 actions!(
     tars,
@@ -34,11 +38,30 @@ actions!(
         CopyPageLink,
         OpenGraph,
         ToggleLocalGraph,
-        ToggleAttachments
+        ToggleAttachments,
+        OpenTab,
+        CloseTab,
+        ReopenTab,
+        NextTab,
+        PreviousTab,
+        OpenSettings,
+        NextPane,
+        PreviousPane
     ]
 );
-actions!(notes_list, [NextNote, PreviousNote, DeleteNote]);
-actions!(sidebar, [CancelRename]);
+actions!(notes_list, [NextNote, PreviousNote, OpenNote, DeleteNote]);
+actions!(
+    sidebar,
+    [
+        CancelRename,
+        NextPlace,
+        PreviousPlace,
+        OpenFolder,
+        CloseFolder,
+        RenameFolder,
+        DeleteFolder
+    ]
+);
 actions!(link_prompt, [CancelLink]);
 actions!(ask_prompt, [CancelAsk]);
 actions!(page_picker, [ClosePicker]);
@@ -76,10 +99,14 @@ actions!(
     ]
 );
 actions!(peek, [ClosePeek, NextRow, PreviousRow]);
+actions!(comments, [CloseComments]);
+actions!(date_box, [CloseDateBox]);
+actions!(versions, [CloseVersions]);
 
 pub(crate) fn init(cx: &mut App) {
     let window = Some(MAIN_WINDOW);
     let list = Some(NOTES_LIST);
+    let sidebar = Some(SIDEBAR);
     let database = Some(DATABASE);
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewNote, window),
@@ -102,6 +129,21 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-g", OpenGraph, window),
         KeyBinding::new("ctrl-shift-g", ToggleLocalGraph, window),
         KeyBinding::new("ctrl-shift-a", ToggleAttachments, window),
+        KeyBinding::new("ctrl-t", OpenTab, window),
+        KeyBinding::new("ctrl-w", CloseTab, window),
+        KeyBinding::new("ctrl-shift-t", ReopenTab, window),
+        KeyBinding::new("ctrl-tab", NextTab, window),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, window),
+        KeyBinding::new("ctrl-,", OpenSettings, window),
+        KeyBinding::new("f6", NextPane, window),
+        KeyBinding::new("shift-f6", PreviousPane, window),
+        KeyBinding::new("down", NextPlace, sidebar),
+        KeyBinding::new("up", PreviousPlace, sidebar),
+        KeyBinding::new("right", OpenFolder, sidebar),
+        KeyBinding::new("left", CloseFolder, sidebar),
+        KeyBinding::new("f2", RenameFolder, sidebar),
+        KeyBinding::new("delete", DeleteFolder, sidebar),
+        KeyBinding::new("enter", OpenNote, list),
         KeyBinding::new("down", NextNote, list),
         KeyBinding::new("up", PreviousNote, list),
         KeyBinding::new("delete", DeleteNote, list),
@@ -146,6 +188,11 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("up", CellUp, Some("CellOptions > Input")),
         KeyBinding::new("down", CellDown, Some("CellOptions > Input")),
         KeyBinding::new("escape", ClosePeek, Some(PEEK)),
+        KeyBinding::new("escape", CloseComments, Some(COMMENTS)),
+        KeyBinding::new("escape", CloseComments, Some("Comments > Input")),
+        KeyBinding::new("escape", CloseVersions, Some(VERSIONS)),
+        KeyBinding::new("escape", CloseDateBox, Some(DATE_BOX)),
+        KeyBinding::new("escape", CloseDateBox, Some("DateBox > Input")),
         KeyBinding::new("ctrl-shift-j", NextRow, Some(PEEK)),
         KeyBinding::new("ctrl-shift-k", PreviousRow, Some(PEEK)),
     ]);

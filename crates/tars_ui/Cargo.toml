@@ -21,8 +21,10 @@ tars_editor.workspace = true
 tars_graph.workspace = true
 tars_media.workspace = true
 tars_store.workspace = true
+tars_transfer.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+zeroize.workspace = true
 
 # Web pages shown inside a note.
 [target.'cfg(windows)'.dependencies]
@@ -30,6 +32,7 @@ gpui-webview.workspace = true
 wry.workspace = true
 
 [dev-dependencies]
+image.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 

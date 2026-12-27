@@ -39,6 +39,8 @@ pub struct SearchHit {
     pub excerpt: String,
     /// The found words in `excerpt`, as bytes.
     pub found: Vec<Range<usize>>,
+    /// The name of the file that it was found in, if it is not in the page.
+    pub file: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -152,7 +154,59 @@ pub(crate) fn search(
             hits.push(hit);
         }
     }
+    drop(rows);
+    search_files(connection, query, &terms, fits, &mut hits)?;
     Ok(hits)
+}
+
+/// Adds the pages with a file that has the words inside it, after those with
+/// the words in their own text.
+fn search_files(
+    connection: &Connection,
+    query: &SearchQuery,
+    terms: &[Term],
+    fits: impl Fn(PageId) -> bool,
+    hits: &mut Vec<SearchHit>,
+) -> Result<()> {
+    if query.title_only || hits.len() >= query.limit {
+        return Ok(());
+    }
+    let order = match query.order {
+        SearchOrder::BestMatch | SearchOrder::Edited => "pages.edited_at DESC",
+        SearchOrder::Created => "pages.created_at DESC",
+    };
+    let (test, values) = if terms.iter().any(|term| has_no_spaces(&term.text)) {
+        let tests: Vec<_> = (1..=terms.len())
+            .map(|number| format!("instr(lower(file_text.body), ?{number}) > 0"))
+            .collect();
+        let words = terms.iter().map(|term| term.text.to_ascii_lowercase());
+        (tests.join(" AND "), words.collect())
+    } else {
+        (
+            "file_text.id IN (SELECT rowid FROM file_search WHERE file_search MATCH ?1)".to_owned(),
+            vec![fts_query(terms, false)],
+        )
+    };
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT page_files.page_id, page_files.title, file_text.body
+         FROM file_text JOIN page_files USING (hash) JOIN pages ON pages.id = page_files.page_id
+         WHERE {test} ORDER BY {order}"
+    ))?;
+    let mut rows = statement.query(params_from_iter(values))?;
+    while let Some(row) = rows.next()? {
+        if hits.len() == query.limit {
+            break;
+        }
+        let page = page_id(row.get_ref(0)?.as_str().unwrap_or_default());
+        let is_new = |page: &PageId| hits.iter().all(|hit| hit.page != *page) && fits(*page);
+        if let Some(page) = page.filter(is_new) {
+            hits.push(SearchHit {
+                file: Some(row.get(1)?),
+                ..excerpt(page, row.get_ref(2)?.as_str().unwrap_or_default(), terms)
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Every page that a search finds, in no order. This is much faster than
@@ -174,7 +228,11 @@ pub(crate) fn matching_pages(connection: &Connection, text: &str) -> Result<Vec<
     let pages = connection
         .prepare_cached(
             "SELECT page_text.page_id FROM search JOIN page_text ON page_text.id = search.rowid
-             WHERE search MATCH ?1",
+             WHERE search MATCH ?1
+             UNION
+             SELECT page_files.page_id FROM file_search
+                 JOIN file_text ON file_text.id = file_search.rowid JOIN page_files USING (hash)
+             WHERE file_search MATCH ?1",
         )?
         .query_map([fts_query(&terms, false)], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -223,6 +281,8 @@ fn search_inside(
             ));
         }
     }
+    drop(rows);
+    search_files(connection, query, terms, fits, &mut hits)?;
     Ok(hits)
 }
 
@@ -265,6 +325,7 @@ fn excerpt(page: PageId, body: &str, terms: &[Term]) -> SearchHit {
         page,
         excerpt,
         found,
+        file: None,
     }
 }
 
@@ -293,7 +354,7 @@ fn page_id(text: &str) -> Option<PageId> {
 mod tests {
     use std::time::Instant;
 
-    use tars_core::{Block, NoteSummary, now};
+    use tars_core::{Block, Media, NoteSummary, now};
 
     use super::*;
     use crate::Database;
@@ -437,6 +498,53 @@ mod tests {
 
     /// The target for finding something in 10,000 notes is 100 ms. This is only
     /// for measuring: `cargo test -p tars_store --release -- --ignored --nocapture`.
+    #[test]
+    fn text_inside_a_pdf_leads_to_the_pages_that_have_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut database = Database::in_memory();
+        let file = crate::Files::new(folder.path())
+            .add_bytes("tax 2026.pdf", b"pdf")
+            .unwrap();
+        database.add_attachment(&file).unwrap();
+        let hash = file.hash.clone();
+        let note = NoteSummary::new(None);
+        let pdf = Block::media(Media::of(file));
+        database.save_note(&note, &[pdf]).unwrap();
+        assert_eq!(
+            database.files_without_text().unwrap(),
+            std::slice::from_ref(&hash)
+        );
+        let text = "Income for the year\nनोट\n東京都の税金";
+        database.save_file_text(&hash, text).unwrap();
+        assert!(database.files_without_text().unwrap().is_empty());
+        for word in ["income", "inc", "नोट", "税金"] {
+            let hits = database.search(&query(word), |_| true).unwrap();
+            assert_eq!(hits.len(), 1, "{word}");
+            assert_eq!(hits[0].page, note.id);
+            assert_eq!(hits[0].file.as_deref(), Some("tax 2026.pdf"));
+            assert!(!hits[0].found.is_empty());
+            assert_eq!(database.pages_with(word).unwrap(), [note.id], "{word}");
+        }
+        let title_only = SearchQuery {
+            title_only: true,
+            ..query("income")
+        };
+        assert!(database.search(&title_only, |_| true).unwrap().is_empty());
+        assert!(
+            database
+                .search(&query("income"), |_| false)
+                .unwrap()
+                .is_empty()
+        );
+        database.save_note(&note, &[]).unwrap();
+        assert!(
+            database
+                .search(&query("income"), |_| true)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[test]
     #[ignore = "a measurement"]
     #[expect(clippy::print_stderr, reason = "the point is to show the times")]

@@ -4,6 +4,7 @@
 //! everything about them that needs neither a window nor a disk, so it must not
 //! depend on GPUI or SQLite.
 
+mod automation;
 mod button;
 mod calendar;
 mod chart;
@@ -21,6 +22,7 @@ mod rich;
 mod rollup;
 mod rules;
 mod schema;
+mod sheet;
 mod table;
 mod tasks;
 #[cfg(test)]
@@ -30,6 +32,7 @@ mod value;
 mod view;
 mod world;
 
+pub use automation::{Automation, Happened, Repeat, RepeatUnit, RepeatingTemplate, Trigger, When};
 pub use button::{Button, EditPages, InsertPlace, Open, SetCell, SetTo, Step, StepType, Variable};
 pub use calendar::{
     Calendar, CalendarSpan, Lane, Mark, Scale, Timeline, days_after, days_between, lanes, monday,
@@ -58,6 +61,7 @@ pub use rich::{Look, Piece};
 pub use rollup::{Rollup, RollupHow};
 pub use rules::{ColorRule, FilterGroup, RowColors, Rule};
 pub use schema::Schema;
+pub use sheet::NewCells;
 pub use table::{CellChange, Edit, LinkedEdit, Row, RowValues, Table, position_between};
 pub use tasks::{Dependencies, Nesting, Shift, SubItems, shift_blocked, with_sub_items};
 pub use total::Total;

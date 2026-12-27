@@ -1,8 +1,8 @@
-//! Does the steps of a button, one after the other.
+//! Does the steps of a button or an automation, one after the other.
 
 use std::{rc::Rc, sync::Arc};
 
-use gpui::{App, Entity, SharedString, Window, div, prelude::*};
+use gpui::{App, Entity, SharedString, Task, Window, div, prelude::*};
 use gpui_component::{
     WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -15,9 +15,12 @@ use tars_data::{
     SetTo, Step, Value, World,
 };
 
-use crate::library::{
-    Library,
-    databases::{NewRow, Template},
+use crate::{
+    desktop::{self, Notice},
+    library::{
+        Library, LibraryEvent,
+        databases::{NewRow, Template},
+    },
 };
 
 /// Adds blocks beside the button. Returns whether it could.
@@ -69,7 +72,8 @@ fn databases(steps: &[Step], row: Option<PageId>, library: &Library) -> Vec<Page
         | Step::Edit {
             pages: EditPages::In { database, .. },
             ..
-        } => *database,
+        }
+        | Step::Archive(EditPages::In { database, .. }) => *database,
         Step::Insert { .. }
         | Step::Edit {
             pages: EditPages::This,
@@ -77,6 +81,8 @@ fn databases(steps: &[Step], row: Option<PageId>, library: &Library) -> Vec<Page
         }
         | Step::Confirm { .. }
         | Step::Open(_)
+        | Step::Archive(EditPages::This)
+        | Step::Notify { .. }
         | Step::Define(_) => None,
     });
     own.into_iter().chain(steps).collect()
@@ -112,6 +118,50 @@ fn start(pressed: Pressed, steps: Vec<Step>, window: &mut Window, cx: &mut App) 
         .detach();
 }
 
+/// Does the steps of an automation, which has no window. What it changes starts
+/// no other automation.
+pub(crate) fn run_automation(
+    library: Entity<Library>,
+    name: &str,
+    row: Option<PageId>,
+    steps: Vec<Step>,
+    cx: &mut App,
+) -> Task<()> {
+    let reading = library.update(cx, |library, cx| {
+        let needed = databases(&steps, row, library);
+        library.read_rows(&needed, cx)
+    });
+    let name = name.to_owned();
+    cx.spawn(async move |cx| {
+        reading.await;
+        cx.update(|cx| {
+            let mut run = Run {
+                pressed: Pressed {
+                    library: library.clone(),
+                    row,
+                    insert: None,
+                    open: Rc::new(|_, _, _| {}),
+                },
+                steps: Vec::new(),
+                next: 0,
+                names: Vec::new(),
+                added: None,
+            };
+            library.update(cx, |library, _| library.set_automatic(true));
+            for (index, step) in steps.into_iter().enumerate() {
+                if let Err(problem) = run.step(step, None, cx) {
+                    let step = index + 1;
+                    let text =
+                        format!("The automation “{name}” stopped at step {step}: {problem}.");
+                    library.update(cx, |_, cx| cx.emit(LibraryEvent::Notice(text.into())));
+                    break;
+                }
+            }
+            library.update(cx, |library, _| library.set_automatic(false));
+        });
+    })
+}
+
 impl Run {
     fn go_on(mut self, window: &mut Window, cx: &mut App) {
         while let Some(step) = self.steps.get(self.next).cloned() {
@@ -119,7 +169,7 @@ impl Run {
             if let Step::Confirm { text } = step {
                 return self.confirm(&text, window, cx);
             }
-            if let Err(problem) = self.step(step, window, cx) {
+            if let Err(problem) = self.step(step, Some(window), cx) {
                 let text = format!("Step {} of the button failed: {problem}.", self.next);
                 return window.push_notification(Notification::error(text), cx);
             }
@@ -137,8 +187,20 @@ impl Run {
         let rest = Rc::new(std::cell::Cell::new(Some(self)));
         window.open_dialog(cx, move |dialog, _, _| {
             let rest = rest.clone();
+            let go_on = Rc::new(move |window: &mut Window, cx: &mut App| {
+                if let Some(run) = rest.take() {
+                    run.go_on(window, cx);
+                }
+            });
             dialog
                 .title("Continue?")
+                .on_ok({
+                    let go_on = go_on.clone();
+                    move |_, window, cx| {
+                        go_on(window, cx);
+                        true
+                    }
+                })
                 .child(div().text_sm().child(text.clone()))
                 .footer(
                     h_flex()
@@ -156,22 +218,25 @@ impl Run {
                                 .label("Continue")
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
-                                    if let Some(run) = rest.take() {
-                                        run.go_on(window, cx);
-                                    }
+                                    go_on(window, cx);
                                 }),
                         ),
                 )
         });
     }
 
-    fn step(&mut self, step: Step, window: &mut Window, cx: &mut App) -> Result<(), Failure> {
+    fn step(
+        &mut self,
+        step: Step,
+        window: Option<&mut Window>,
+        cx: &mut App,
+    ) -> Result<(), Failure> {
         match step {
             Step::Insert { place, text } => {
                 let blocks = from_markdown(&text)
                     .unwrap_or_else(|| text.lines().map(Block::paragraph).collect());
                 let insert = self.pressed.insert.as_ref().ok_or(Failure::NoPlace)?;
-                if insert(place, blocks, window, cx) {
+                if insert(place, blocks, window.ok_or(Failure::NoPlace)?, cx) {
                     Ok(())
                 } else {
                     Err(Failure::NoPlace)
@@ -180,7 +245,26 @@ impl Run {
             Step::Add { database, set } => self.add(database, &set, cx),
             Step::Edit { pages, set } => self.edit(&pages, &set, cx),
             Step::Confirm { .. } => Ok(()),
-            Step::Open(open) => self.open(&open, window, cx),
+            Step::Open(open) => self.open(&open, window.ok_or(Failure::NoPlace)?, cx),
+            Step::Archive(pages) => {
+                let (_, rows) = self.pages(&pages, cx)?;
+                self.pressed
+                    .library
+                    .update(cx, |library, cx| library.archive_all(&rows, cx));
+                Ok(())
+            }
+            Step::Notify { text } => {
+                let library = self.pressed.library.clone();
+                let page = self.pressed.row;
+                let title = page.and_then(|page| library.read(cx).title(page));
+                let notice = Notice {
+                    title: title.map_or_else(|| "Tars".into(), Into::into),
+                    text: text.to_string().into(),
+                    page,
+                };
+                desktop::notify(&library, notice, cx);
+                Ok(())
+            }
             Step::Define(variables) => {
                 let world = self.world(None, cx);
                 for variable in variables {
@@ -309,9 +393,10 @@ impl Run {
         Ok(())
     }
 
-    fn edit(&self, pages: &EditPages, set: &[SetCell], cx: &mut App) -> Result<(), Failure> {
+    /// The rows that a step is about, and their database.
+    fn pages(&self, pages: &EditPages, cx: &App) -> Result<(PageId, Vec<PageId>), Failure> {
         let library = self.pressed.library.read(cx);
-        let (database, rows): (PageId, Vec<PageId>) = match pages {
+        Ok(match pages {
             EditPages::This => {
                 let row = self.pressed.row.ok_or(Failure::NoRow)?;
                 let database = library.database_of(row).ok_or(Failure::NoRow)?;
@@ -325,7 +410,11 @@ impl Run {
                 let fitting = filter.fitting(schema, world.clock(), rows.iter().collect());
                 (database, fitting.iter().map(|row| row.page).collect())
             }
-        };
+        })
+    }
+
+    fn edit(&self, pages: &EditPages, set: &[SetCell], cx: &mut App) -> Result<(), Failure> {
+        let (database, rows) = self.pages(pages, cx)?;
         let world = self.world(Some(database), cx);
         let properties = self.properties(database, cx);
         let mut edit = Edit::default();

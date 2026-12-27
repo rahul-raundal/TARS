@@ -4,6 +4,8 @@ use gpui::{Modifiers, TestAppContext};
 use tars_core::{BlockKind, NoteSummary, PageRole};
 use tars_data::{Filter, FilterValue, RowValues, Total};
 
+mod automations;
+mod transfer;
 mod views;
 
 use super::*;
@@ -83,19 +85,6 @@ impl Harness {
             .update(|window, cx| view.update(cx, |view, cx| change(view, window, cx)));
         self.settle();
         result
-    }
-
-    fn click(&mut self, name: &'static str) {
-        let place = self
-            .cx
-            .debug_bounds(name)
-            .unwrap_or_else(|| panic!("{name} is not on the screen"))
-            .center();
-        self.cx
-            .simulate_mouse_move(place, None, Modifiers::default());
-        self.settle();
-        self.cx.simulate_click(place, Modifiers::default());
-        self.settle();
     }
 
     fn drag(&mut self, from: &'static str, to: &'static str) {
@@ -575,4 +564,40 @@ async fn a_table_with_text_fills_a_database(cx: &mut TestAppContext) {
     assert_eq!(window.rows(), [["Shed"]]);
     let price = window.saved_cell(page, "Shed", "Price");
     assert_eq!(price.as_deref(), Some("12"));
+}
+
+#[gpui::test]
+async fn a_table_works_without_a_mouse(cx: &mut TestAppContext) {
+    let rows: &[&[Option<Value>]] = &[&[Some(text("Shed"))], &[Some(text("Pond"))]];
+    let properties = [("Job", PropertyType::Text)];
+    let (mut window, _) = Harness::with_database(cx, Layout::Table, &properties, rows).await;
+    // Enter in the list goes to the table, and the first arrow to its first cell.
+    window.keys("shift-f6 enter down");
+    let selected = |window: &mut Harness| window.change(|view, _, _| view.selected);
+    let name = window.property("Name");
+    let first = selected(&mut window).unwrap();
+    assert_eq!(first.1, name);
+    window.keys("down right");
+    let second = selected(&mut window).unwrap();
+    assert_ne!(second.0, first.0);
+    assert_eq!(second.1, window.property("Job"));
+}
+
+#[gpui::test]
+async fn a_board_works_without_a_mouse(cx: &mut TestAppContext) {
+    let rows: &[&[Option<Value>]] = &[&[Some(text("Shed"))]];
+    let properties = [("Job", PropertyType::Text)];
+    let (mut window, _) = Harness::with_database(cx, Layout::Gallery, &properties, rows).await;
+    // Some of what Tab stops at on the way opens a menu, so it starts over.
+    for stops in 1..20 {
+        window.keys("escape shift-f6 enter");
+        for _ in 0..stops {
+            window.keys("tab");
+        }
+        window.press_enter();
+        if window.cx.debug_bounds("peek").is_some() {
+            return;
+        }
+    }
+    panic!("Tab never got to the card");
 }

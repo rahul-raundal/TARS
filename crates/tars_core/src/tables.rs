@@ -91,6 +91,89 @@ pub(crate) fn new_table(rows: usize, columns: usize) -> Vec<Block> {
     blocks
 }
 
+/// A cell that was read from another app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableCell {
+    pub text: RichText,
+    pub span: Span,
+    pub tint: Option<Tint>,
+}
+
+impl From<RichText> for TableCell {
+    fn from(text: RichText) -> Self {
+        Self {
+            text,
+            span: Span::ONE,
+            tint: None,
+        }
+    }
+}
+
+/// The most columns that a table from another app keeps.
+const MOST_COLUMNS: usize = 200;
+
+/// A table from another app, where cells that cover others leave those out.
+/// Empty if there are no cells.
+pub fn table_blocks(
+    rows: Vec<Vec<TableCell>>,
+    header_row: bool,
+    header_column: bool,
+) -> Vec<Block> {
+    let count = rows.len();
+    // Every place that a cell is at or covers.
+    let mut grid: Vec<Vec<Option<TableCell>>> = vec![Vec::new(); count];
+    for (row, cells) in rows.into_iter().enumerate() {
+        let mut column = 0;
+        for mut cell in cells {
+            while matches!(grid[row].get(column), Some(Some(_))) {
+                column += 1;
+            }
+            if column >= MOST_COLUMNS {
+                break;
+            }
+            let span = Span {
+                columns: cell.span.columns.clamp(1, MOST_COLUMNS - column),
+                rows: cell.span.rows.clamp(1, count - row),
+            };
+            cell.span = span;
+            for (below, line) in grid[row..row + span.rows].iter_mut().enumerate() {
+                if line.len() < column + span.columns {
+                    line.resize(column + span.columns, None);
+                }
+                for (across, place) in line[column..column + span.columns].iter_mut().enumerate() {
+                    let is_first = below == 0 && across == 0;
+                    *place = Some(if is_first {
+                        cell.clone()
+                    } else {
+                        TableCell::from(RichText::default())
+                    });
+                }
+            }
+            column += span.columns;
+        }
+    }
+    let columns = grid.iter().map(Vec::len).max().unwrap_or_default();
+    if columns == 0 {
+        return Vec::new();
+    }
+    let mut blocks = vec![Block::new(BlockKind::Table(Table {
+        header_row,
+        header_column,
+        ..Table::new(columns)
+    }))];
+    for mut line in grid {
+        line.resize(columns, None);
+        blocks.push(Block::new(BlockKind::Row).at_depth(1));
+        blocks.extend(line.into_iter().map(|cell| {
+            let cell = cell.unwrap_or_else(|| RichText::default().into());
+            let mut block = Block::text_block(TextKind::Cell(cell.span), cell.text).at_depth(2);
+            block.tint = cell.tint;
+            block
+        }));
+    }
+    blocks
+}
+
 /// A table taken apart, for changing its shape.
 struct Grid {
     head: Block,

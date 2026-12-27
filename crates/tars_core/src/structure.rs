@@ -44,7 +44,7 @@ pub(crate) const fn is_special(block: &Block) -> bool {
 }
 
 /// The nearest blocks that follow every rule. The first one has depth 0.
-pub(crate) fn tidy(blocks: &[Block]) -> Vec<Block> {
+pub fn tidy(blocks: &[Block]) -> Vec<Block> {
     let trees = settle(grow(blocks), false);
     let mut out = Vec::with_capacity(blocks.len());
     flatten(trees, 0, &mut out);

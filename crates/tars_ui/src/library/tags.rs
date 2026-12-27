@@ -38,14 +38,14 @@ pub(super) fn fits_rules(rules: &SmartRules, note: &NoteSummary) -> bool {
         edited: dates::local_date(note.edited_at),
         today: dates::today(),
     };
-    note.deleted_at.is_none() && !note.is_template && rules.fits(note, days)
+    note.is_listed() && !note.is_template && rules.fits(note, days)
 }
 
 impl Library {
     /// Every tag in use, with how many notes have it.
     pub(crate) fn tags(&self) -> BTreeMap<&Tag, usize> {
         let mut tags = BTreeMap::new();
-        let is_listed = |note: &&NoteSummary| note.deleted_at.is_none() && !note.is_template;
+        let is_listed = |note: &&NoteSummary| note.is_listed() && !note.is_template;
         let notes = self.notes.values().filter(is_listed);
         for tag in notes.flat_map(|note| &note.tags) {
             *tags.entry(tag).or_default() += 1;

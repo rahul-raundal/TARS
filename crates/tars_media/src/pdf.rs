@@ -9,7 +9,7 @@ use crate::{MOST_PIXELS, MediaError, Picture, Result, guarded, to_bgra};
 
 /// An open PDF.
 pub struct Pdf {
-    contents: Contents,
+    pub(crate) contents: Contents,
 }
 
 impl Pdf {
@@ -71,16 +71,29 @@ impl Pdf {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use super::*;
 
-    /// One page of 200 by 100 points with a black square in its lower left.
-    fn small_pdf() -> Vec<u8> {
-        let content = "0 0 0 rg 0 0 50 50 re f";
+    pub(crate) fn open(contents: &[u8]) -> Result<Pdf> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("tars-{}-{number}.pdf", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, contents).unwrap();
+        let pdf = Pdf::open(&path);
+        std::fs::remove_file(&path).unwrap();
+        pdf
+    }
+
+    /// One page of 200 by 100 points.
+    pub(crate) fn pdf_of(content: &str) -> Vec<u8> {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R \
+             /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>".to_owned(),
             format!(
                 "<< /Length {} >>\nstream\n{content}\nendstream",
                 content.len()
@@ -103,11 +116,8 @@ mod tests {
 
     #[test]
     fn a_page_is_drawn_on_white() {
-        let path = std::env::temp_dir().join(format!("tars-{}.pdf", std::process::id()));
-        std::fs::write(&path, small_pdf()).unwrap();
-        let pdf = Pdf::open(&path);
-        std::fs::remove_file(&path).unwrap();
-        let pdf = pdf.unwrap();
+        // A black square in the lower left.
+        let pdf = open(&pdf_of("0 0 0 rg 0 0 50 50 re f")).unwrap();
         assert_eq!(pdf.pages(), [(200., 100.)]);
         let drawn = pdf.draw(0, 400).unwrap();
         assert_eq!((drawn.width, drawn.height), (400, 200));
@@ -119,10 +129,6 @@ mod tests {
 
     #[test]
     fn something_else_is_not_a_pdf() {
-        let path = std::env::temp_dir().join(format!("tars-{}.txt", std::process::id()));
-        std::fs::write(&path, "hello").unwrap();
-        let pdf = Pdf::open(&path);
-        std::fs::remove_file(&path).unwrap();
-        assert!(pdf.is_err());
+        assert!(open(b"hello").is_err());
     }
 }

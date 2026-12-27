@@ -3,7 +3,7 @@ use tars_core::PageId;
 const LONGEST: usize = 100;
 
 /// The pages that were open in a window, for going back and forward.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct History {
     pages: Vec<PageId>,
     /// Which one is open.

@@ -4,8 +4,8 @@ use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Div, Element, ElementId,
     ElementInputHandler, Entity, ExternalPaths, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, SharedString, Stateful, Style, Window, canvas, div, fill, list,
-    point, prelude::*, px, relative, rems, size, svg,
+    MouseUpEvent, Pixels, Point, Role, SharedString, Stateful, Style, Toggled, Window, canvas, div,
+    fill, list, point, prelude::*, px, relative, rems, size, svg,
 };
 use tars_core::{BlockKind, Level, Mark, PageId, PageRole, TextKind, Tint, number_label};
 
@@ -247,6 +247,8 @@ impl Editor {
         for row in first..self.row_after(first) {
             self.prepare_drawing(row, window, cx);
             self.prepare_player(row, cx);
+            self.prepare_emoji(row, window, cx);
+            self.prepare_spelling(row, cx);
         }
         div()
             .w_full()
@@ -382,6 +384,7 @@ impl Editor {
             .child(remember_place(editor, row, gutter - margin))
             .children(marker)
             .children(content)
+            .children(self.render_comments(block.id, cx))
             .when(self.is_chosen(row), |column| {
                 column.child(
                     div()
@@ -602,6 +605,9 @@ impl Editor {
                 let style = &self.style;
                 let square = div()
                     .id(id("check"))
+                    .role(Role::CheckBox)
+                    .aria_label("Done")
+                    .aria_toggled(Toggled::from(checked))
                     .size(em)
                     .flex()
                     .items_center()
@@ -640,6 +646,9 @@ impl Editor {
                 place.child(
                     div()
                         .id(id("fold"))
+                        .role(Role::DisclosureTriangle)
+                        .aria_label("What is inside")
+                        .aria_expanded(open)
                         .size(em * 1.25)
                         .flex()
                         .items_center()
@@ -662,6 +671,8 @@ impl Editor {
                 place.pl(em * CALLOUT_PADDING).child(
                     div()
                         .id(id("icon"))
+                        .role(Role::Button)
+                        .aria_label("Change the icon")
                         .rounded(px(3.))
                         .cursor_pointer()
                         .hover(|button| button.bg(self.style.hover))
@@ -683,9 +694,11 @@ impl Editor {
     /// The buttons beside the row under the pointer.
     fn render_buttons(&self, row: usize, place: Div, cx: &Context<Self>) -> Div {
         let block = self.rows[row].block;
-        let button = |id: &'static str, icon: &'static str| {
+        let button = |id: &'static str, icon: &'static str, name: &'static str| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(name)
                 .size(px(20.))
                 .flex()
                 .items_center()
@@ -697,7 +710,7 @@ impl Editor {
         place
             .justify_end()
             .child(
-                button("add-block", "icons/plus.svg")
+                button("add-block", "icons/plus.svg", "Add a block")
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -708,7 +721,7 @@ impl Editor {
                     ),
             )
             .child(
-                button("handle", "icons/grip-vertical.svg")
+                button("handle", "icons/grip-vertical.svg", "Block menu")
                     .debug_selector(|| "handle".into())
                     .cursor(CursorStyle::OpenHand)
                     .on_mouse_down(
@@ -973,8 +986,19 @@ impl Render for Editor {
         } else {
             CursorStyle::IBeam
         };
+        let role = if self.can_edit() {
+            Role::MultilineTextInput
+        } else {
+            Role::Document
+        };
+        let spoken = window.is_a11y_active().then(|| self.spoken());
         let page = div()
             .id("editor")
+            .role(role)
+            .aria_label("Note")
+            .when_some(spoken, |page, spoken| {
+                page.a11y_synthetic_children(|builder| spoken.tell(builder))
+            })
             .relative()
             .size_full()
             .track_focus(&self.focus)
@@ -1159,4 +1183,7 @@ fn add_actions(page: Stateful<Div>, cx: &Context<Editor>) -> Stateful<Div> {
         .on_action(cx.listener(Editor::undo))
         .on_action(cx.listener(Editor::redo))
         .on_action(cx.listener(Editor::edit_link))
+        .on_action(cx.listener(|this, _: &AddComment, window, cx| {
+            this.comment_on(None, window, cx);
+        }))
 }

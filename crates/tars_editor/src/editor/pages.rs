@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use gpui::{ClipboardItem, Context, Window};
+use gpui::{ClipboardItem, Context, Modifiers, Window};
 use tars_core::{
     Block, BlockId, BlockKind, EditKind, MENTION, Mention, PageId, PageLink, PageRole, Place,
     Position, RichText, Selection, Tag, find_all,
@@ -21,6 +21,7 @@ pub(super) enum Target {
     Tag(Tag),
     /// An equation and where it is.
     Equation(Position, std::sync::Arc<str>),
+    Date(Position),
 }
 
 /// Text that the user is looking for on this page.
@@ -172,6 +173,15 @@ impl Editor {
 
     // Opening pages
 
+    /// Opens a page that was clicked.
+    pub(super) fn follow(link: PageLink, held: Modifiers, cx: &mut Context<Self>) {
+        cx.emit(if held.secondary(cx) {
+            EditorEvent::OpenPageInTab(link)
+        } else {
+            EditorEvent::OpenPage(link)
+        });
+    }
+
     pub(super) fn open_target(
         &mut self,
         target: Target,
@@ -183,6 +193,7 @@ impl Editor {
             Target::Page(link) => cx.emit(EditorEvent::OpenPage(link)),
             Target::Tag(tag) => cx.emit(EditorEvent::OpenTag(tag)),
             Target::Equation(at, source) => self.edit_equation_at(at, &source, cx),
+            Target::Date(at) => self.ask_date(at, cx),
             Target::NoPage(at, title) => {
                 let Some(host) = self.host.clone() else {
                     return;

@@ -23,6 +23,10 @@ pub struct NoteSummary {
     pub look: PageLook,
     /// Whether the page is protected from accidental edits.
     pub locked: bool,
+    /// Whether its content is encrypted with the user's password.
+    pub sealed: bool,
+    /// Set while it is only found by links and in the archive.
+    pub archived_at: Option<Timestamp>,
     /// Its place among the favourites, if it is one.
     pub favorite: Option<i64>,
     pub opened_at: Option<Timestamp>,
@@ -109,6 +113,8 @@ impl NoteSummary {
             pinned: false,
             look: PageLook::default(),
             locked: false,
+            sealed: false,
+            archived_at: None,
             favorite: None,
             opened_at: None,
             is_template: false,
@@ -118,6 +124,11 @@ impl NoteSummary {
             cover: None,
             thumbnail: None,
         }
+    }
+
+    /// Whether it is neither in Recently Deleted nor in the archive.
+    pub const fn is_listed(&self) -> bool {
+        self.deleted_at.is_none() && self.archived_at.is_none()
     }
 
     /// The title, or what to call a note without one.

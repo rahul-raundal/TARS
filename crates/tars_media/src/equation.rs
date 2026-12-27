@@ -35,41 +35,63 @@ fn points(pixels: f32) -> f64 {
     f64::from(pixels) * 0.75
 }
 
+/// An equation as an SVG file, and how far it goes below the line that letters
+/// stand on, in pixels.
+pub fn equation_svg(source: &str, size: f32, is_block: bool) -> Result<(String, f32)> {
+    guarded(|| {
+        let style = EquationStyle {
+            size,
+            scale: 1.,
+            color: Rgb(0, 0, 0),
+            is_block,
+        };
+        let (svg, baseline) = write_svg(source, style)?;
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())?;
+        Ok((svg, tree.size().height() - baseline))
+    })
+}
+
 /// Draws LaTeX. The error says what is wrong with it.
 pub fn equation(source: &str, style: EquationStyle) -> Result<Equation> {
     guarded(|| {
-        let tree = ratex_parser::parser::parse(source)
-            .map_err(|error| MediaError::Source(error.to_string()))?;
-        let part = |part: u8| f32::from(part) / 255.;
-        let Rgb(red, green, blue) = style.color;
-        let options = LayoutOptions {
-            style: if style.is_block {
-                MathStyle::Display
-            } else {
-                MathStyle::Text
-            },
-            color: Color::rgb(part(red), part(green), part(blue)),
-            ..LayoutOptions::default()
-        };
-        let list = to_display_list(&layout(&tree, &options));
-        let svg = render_to_svg(
-            &list,
-            &SvgOptions {
-                font_size: points(style.size),
-                padding: points(EDGE),
-                stroke_width: points(style.size) * 0.04,
-                embed_glyphs: true,
-                ..SvgOptions::default()
-            },
-        );
+        let (svg, baseline) = write_svg(source, style)?;
         let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())?;
         Ok(Equation {
             width: tree.size().width(),
             height: tree.size().height(),
-            baseline: list.height as f32 * style.size + EDGE,
+            baseline,
             picture: draw_svg(&tree, style.scale)?,
         })
     })
+}
+
+/// The SVG and where its baseline is.
+fn write_svg(source: &str, style: EquationStyle) -> Result<(String, f32)> {
+    let tree = ratex_parser::parser::parse(source)
+        .map_err(|error| MediaError::Source(error.to_string()))?;
+    let part = |part: u8| f32::from(part) / 255.;
+    let Rgb(red, green, blue) = style.color;
+    let options = LayoutOptions {
+        style: if style.is_block {
+            MathStyle::Display
+        } else {
+            MathStyle::Text
+        },
+        color: Color::rgb(part(red), part(green), part(blue)),
+        ..LayoutOptions::default()
+    };
+    let list = to_display_list(&layout(&tree, &options));
+    let svg = render_to_svg(
+        &list,
+        &SvgOptions {
+            font_size: points(style.size),
+            padding: points(EDGE),
+            stroke_width: points(style.size) * 0.04,
+            embed_glyphs: true,
+            ..SvgOptions::default()
+        },
+    );
+    Ok((svg, list.height as f32 * style.size + EDGE))
 }
 
 #[cfg(test)]
@@ -122,6 +144,16 @@ mod tests {
             equation(r"\frac{a}{b}", style).unwrap().height
         };
         assert!(height(false) < height(true));
+    }
+
+    #[test]
+    fn an_svg_says_how_far_it_goes_below_the_line() {
+        let (svg, below) = equation_svg("E", 16., false).unwrap();
+        assert!(svg.starts_with("<svg") && !svg.contains("<script"));
+        assert!((0.0..=2.).contains(&below), "{below}");
+        let (_, below) = equation_svg(r"\frac{a}{b}", 16., true).unwrap();
+        assert!(below > 5., "{below}");
+        assert!(equation_svg(r"\frac{1}{", 16., true).is_err());
     }
 
     #[test]

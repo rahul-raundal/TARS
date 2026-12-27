@@ -17,6 +17,8 @@ tars_editor = { path = "crates/tars_editor" }
 tars_graph = { path = "crates/tars_graph" }
 tars_media = { path = "crates/tars_media" }
 tars_store = { path = "crates/tars_store" }
+tars_system = { path = "crates/tars_system" }
+tars_transfer = { path = "crates/tars_transfer" }
 tars_ui = { path = "crates/tars_ui" }
 
 # UI stack. These are pinned exactly and must be upgraded together: gpui-component
@@ -36,6 +38,11 @@ emojis = "0.9.1"
 futures-channel = "0.3.34"
 # Reads web content, which GPUI's clipboard leaves out.
 arboard = { version = "3.7.0", default-features = false }
+# Locked notes. Well-known, reviewed ways to encrypt and to slow down guessing.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "0.4.4"
+zeroize = "1.9.2"
 # For pasting. The same versions that gpui-component uses.
 html5ever = "0.27.0"
 markdown = "1.0.0"
@@ -52,6 +59,8 @@ image = { version = "0.25.10", default-features = false, features = [
     "tiff",
     "webp",
 ] }
+# Puts the icon into the app. The same version that GPUI uses.
+embed-resource = "3.0.12"
 jiff = { version = "1.0", features = ["serde"] }
 # Patterns in formulas. It never takes longer than the text is long.
 regex = "1.13"
@@ -70,6 +79,12 @@ unicode-segmentation = "1.14.0"
 url = "2.5.8"
 uuid = { version = "1.30.0", features = ["v7"] }
 
+# Files of other apps, for importing and exporting.
+base64 = "0.23.1"
+csv = "1.4.0"
+quick-xml = "0.42.0"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
 # Drawing for `tars_media`. These are young, so they are pinned.
 # Equations.
 ratex-layout = "=0.1.16"
@@ -85,7 +100,8 @@ resvg = "0.49.0"
 # Colours for code.
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
-# Video, sound and downloads. The same version that GPUI uses.
+# Video, sound, downloads, the tray and spell checking. The same version that
+# GPUI uses.
 windows = { version = "0.62.2", features = [
     "Foundation",
     "Foundation_Collections",
@@ -97,11 +113,18 @@ windows = { version = "0.62.2", features = [
     "Storage_Streams",
     "Web_Http",
     "Web_Http_Headers",
+    "Win32_Globalization",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
     "Win32_System_WinRT_Direct3D11",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [workspace.lints.rust]
@@ -126,6 +149,8 @@ debug = "limited"
 
 # Layout, text, image and search code is too slow to use without optimisation.
 [profile.dev.package]
+argon2 = { opt-level = 3 }
+blake2 = { opt-level = 3 }
 fancy-regex = { opt-level = 3 }
 gpui = { opt-level = 3 }
 gpui_platform = { opt-level = 3 }

@@ -16,7 +16,7 @@ use gpui_component::{
     switch::Switch,
     v_flex,
 };
-use tars_core::{Color, OptionId, PageId, PropertyId, is_safe_link, normalize_link};
+use tars_core::{Color, OptionId, PageId, PropertyId, Remind, is_safe_link, normalize_link};
 use tars_data::{
     CellFile, Choice, DateValue, Edit, Moment, Property, PropertyType, StatusGroup, Value,
     new_choice, parse_moment,
@@ -26,6 +26,7 @@ use tars_editor::NewFile;
 use super::cell::{choice_tag, color_label, popup_box};
 use crate::{
     actions::{self, CellClose, CellDown, CellNextField, CellPreviousField, CellUp},
+    date_box::remind_button,
     dates,
     icons::symbol,
     library::{Library, databases::clock, files},
@@ -63,6 +64,7 @@ enum Body {
         end: Entity<InputState>,
         calendar: Entity<CalendarState>,
         has_end: bool,
+        remind: Option<Remind>,
     },
     Files {
         address: Entity<InputState>,
@@ -257,6 +259,7 @@ impl CellEditor {
                     end,
                     calendar,
                     has_end: date.is_some_and(|date| date.end.is_some()),
+                    remind: date.and_then(|date| date.remind),
                 }
             }
             PropertyType::Relation => {
@@ -808,6 +811,7 @@ impl CellEditor {
             start,
             end,
             has_end,
+            remind,
             ..
         } = &self.body
         else {
@@ -817,7 +821,8 @@ impl CellEditor {
         let read = |field: &Entity<InputState>| parse_moment(&field.read(cx).value(), today);
         let start = read(start)?;
         let end = has_end.then(|| read(end)).flatten();
-        Some(DateValue { start, end }.in_order())
+        let remind = *remind;
+        Some(DateValue { start, end, remind }.in_order())
     }
 
     fn save_date(&mut self, cx: &mut Context<Self>) {
@@ -865,11 +870,13 @@ impl CellEditor {
             end,
             calendar,
             has_end,
+            remind,
         } = &mut self.body
         else {
             return;
         };
         *has_end = date.end.is_some();
+        *remind = date.remind;
         let picked = picked(Some(date), *has_end);
         start.update(cx, |start, cx| {
             start.set_value(moment_text(Some(date.start)), window, cx);
@@ -938,6 +945,7 @@ impl CellEditor {
                         );
                     })),
             ))
+            .child(self.remind_choice(date.and_then(|date| date.remind), has_time, cx))
             .child(
                 Button::new("clear-date")
                     .ghost()
@@ -949,6 +957,21 @@ impl CellEditor {
                         cx.emit(CellEvent::Closed(After::Stay));
                     })),
             )
+    }
+
+    fn remind_choice(&self, now: Option<Remind>, has_time: bool, cx: &Context<Self>) -> Div {
+        let this = cx.weak_entity();
+        h_flex()
+            .px_1()
+            .justify_between()
+            .child("Remind")
+            .child(remind_button(now, has_time, move |remind, window, cx| {
+                // An error here means the box was closed.
+                this.update(cx, |this, cx| {
+                    this.change_date(|date| date.remind = remind, window, cx);
+                })
+                .ok();
+            }))
     }
 
     // Files
@@ -1185,7 +1208,7 @@ fn moment_text(moment: Option<Moment>) -> String {
     let Some(moment) = moment else {
         return String::new();
     };
-    let date = moment.date.strftime("%-d %b %Y").to_string();
+    let date = dates::typed(moment.date);
     match moment.time {
         Some(time) => format!("{date} {}", time.strftime("%H:%M")),
         None => date,
@@ -1226,6 +1249,7 @@ impl Render for CellEditor {
                 end,
                 calendar,
                 has_end,
+                ..
             } => {
                 let (start, end) = (start.clone(), end.clone());
                 let (calendar, has_end) = (calendar.clone(), *has_end);

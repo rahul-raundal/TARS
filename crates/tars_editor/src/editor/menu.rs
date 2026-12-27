@@ -4,14 +4,16 @@ use std::{ops::Range, sync::Arc};
 
 use emojis::Emoji;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, MouseButton, MouseMoveEvent, ScrollHandle,
-    ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
-    rems, uniform_list,
+    AnyElement, Context, Div, FontWeight, MouseButton, MouseMoveEvent, Role, ScrollHandle,
+    ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div, img, prelude::*,
+    px, rems, uniform_list,
 };
+use jiff::civil::{Date, DateTime, Time};
 use tars_core::{
-    Align, Block, BlockId, BlockKind, Bookmark, CodeView, Color, EditKind, Embed, Level, Line,
-    MENTION, Mark, Media, MediaKind, Mention, NewBlock, PageId, PageLink, PageRole, Place,
-    Position, Shape, SyncRole, Table, TableSize, Tag, TextKind, Tint, date_label, suggest_dates,
+    Align, Block, BlockId, BlockKind, Bookmark, CodeView, Color, EditKind, Embed, FileHash, Level,
+    Line, MENTION, Mark, Media, MediaKind, Mention, NewBlock, PageId, PageLink, PageRole, Place,
+    Position, Remind, RichText, Shape, SyncRole, Table, TableSize, Tag, TextKind, Tint,
+    moment_label, parse_moment, suggest_dates,
 };
 use tars_data::Layout;
 
@@ -84,6 +86,10 @@ pub(super) enum MenuKind {
     Language(BlockId),
     /// What a pasted web address, which ends at the cursor, can be.
     Pasted(Position),
+    /// Other spellings of the word between these places.
+    Spelling(Position, Position),
+    /// Picks an emoji to react with.
+    Reaction,
     Actions,
     Colors,
 }
@@ -107,6 +113,8 @@ impl MenuKind {
             | Self::Synced(_)
             | Self::Language(_)
             | Self::Pasted(_)
+            | Self::Spelling(..)
+            | Self::Reaction
             | Self::Actions
             | Self::Colors => None,
         }
@@ -134,6 +142,8 @@ impl MenuKind {
             | Self::Synced(_)
             | Self::Language(_)
             | Self::Pasted(_)
+            | Self::Spelling(..)
+            | Self::Reaction
             | Self::Actions
             | Self::Colors => query.len() <= LONGEST_QUERY,
         }
@@ -152,7 +162,18 @@ pub(super) struct Menu {
 
 enum Items {
     Commands(Vec<Item>),
-    Emojis(Vec<&'static Emoji>),
+    Emojis(Vec<Choice>),
+}
+
+/// An emoji to pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Choice {
+    Known(&'static Emoji),
+    Custom { name: Arc<str>, hash: FileHash },
+}
+
+fn known(query: &str) -> impl Iterator<Item = Choice> {
+    find_emojis(query).into_iter().map(Choice::Known)
 }
 
 impl Items {
@@ -210,6 +231,29 @@ enum Command {
     /// Leaves a pasted address as it is.
     KeepAddress,
     PastedAs(Position, PastedAs),
+    /// Puts a word between these places.
+    Correct(Position, Position, String),
+    /// Accepts the word there, for good or only for now.
+    Learn(Position, Position, bool),
+    MoreActions,
+    Comment,
+    PickReaction,
+}
+
+impl Command {
+    /// Whether it is also for pages that can only hold text.
+    const fn is_text(&self) -> bool {
+        !matches!(
+            self,
+            Self::NewPage
+                | Self::NewDatabase(..)
+                | Self::TurnIntoPage
+                | Self::TableToDatabase(_)
+                | Self::PickDatabase
+                | Self::Sync
+                | Self::InsertAndAsk(BlockKind::Media(_))
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -884,8 +928,16 @@ fn turn_into_page() -> Item {
     }
 }
 
-fn page_actions() -> [Item; 2] {
+fn page_actions() -> [Item; 4] {
     [
+        action(
+            "Comment",
+            "note discuss",
+            "💬",
+            "Ctrl+Shift+M",
+            Command::Comment,
+        ),
+        action("React", "emoji thumbs", "☺", "", Command::PickReaction),
         action("Move to", "another page note", "→", "", Command::PickMoveTo),
         action(
             "Copy link to block",
@@ -895,6 +947,54 @@ fn page_actions() -> [Item; 2] {
             Command::CopyBlockLink,
         ),
     ]
+}
+
+fn date_item(
+    group: &'static str,
+    date: Date,
+    time: Option<Time>,
+    remind: Option<Remind>,
+    today: Date,
+) -> Item {
+    let label = moment_label(date, time, today);
+    Item {
+        group,
+        label: label.clone(),
+        words: "",
+        symbol: if remind.is_some() { "⏰" } else { "@" },
+        keys: date.strftime("%a %-d %b %Y").to_string().into(),
+        command: Command::Mention(Mention::Date {
+            date,
+            label: label.into(),
+            time,
+            remind,
+        }),
+    }
+}
+
+/// Reminders for `@remind` and `@remind tomorrow 9am`. Empty for other text.
+fn reminder_items(query: &str, now: DateTime) -> Vec<Item> {
+    let lower = query.to_lowercase();
+    let (word, rest) = lower.split_once(' ').unwrap_or((&lower, ""));
+    if word.len() < 3 || !"remind".starts_with(word) && word != "reminder" {
+        return Vec::new();
+    }
+    let rest = rest.trim();
+    let today = now.date();
+    let typed = parse_moment(rest, now);
+    let moments: Vec<(Date, Option<Time>)> = match typed {
+        Some(moment) => vec![moment],
+        None => suggest_dates(rest, today)
+            .into_iter()
+            .map(|(_, date)| (date, None))
+            // Its time, 9 in the morning, may be over.
+            .filter(|(date, _)| Remind(0).at(*date, None).is_some_and(|at| at > now))
+            .collect(),
+    };
+    moments
+        .into_iter()
+        .map(|(date, time)| date_item("Remind me", date, time, Some(Remind(0)), today))
+        .collect()
 }
 
 /// How well an item fits a search. Lower is better.
@@ -968,6 +1068,8 @@ impl Menu {
             | MenuKind::Web(_)
             | MenuKind::Synced(_)
             | MenuKind::Language(_)
+            | MenuKind::Spelling(..)
+            | MenuKind::Reaction
             | MenuKind::Actions
             | MenuKind::Colors => true,
             MenuKind::Commands(_)
@@ -1163,23 +1265,23 @@ impl Editor {
     }
 
     fn mention_items(&self, query: &str, cx: &Context<Self>) -> Vec<Item> {
-        let Some(today) = self.host.as_ref().map(|host| host.today()) else {
+        let Some(now) = self.host.as_ref().map(|host| host.now()) else {
             return Vec::new();
         };
+        let today = now.date();
+        let reminders = reminder_items(query, now);
+        if !reminders.is_empty() {
+            return reminders;
+        }
+        let with_time = parse_moment(query, now)
+            .and_then(|(date, time)| Some(date_item("Dates", date, Some(time?), None, today)));
         let dates = suggest_dates(query, today)
             .into_iter()
             .map(|(label, date)| Item {
-                group: "Dates",
                 label,
-                words: "",
-                symbol: "@",
-                keys: date.strftime("%a %-d %b %Y").to_string().into(),
-                command: Command::Mention(Mention::Date {
-                    date,
-                    label: date_label(date, today).into(),
-                }),
+                ..date_item("Dates", date, None, None, today)
             });
-        let mut items: Vec<_> = dates.collect();
+        let mut items: Vec<_> = dates.chain(with_time).collect();
         let is_date = !query.is_empty() && !items.is_empty();
         items.extend(self.found_pages(query, mention_page, Some(Command::MentionNewPage), cx));
         // A sentence that nothing fits is just text with an `@` in it.
@@ -1187,6 +1289,20 @@ impl Editor {
             && !is_date
             && matches!(&items[..], [only] if matches!(only.command, Command::MentionNewPage(_)));
         if is_text { Vec::new() } else { items }
+    }
+
+    /// Custom emoji that fit what was typed.
+    fn found_emoji(&self, cx: &Context<Self>) -> Vec<Choice> {
+        let (Some(menu), Some(host)) = (&self.menu, &self.host) else {
+            return Vec::new();
+        };
+        if !matches!(menu.kind, MenuKind::Emoji { .. }) {
+            return Vec::new();
+        }
+        host.find_emoji(&menu.query, cx)
+            .into_iter()
+            .map(|(name, hash)| Choice::Custom { name, hash })
+            .collect()
     }
 
     fn tag_items(&self, query: &str, cx: &Context<Self>) -> Vec<Item> {
@@ -1266,11 +1382,19 @@ impl Editor {
             | MenuKind::Synced(_)
             | MenuKind::Language(_)
             | MenuKind::Pasted(_)
+            | MenuKind::Spelling(..)
+            | MenuKind::Reaction
             | MenuKind::Actions
             | MenuKind::Colors => None,
         };
+        let custom = self.found_emoji(cx);
         let about_block = self.items_for_block(menu.kind);
         let has_pages = self.host.is_some();
+        let only_text = self
+            .host
+            .as_ref()
+            .is_some_and(|host| host.holds_only_text(cx));
+        let fits = |item: &Item| !only_text || item.command.is_text();
         let database = self.chosen_database(cx);
         let has_text = self.chosen.is_none() && !self.selection.is_cursor();
         let callout = self.targets().into_iter().any(|block| {
@@ -1295,6 +1419,7 @@ impl Editor {
             | MenuKind::Web(_)
             | MenuKind::Synced(_)
             | MenuKind::Language(_)
+            | MenuKind::Spelling(..)
             | MenuKind::Pasted(_) => Items::Commands(search(about_block, query)),
             MenuKind::Commands(_) => {
                 let items = insert_items()
@@ -1311,7 +1436,7 @@ impl Editor {
                     .chain(action_items())
                     .chain(page_actions().into_iter().filter(|_| has_pages))
                     .chain(color_items());
-                Items::Commands(search(items.collect(), query))
+                Items::Commands(search(items.filter(fits).collect(), query))
             }
             MenuKind::Actions => {
                 let shown = database.map(|(block, role)| match role {
@@ -1341,7 +1466,7 @@ impl Editor {
                     .chain(action_items())
                     .chain(page_actions().into_iter().filter(|_| has_pages))
                     .chain(color_items());
-                Items::Commands(search(items.collect(), query))
+                Items::Commands(search(items.filter(fits).collect(), query))
             }
             MenuKind::Colors => Items::Commands(search(color_items().collect(), query)),
             MenuKind::Emoji { asked_for, .. } => {
@@ -1349,12 +1474,12 @@ impl Editor {
                 let is_search =
                     query.starts_with(|char: char| char.is_alphabetic()) && !query.contains(' ');
                 if asked_for && query.is_empty() || is_search {
-                    Items::Emojis(find_emojis(query))
+                    Items::Emojis(custom.into_iter().chain(known(query)).collect())
                 } else {
                     Items::Emojis(Vec::new())
                 }
             }
-            MenuKind::Icon(_) => Items::Emojis(find_emojis(query)),
+            MenuKind::Icon(_) | MenuKind::Reaction => Items::Emojis(known(query).collect()),
         };
         menu.highlighted = 0;
         menu.scroll_to_highlighted();
@@ -1426,6 +1551,21 @@ impl Editor {
                 )
             }
             MenuKind::Pasted(at) => Some(pasted_items(at)),
+            MenuKind::Spelling(from, to) => {
+                let words = self.suggestions.iter().map(|word| Item {
+                    group: "Spelling",
+                    ..action(word, "", "✓", "", Command::Correct(from, to, word.clone()))
+                });
+                let learn = |label, words, symbol, for_good| {
+                    action(label, words, symbol, "", Command::Learn(from, to, for_good))
+                };
+                let more = [
+                    learn("Add to dictionary", "learn", "+", true),
+                    learn("Ignore", "skip", "⊘", false),
+                    action("More actions", "block", "⋯", "", Command::MoreActions),
+                ];
+                Some(words.chain(more).collect())
+            }
             MenuKind::Commands(_)
             | MenuKind::Emoji { .. }
             | MenuKind::Pages { .. }
@@ -1435,6 +1575,7 @@ impl Editor {
             | MenuKind::MoveTo
             | MenuKind::LinkDatabase
             | MenuKind::Icon(_)
+            | MenuKind::Reaction
             | MenuKind::Actions
             | MenuKind::Colors => None,
         };
@@ -1484,6 +1625,9 @@ impl Editor {
         };
         if let Some(kind) = kind {
             return self.open_menu(kind, MenuPlace::Block(id), cx);
+        }
+        if self.open_spelling(event.position, cx) {
+            return;
         }
         let is_selected = self.chosen.is_some() && self.is_chosen(row)
             || !self.selection.is_cursor() && self.targets().contains(&block);
@@ -1590,12 +1734,23 @@ impl Editor {
                 let Some(emoji) = emojis.get(menu.highlighted) else {
                     return;
                 };
-                let icon: Arc<str> = emoji.as_str().into();
-                if let MenuKind::Icon(block) = menu.kind {
+                let icon: Arc<str> = match emoji {
+                    Choice::Known(emoji) => emoji.as_str().into(),
+                    Choice::Custom { name, hash } => {
+                        let (name, hash) = (name.clone(), hash.clone());
+                        let style = self.typing_style(&(typed.start..typed.start));
+                        let text = RichText::mention(Mention::Emoji { name, hash }, &style);
+                        self.replace(typed, vec![text], EditKind::Other, window, cx);
+                        return;
+                    }
+                };
+                if menu.kind == MenuKind::Reaction {
+                    self.comment_on(Some(icon), window, cx);
+                } else if let MenuKind::Icon(block) = menu.kind {
                     self.set_icon(block, &icon, window, cx);
                 } else {
                     let style = self.typing_style(&(typed.start..typed.start));
-                    let text = tars_core::RichText::styled(&icon, &style);
+                    let text = RichText::styled(&icon, &style);
                     self.replace(typed, vec![text], EditKind::Other, window, cx);
                 }
             }
@@ -1668,6 +1823,11 @@ impl Editor {
             Command::CopySynced(id) => self.copy_synced(id, window, cx),
             Command::Unsync(id) => self.unsync(id, window, cx),
             Command::PastedAs(from, new) => self.turn_pasted_into(from, new, window, cx),
+            Command::Correct(from, to, word) => self.correct(from..to, &word, window, cx),
+            Command::Learn(from, to, for_good) => self.learn_word(&(from..to), for_good, cx),
+            Command::MoreActions => self.open_actions(cx),
+            Command::Comment => self.comment_on(None, window, cx),
+            Command::PickReaction => self.open_menu_for_targets(MenuKind::Reaction, cx),
             Command::TurnIntoPage => self.turn_into_page(&TurnIntoPage, window, cx),
             Command::PickPage => {
                 let at = MenuPlace::Text(self.selection.head);
@@ -1873,7 +2033,12 @@ impl Editor {
                 );
             }
             let row = self
-                .menu_row(index, index == menu.highlighted, cx)
+                .menu_row(
+                    index,
+                    item.label.clone().into(),
+                    index == menu.highlighted,
+                    cx,
+                )
                 .px_2()
                 .py(px(5.))
                 .gap_2()
@@ -1891,7 +2056,7 @@ impl Editor {
                         .truncate()
                         .text_size(rems(0.75))
                         .text_color(self.style.muted)
-                        .child(item.keys.clone()),
+                        .children(crate::shown_keys(&item.keys, cx)),
                 );
             rows.push(row.into_any_element());
         }
@@ -1908,9 +2073,19 @@ impl Editor {
     }
 
     /// Something in a menu that can be highlighted and clicked.
-    fn menu_row(&self, index: usize, is_highlighted: bool, cx: &Context<Self>) -> Stateful<Div> {
+    fn menu_row(
+        &self,
+        index: usize,
+        name: SharedString,
+        is_highlighted: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         div()
             .id(("menu-item", index))
+            .role(Role::MenuItem)
+            .aria_label(name)
+            // The keys stay with the text while a menu is open.
+            .when(is_highlighted, |row| row.aria_active_descendant())
             .flex()
             .flex_none()
             .items_center()
@@ -1976,11 +2151,23 @@ impl Editor {
         let start = row * EMOJI_COLUMNS;
         let cells = emojis.iter().enumerate().skip(start).take(EMOJI_COLUMNS);
         line.children(cells.map(|(index, emoji)| {
-            self.menu_row(index, index == menu.highlighted, cx)
+            let name = match emoji {
+                Choice::Known(emoji) => emoji.name().into(),
+                Choice::Custom { name, .. } => SharedString::from(name.clone()),
+            };
+            let cell = self
+                .menu_row(index, name, index == menu.highlighted, cx)
                 .size(rems(EMOJI_CELL))
                 .justify_center()
-                .text_size(rems(1.25))
-                .child(emoji.as_str())
+                .text_size(rems(1.25));
+            match emoji {
+                Choice::Known(emoji) => cell.child(emoji.as_str()),
+                Choice::Custom { hash, .. } => {
+                    let path = self.host.as_ref().and_then(|host| host.file_path(hash));
+                    let picture = path.map(|path| img(path).size(rems(1.25)));
+                    cell.children(picture)
+                }
+            }
         }))
     }
 
@@ -2045,6 +2232,11 @@ impl Editor {
                 .child(button("toolbar-link").px_2().child("Link").on_click(
                     cx.listener(|this, _, window, cx| this.edit_link(&EditLink, window, cx)),
                 ))
+                .children(self.host.is_some().then(|| {
+                    button("toolbar-comment").px_2().child("Comment").on_click(
+                        cx.listener(|this, _, window, cx| this.comment_on(None, window, cx)),
+                    )
+                }))
                 .child(
                     button("toolbar-color")
                         .px_2()

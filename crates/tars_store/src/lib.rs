@@ -3,19 +3,28 @@
 //! This is the only crate that touches SQL. See the `sqlite-migrations` skill
 //! before changing the schema.
 
+mod comments;
 mod data;
 mod database;
 mod error;
 mod files;
+mod history;
+mod import;
 mod migrations;
 mod search;
 mod store;
 mod synced;
+mod times;
+mod vault;
 
 pub use data::StoredDatabase;
-pub use database::{Database, LibraryData};
+pub use database::{CustomEmoji, Database, LibraryData};
 pub use error::{Result, StoreError};
 pub use files::Files;
+pub use history::PageVersion;
+pub use import::{NewPage, NewPageKind, NewPages};
 pub use search::{SearchHit, SearchOrder, SearchQuery};
 pub use store::Store;
 pub use synced::{ChangedPage, Copies, Saved};
+pub use times::{Due, ScheduleRun};
+pub use vault::{CannotLock, Vault};

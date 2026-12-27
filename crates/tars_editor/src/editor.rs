@@ -9,10 +9,12 @@ mod drawings;
 mod media;
 mod menu;
 mod mouse;
+mod notes;
 mod pages;
 mod places;
 mod players;
 mod resize;
+mod spoken;
 mod tables;
 mod view;
 
@@ -27,21 +29,21 @@ use std::{
 
 use gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, Pixels,
-    Point, ScrollHandle, SharedString, Size, Subscription, Task, Window, px,
+    Point, RenderImage, ScrollHandle, SharedString, Size, Subscription, Task, Window, px,
 };
 use tars_core::{
-    Block, BlockId, Change, Crop, Document, Edit, EditKind, FileHash, Mark, Mention, PageLink,
-    Position, RichText, Row, Selection, Shortcut, StoredFile, Style, SyncId, Tag, TextKind, Tint,
-    is_safe_link, normalize_link,
+    About, Block, BlockId, Change, CommentId, Crop, Document, Edit, EditKind, FileHash, Mark,
+    Mention, PageLink, Position, RichText, Row, Selection, Shortcut, StoredFile, Style, SyncId,
+    Tag, TextKind, Tint, is_safe_link, normalize_link,
 };
 
-pub(crate) use self::drawings::{DrawnEquation, EquationResult};
 use self::{
     blocks::Chosen,
     drawings::Drawings,
     media::Waiting,
     menu::Menu,
     mouse::Drag,
+    notes::Spelling,
     pages::{Find, Target},
     players::{PdfView, Playback},
     resize::Resized,
@@ -51,11 +53,16 @@ pub use self::{
     cards::{Ask, Heading, Question},
     drawings::{DrawnPicture, equation_preview, to_image},
     media::size_label,
+    notes::{BlockComments, CommentMarks, DateRequest},
+};
+pub(crate) use self::{
+    drawings::{DrawnEquation, EquationResult},
+    notes::is_over,
 };
 use crate::{
     actions::*,
     host::{Failure, PageHost, WebPage},
-    layout::{BlockLayout, Look, Source, Spot},
+    layout::{BlockLayout, Draw, Look, Overlay, Source, Spot},
     movement,
     style::EditorStyle,
 };
@@ -106,8 +113,21 @@ pub enum EditorEvent {
     },
     /// The user followed a link to a page.
     OpenPage(PageLink),
+    /// The user held Ctrl, as in a browser.
+    OpenPageInTab(PageLink),
     /// The user clicked a tag.
     OpenTag(Tag),
+    /// The user wants to comment on something, or to react to it. The text that
+    /// it is about has the ID already.
+    Comment {
+        id: CommentId,
+        about: About,
+        reaction: Option<Arc<str>>,
+    },
+    /// The user clicked something with this comment.
+    OpenComment(CommentId),
+    /// The user clicked a date.
+    EditDate(DateRequest),
     /// The cursor moved up from the first line.
     LeftTop,
 }
@@ -185,6 +205,12 @@ pub struct Editor {
     /// Whether the user is typing here, and not only looking.
     cursor_active: bool,
     find: Option<Find>,
+    comments: CommentMarks,
+    spelling: Spelling,
+    /// For the word that the spelling menu is about.
+    suggestions: Vec<String>,
+    /// Pictures of custom emoji on the page.
+    emoji: HashMap<FileHash, Arc<RenderImage>>,
     last_tint: Option<Tint>,
     sort_checked: bool,
     cursor_visible: bool,
@@ -265,6 +291,10 @@ impl Editor {
             web_shown: true,
             cursor_active: false,
             find: None,
+            comments: CommentMarks::default(),
+            spelling: Spelling::default(),
+            suggestions: Vec::new(),
+            emoji: HashMap::new(),
             last_tint: None,
             sort_checked: false,
             cursor_visible: false,
@@ -297,6 +327,9 @@ impl Editor {
         self.menu = None;
         self.reveal = false;
         self.find = None;
+        self.comments = CommentMarks::default();
+        self.forget_spelling();
+        self.emoji.clear();
         self.forget_places();
         self.list.reset(self.items.len());
         self.estimate_heights();
@@ -890,18 +923,29 @@ impl Editor {
             struck: done,
         };
         let text = self.document.text(block)?;
-        let draw = |source: &Arc<str>, color| {
+        let equation = |source: &Arc<str>, color| {
             self.drawings
                 .equation(source, false, metrics.font_size, color, window)
         };
+        let emoji = |hash: &FileHash| self.drawn_emoji(hash, metrics.font_size);
+        let overlay = Overlay {
+            marked,
+            wrong: &self.misspelled(block),
+            comments: &self.comments.text,
+            now: self.host.as_ref().map(|host| host.now()),
+        };
+        let draw = Draw {
+            equation: &equation,
+            emoji: &emoji,
+        };
         Some(Source::new(
             text,
-            marked,
+            &overlay,
             look,
             &self.style,
             metrics,
             window,
-            draw,
+            &draw,
         ))
     }
 
@@ -1026,7 +1070,11 @@ impl Editor {
                 let at = Position::new(*block, offset);
                 return Some(Target::Equation(at, source.clone()));
             }
-            Some(Mention::Date { .. }) | None => {}
+            Some(Mention::Date { .. }) => {
+                let at = Position::new(*block, offset);
+                return self.can_edit().then_some(Target::Date(at));
+            }
+            Some(Mention::Emoji { .. }) | None => {}
         }
         let (_, link) = text.link_at(offset)?;
         match link.parse() {

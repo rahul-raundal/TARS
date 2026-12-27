@@ -5,6 +5,7 @@ mod cards;
 mod cell;
 mod cell_editor;
 mod chart;
+mod csv_form;
 mod filters;
 mod form;
 mod formula;
@@ -28,7 +29,7 @@ use std::{
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, DismissEvent, Entity, FocusHandle, Focusable,
-    ListAlignment, ListState, MouseButton, MouseMoveEvent, Pixels, Point, ScrollHandle,
+    ListAlignment, ListState, MouseButton, MouseMoveEvent, Pixels, Point, Role, ScrollHandle,
     SharedString, Subscription, Task, WeakEntity, Window, anchored, canvas, deferred, div,
     prelude::*, px,
 };
@@ -57,7 +58,7 @@ use self::{
     timeline::TimelineState,
 };
 pub(crate) use self::{
-    cell::{Lines, checkbox, render_value, type_icon},
+    cell::{Lines, checkbox, popup_box, render_value, type_icon},
     cell_editor::{CellEditor, CellEvent},
     filters::{FilterChanged, FilterForm},
     formula::{FormulaPlace, open_formula},
@@ -558,7 +559,7 @@ impl DatabaseView {
             return;
         };
         let note = self.library.read(cx).note(row);
-        let is_gone = note.is_none_or(|note| note.deleted_at.is_some());
+        let is_gone = note.is_none_or(|note| !note.is_listed());
         if is_gone || self.shown_rows().contains(&row) {
             return;
         }
@@ -1156,10 +1157,15 @@ impl DatabaseView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let (rows, properties) = self.grid(cx);
         let Some((row, property)) = self.selected else {
+            // The first arrow only gets to the first cell.
+            if let (Some(row), Some(property)) = (rows.first(), properties.first()) {
+                self.selected = Some((*row, *property));
+                cx.notify();
+            }
             return;
         };
-        let (rows, properties) = self.grid(cx);
         // The properties of one row are below each other.
         let (across, down) = match self.place {
             Place::Row(_) => (across + down, 0),
@@ -1212,7 +1218,10 @@ impl DatabaseView {
     ) {
         self.close_popup(window, cx);
         self.focus.focus(window, cx);
-        let menu = PopupMenu::build(window, cx, build);
+        let menu = PopupMenu::build(window, cx, |menu, window, cx| {
+            let menu = menu.max_h(window.viewport_size().height * 0.9);
+            build(menu, window, cx)
+        });
         window.focus(&menu.focus_handle(cx), cx);
         let closed = cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
             this.popup = None;
@@ -1395,6 +1404,9 @@ impl Render for DatabaseView {
                 Place::Page => area.size_full().min_h_0(),
                 Place::Inline | Place::Row(_) => area.w_full(),
             })
+            .id("database")
+            .role(Role::Group)
+            .aria_label("Database")
             .key_context(actions::DATABASE)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SelectUp, window, cx| {
@@ -1418,13 +1430,24 @@ impl Render for DatabaseView {
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
-                if this.has_keys(window, cx) {
+                if !this.has_keys(window, cx) {
+                    return;
+                }
+                if this.grid(cx).0.is_empty() {
+                    // On to the next card, as there are no cells.
+                    window.focus_next(cx);
+                } else {
                     this.move_selection(1, 0, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
-                if this.has_keys(window, cx) {
+                if !this.has_keys(window, cx) {
+                    return;
+                }
+                if this.selected.is_some() {
                     this.move_selection(-1, 0, window, cx);
+                } else {
+                    window.focus_prev(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ExtendUp, window, cx| {

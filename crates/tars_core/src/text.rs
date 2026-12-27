@@ -2,7 +2,7 @@ use std::{borrow::Cow, fmt, ops::Range, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{MENTION, Mention, Tint};
+use crate::{CommentId, MENTION, Mention, Tint};
 
 /// Formatting that is either on or off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +66,8 @@ pub struct Style {
     pub link: Option<Arc<str>>,
     /// What the text stands for, if it is made of [`MENTION`] characters.
     pub mention: Option<Mention>,
+    /// The comment about it.
+    pub comment: Option<CommentId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,6 +252,9 @@ impl RichText {
                 .clone()
                 .filter(|link| after.is_some_and(|after| after.link.as_ref() == Some(link))),
             mention: None,
+            comment: before
+                .comment
+                .filter(|comment| after.is_some_and(|after| after.comment == Some(*comment))),
         }
     }
 
@@ -311,6 +316,8 @@ struct StoredFormat {
     link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mention: Option<Mention>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comment: Option<CommentId>,
 }
 
 /// Stored formatting did not fit its text.
@@ -330,6 +337,7 @@ impl From<RichText> for StoredText {
                 color: style.tint,
                 link: style.link.as_deref().map(str::to_owned),
                 mention: style.mention.clone(),
+                comment: style.comment,
             })
             .collect();
         Self {
@@ -362,6 +370,7 @@ impl TryFrom<StoredText> for RichText {
                 tint: format.color,
                 link: format.link.map(Arc::from),
                 mention: format.mention,
+                comment: format.comment,
                 ..Style::default()
             };
             for mark in format.marks {

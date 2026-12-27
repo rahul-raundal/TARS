@@ -345,6 +345,7 @@ impl Editor {
                 } else {
                     "icons/play.svg"
                 },
+                if is_playing { "Pause" } else { "Play" },
                 false,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -358,6 +359,11 @@ impl Editor {
                     "icons/volume-x.svg"
                 } else {
                     "icons/volume-2.svg"
+                },
+                if state.is_muted {
+                    "Turn the sound on"
+                } else {
+                    "Turn the sound off"
                 },
                 false,
             )
@@ -488,7 +494,7 @@ impl Editor {
                 .items_center()
                 .justify_center()
                 .child(
-                    self.icon_button(("big-play", row), "icons/play.svg", false)
+                    self.icon_button(("big-play", row), "icons/play.svg", "Play", false)
                         .size(px(48.))
                         .rounded_full()
                         .bg(self.style.popover)

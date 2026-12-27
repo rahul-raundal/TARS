@@ -228,7 +228,31 @@ Still to try by hand: dragging calendar cards, timeline bars and form questions 
 - Export followed by import keeps everything the format supports, and lists what it can't.
 - A clean Windows PC can install, update and uninstall without losing notes.
 
-A signed installer needs a code-signing certificate, which costs money. Without one, Windows shows a SmartScreen warning.
+**Decided, 2026-12-26:**
+- Spell check and search inside PDFs are built.
+- Tars stays in the tray when its last window closes, unless that is turned off.
+- The installer isn't signed, because a certificate costs money, so Windows shows a SmartScreen warning. Tars never looks for updates. A newer installer is run by hand.
+
+**Status, 2026-12-26:** built. Tests cover locking notes and changing the password, versions, comments, reminders, repeating templates, automations, tabs, shortcuts, the toolbar, own emoji, spelling, search in everyday words and inside PDFs, and using the window with keys alone. The first exit check passes as a test: notes and databases are exported, imported again and compared, and what is lost is listed.
+
+The new screens have been looked at in the real window, most in the dark look and some in the light one. Printing opened its preview there. Windows' accessibility interface reads the sidebar, lists, text and tables of the running app.
+
+The second exit check passes on the PC that Tars is developed on, 2026-12-27. The installer (28 MB, made with Inno Setup 6.7.4) installed Tars without an administrator, updated it while it was open, refused to go back to an older version, and uninstalled it. A folder with 93 pages was identical afterwards. A PC that never had developer tools on it is still to try.
+
+Tars also compiles on Linux, but its window was never opened there. PDF export, video and sound, web pages, pasting formatted text, spell check, the tray, notifications and an installer are missing on Linux. A Linux version would be a phase of its own.
+
+Known limits:
+- A forgotten password can't be recovered. Files attached to a locked note aren't encrypted, and older backups can still hold its text.
+- Versions don't keep the properties of a row, or the settings of a database.
+- Reminders and automations need Tars to run. It doesn't start with Windows.
+- Scanned PDFs have no text to search, and Hindi PDFs work only in part.
+- Words are only checked in languages that Windows has a dictionary for, and only in Latin script.
+- A PDF file is made for one note at a time and needs Microsoft Edge.
+- Exporting a folder or everything leaves out locked and archived notes, and says how many.
+- An import doesn't download pictures from the web, and relations from Notion arrive as text.
+- Tabs are not remembered after Tars quits.
+
+Still to try by hand: the real tray icon, notifications and the quick note keys, a real printer, a real export from Notion, Obsidian and Word, and listening with Narrator or NVDA.
 
 ---
 

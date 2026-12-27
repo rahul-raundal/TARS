@@ -129,8 +129,12 @@ impl Library {
         self.store.files().path(hash)
     }
 
+    /// Where the notes are.
+    pub(crate) fn data_folder(&self) -> PathBuf {
+        self.store.folder().to_owned()
+    }
+
     /// The folder for what websites store on this computer.
-    #[cfg(windows)]
     pub(crate) fn web_folder(&self) -> PathBuf {
         self.store.folder().join("web")
     }
@@ -289,7 +293,7 @@ pub(crate) fn open_file(library: &Entity<Library>, file: &StoredFile, cx: &mut A
 }
 
 /// Where files are usually saved.
-fn downloads() -> std::path::PathBuf {
+pub(crate) fn downloads() -> std::path::PathBuf {
     let home = std::env::home_dir().unwrap_or_default();
     let downloads = home.join("Downloads");
     if downloads.is_dir() { downloads } else { home }

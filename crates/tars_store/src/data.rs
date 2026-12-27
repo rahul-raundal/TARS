@@ -9,13 +9,14 @@ use rusqlite::{Connection, params, types::ValueRef};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tars_core::{NoteSummary, PageId, PropertyId};
 use tars_data::{
-    CellChange, Dependencies, Edit, Layout, OnPage, Property, PropertyKind, RowValues, Schema,
-    SubItems, Value, View,
+    Automation, CellChange, Dependencies, Edit, Layout, OnPage, Property, PropertyKind,
+    RepeatingTemplate, RowValues, Schema, SubItems, Value, View,
 };
 
 use crate::{
     Database, Result,
     database::{read_id, read_time, write_content, write_note},
+    times::add_reminder,
 };
 
 /// Of the JSON in this file. Anything that this version can't read needs a new
@@ -43,14 +44,20 @@ struct Settings {
     dependencies: Option<Dependencies>,
     #[serde(skip_serializing_if = "Option::is_none")]
     template: Option<PageId>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    repeats: Vec<RepeatingTemplate>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    automations: Vec<Automation>,
 }
 
 impl Settings {
-    const fn of(schema: &Schema) -> Self {
+    fn of(schema: &Schema) -> Self {
         Self {
             sub_items: schema.sub_items,
             dependencies: schema.dependencies,
             template: schema.template,
+            repeats: schema.repeats.clone(),
+            automations: schema.automations.clone(),
         }
     }
 }
@@ -119,6 +126,8 @@ pub(crate) fn read_all(connection: &Connection) -> Result<Vec<StoredDatabase>> {
                     sub_items: settings.sub_items,
                     dependencies: settings.dependencies,
                     template: settings.template,
+                    repeats: settings.repeats,
+                    automations: settings.automations,
                     ..Schema::default()
                 },
                 source: match row.get_ref(5)? {
@@ -289,13 +298,21 @@ fn write_cells(connection: &Connection, cells: &[CellChange]) -> Result<()> {
     )?;
     let mut remove = connection
         .prepare_cached("DELETE FROM property_values WHERE page_id = ?1 AND property_id = ?2")?;
+    let mut forget =
+        connection.prepare_cached("DELETE FROM reminders WHERE page_id = ?1 AND source_id = ?2")?;
     for cell in cells {
         let row = cell.row.to_string();
         let property = cell.property.to_string();
         match &cell.value {
             Some(value) => save.execute(params![row, property, to_json(value)?])?,
-            None => remove.execute([row, property])?,
+            None => remove.execute([&row, &property])?,
         };
+        forget.execute([&row, &property])?;
+        if let Some(Value::Date(date)) = &cell.value
+            && let Some(at) = date.reminder()
+        {
+            add_reminder(connection, &row, &property, at)?;
+        }
     }
     Ok(())
 }
@@ -304,12 +321,7 @@ impl Database {
     /// Turns a page into a database.
     pub fn create_database(&mut self, page: PageId, schema: &Schema) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        transaction.execute(
-            "INSERT INTO databases (page_id, next_number) VALUES (?1, 1)
-             ON CONFLICT (page_id) DO NOTHING",
-            [page.to_string()],
-        )?;
-        write_schema(&transaction, page, &Schema::default(), schema)?;
+        write_database(&transaction, page, schema)?;
         transaction.commit()?;
         Ok(())
     }
@@ -395,7 +407,7 @@ impl Database {
         let transaction = self.connection.transaction()?;
         for (note, values) in rows {
             write_note(&transaction, note)?;
-            write_content(&transaction, note.id, &note.title, &[])?;
+            write_content(&transaction, &self.keys, note.id, &note.title, &[])?;
             write_row(&transaction, database, note.id, values)?;
         }
         transaction.commit()?;
@@ -467,7 +479,16 @@ impl Database {
     }
 }
 
-fn write_row(
+pub(crate) fn write_database(connection: &Connection, page: PageId, schema: &Schema) -> Result<()> {
+    connection.execute(
+        "INSERT INTO databases (page_id, next_number) VALUES (?1, 1)
+         ON CONFLICT (page_id) DO NOTHING",
+        [page.to_string()],
+    )?;
+    write_schema(connection, page, &Schema::default(), schema)
+}
+
+pub(crate) fn write_row(
     connection: &Connection,
     database: PageId,
     page: PageId,
@@ -597,6 +618,7 @@ mod tests {
                 Value::Date(DateValue {
                     start: moment,
                     end: Some(moment.date.into()),
+                    remind: None,
                 }),
             ),
             (PropertyType::Checkbox, Value::Checked),

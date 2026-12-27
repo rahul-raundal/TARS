@@ -1,15 +1,16 @@
 //! Shaped text of one block, and where each character is.
 
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
     App, Bounds, Corners, Font, FontStyle, FontWeight, Hsla, Pixels, Point, SharedString, Size,
     StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, point, px, size,
 };
-use tars_core::{MENTION, Mark, Mention, RichText, Tint};
+use jiff::civil::DateTime;
+use tars_core::{CommentId, FileHash, MENTION, Mark, Mention, RichText, Tint};
 
 use crate::{
-    editor::{DrawnEquation, EquationResult},
+    editor::{DrawnEquation, EquationResult, is_over},
     movement,
     style::EditorStyle,
 };
@@ -87,12 +88,35 @@ fn written(mention: &Mention) -> String {
         Mention::Page { title, .. } => format!("📄\u{a0}{title}"),
         Mention::Web { title, .. } => format!("🔗\u{a0}{title}"),
         Mention::Equation { source } => format!("⚠\u{a0}{source}"),
-        Mention::NoPage { .. } | Mention::Date { .. } | Mention::Tag(_) => {
+        Mention::Date {
+            label,
+            remind: Some(_),
+            ..
+        } => format!("⏰\u{a0}{label}"),
+        Mention::NoPage { .. } | Mention::Date { .. } | Mention::Tag(_) | Mention::Emoji { .. } => {
             mention.shown().into_owned()
         }
     };
     // Each line of the text is laid out by itself, so a title can't have two.
     shown.replace(['\n', '\r'], " ")
+}
+
+/// What is drawn on a text without being a part of it.
+pub(crate) struct Overlay<'a> {
+    /// The text an input method is still working on.
+    pub(crate) marked: Option<Range<usize>>,
+    /// Words that no dictionary has, in order.
+    pub(crate) wrong: &'a [Range<usize>],
+    /// The comments that are shown.
+    pub(crate) comments: &'a HashSet<CommentId>,
+    /// To tell which reminders are over.
+    pub(crate) now: Option<DateTime>,
+}
+
+/// Draws the pictures in a line of text.
+pub(crate) struct Draw<'a> {
+    pub(crate) equation: &'a dyn Fn(&Arc<str>, Hsla) -> EquationResult,
+    pub(crate) emoji: &'a dyn Fn(&FileHash) -> Option<Rc<DrawnEquation>>,
 }
 
 /// Everything needed to shape a block, once its width is known.
@@ -109,18 +133,16 @@ pub(crate) struct Source {
 pub(crate) type Colors<'a> = &'a [(Range<usize>, Hsla)];
 
 impl Source {
-    /// `marked` is the text an input method is still working on. `draw` draws
-    /// the equations in a line.
     pub(crate) fn new(
         text: &RichText,
-        marked: Option<Range<usize>>,
+        overlay: &Overlay<'_>,
         look: Look,
         style: &EditorStyle,
         metrics: &Metrics,
         window: &Window,
-        draw: impl Fn(&Arc<str>, Hsla) -> EquationResult,
+        draw: &Draw<'_>,
     ) -> Self {
-        let marked = marked.unwrap_or(0..0);
+        let marked = overlay.marked.clone().unwrap_or(0..0);
         let mut runs = Vec::new();
         let mut shown = String::with_capacity(text.len());
         let mut written_out = Vec::new();
@@ -134,11 +156,16 @@ impl Source {
                 };
                 let equation = match mention {
                     Mention::Equation { source } => {
-                        let drawn = draw(source, color);
+                        let drawn = (draw.equation)(source, color);
                         has_failed = drawn.is_err();
                         drawn.ok()
                     }
-                    _ => None,
+                    Mention::Emoji { hash, .. } => (draw.emoji)(hash),
+                    Mention::Page { .. }
+                    | Mention::NoPage { .. }
+                    | Mention::Date { .. }
+                    | Mention::Tag(_)
+                    | Mention::Web { .. } => None,
                 };
                 let mention = match &equation {
                     // Spaces as wide as the equation, which is drawn over them.
@@ -194,18 +221,41 @@ impl Source {
                     underline = true;
                     color = style.muted;
                 }
-                Some(Mention::Date { .. }) if run.tint.is_none() => color = style.muted,
+                Some(Mention::Date {
+                    date, time, remind, ..
+                }) if run.tint.is_none() => {
+                    let now = overlay.now;
+                    color = if now.is_some_and(|now| is_over(*date, *time, *remind, now)) {
+                        style.danger
+                    } else if remind.is_some() {
+                        style.accent
+                    } else {
+                        style.muted
+                    };
+                }
                 Some(Mention::Tag(_)) if run.tint.is_none() => color = style.accent,
                 Some(Mention::Web { .. }) => {
                     underline = true;
                     line_color = Some(style.border);
                 }
                 Some(Mention::Equation { .. }) if has_failed => color = style.danger,
-                Some(Mention::Date { .. } | Mention::Tag(_) | Mention::Equation { .. }) | None => {}
+                Some(
+                    Mention::Date { .. }
+                    | Mention::Tag(_)
+                    | Mention::Equation { .. }
+                    | Mention::Emoji { .. },
+                )
+                | None => {}
             }
             if run.link.is_some() {
                 color = style.link;
                 underline = true;
+            }
+            let has_comment = run
+                .comment
+                .is_some_and(|comment| overlay.comments.contains(&comment));
+            if has_comment {
+                background_color = Some(style.comment);
             }
             let struck = look.struck || run.marks.has(Mark::Strikethrough);
             let strikethrough = struck.then(|| StrikethroughStyle {
@@ -213,24 +263,30 @@ impl Source {
                 color: Some(color),
             });
 
-            let cuts = [
-                range.start,
-                marked.start.clamp(range.start, range.end),
-                marked.end.clamp(range.start, range.end),
-                range.end,
-            ];
+            let mut cuts = vec![range.start, range.end];
+            for edge in overlay.wrong.iter().chain([&marked]) {
+                cuts.push(edge.start.clamp(range.start, range.end));
+                cuts.push(edge.end.clamp(range.start, range.end));
+            }
+            cuts.sort_unstable();
             for part in cuts.windows(2).filter(|part| part[0] < part[1]) {
                 let is_marked = marked.contains(&part[0]);
+                let is_wrong = overlay.wrong.iter().any(|word| word.contains(&part[0]));
+                let line = UnderlineStyle {
+                    thickness: px(1.),
+                    color: if is_wrong {
+                        Some(style.danger)
+                    } else {
+                        line_color.or(Some(color))
+                    },
+                    wavy: is_wrong,
+                };
                 runs.push(TextRun {
                     len: to_shown(&written_out, part[1]) - to_shown(&written_out, part[0]),
                     font: font.clone(),
                     color,
                     background_color,
-                    underline: (underline || is_marked).then(|| UnderlineStyle {
-                        thickness: px(1.),
-                        color: line_color.or(Some(color)),
-                        wavy: false,
-                    }),
+                    underline: (underline || is_marked || is_wrong).then_some(line),
                     strikethrough,
                 });
             }

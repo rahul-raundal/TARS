@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
-use tars_core::{Level, NoteSort, TextKind};
+use tars_core::{Level, NoteSort, PageId, TextKind};
 use tars_graph::GraphSettings;
+
+use crate::shortcuts::ChosenKeys;
 
 /// Where the settings are kept in the database.
 pub(crate) const KEY: &str = "app";
@@ -39,6 +41,20 @@ pub(crate) struct Settings {
     pub local_graph: GraphSettings,
     pub local_graph_open: bool,
     pub local_graph_width: f32,
+    /// Locked notes close after this long without anyone using Tars. 0 is never.
+    pub lock_after_minutes: u16,
+    /// Whether Tars goes on beside the clock when its last window closes.
+    pub stay_in_tray: bool,
+    pub told_about_tray: bool,
+    /// The keys that open a quick note from any app.
+    pub quick_note_keys: Option<String>,
+    /// Whether they always start a new note.
+    pub quick_note_is_new: bool,
+    pub last_quick_note: Option<PageId>,
+    pub check_spelling: bool,
+    /// The buttons at the top of the window.
+    pub toolbar: Vec<ToolbarButton>,
+    pub shortcuts: ChosenKeys,
 }
 
 impl Default for Settings {
@@ -62,6 +78,15 @@ impl Default for Settings {
             local_graph: GraphSettings::default(),
             local_graph_open: false,
             local_graph_width: 300.,
+            lock_after_minutes: 15,
+            stay_in_tray: true,
+            told_about_tray: false,
+            quick_note_keys: Some("win-shift-n".into()),
+            quick_note_is_new: false,
+            last_quick_note: None,
+            check_spelling: true,
+            toolbar: ToolbarButton::USUAL.into(),
+            shortcuts: ChosenKeys::new(),
         }
     }
 }
@@ -102,6 +127,58 @@ impl ThemeChoice {
             Self::System => "Same as Windows",
             Self::Light => "Light",
             Self::Dark => "Dark",
+        }
+    }
+}
+
+/// A button that the user can put at the top of the window. They are shown in
+/// this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ToolbarButton {
+    NotesView,
+    Attachments,
+    LocalGraph,
+    Theme,
+    Print,
+    NewTab,
+    Search,
+    NewNote,
+    Templates,
+}
+
+impl ToolbarButton {
+    pub(crate) const ALL: [Self; 9] = [
+        Self::NotesView,
+        Self::Attachments,
+        Self::LocalGraph,
+        Self::Theme,
+        Self::Print,
+        Self::NewTab,
+        Self::Search,
+        Self::NewNote,
+        Self::Templates,
+    ];
+    const USUAL: [Self; 6] = [
+        Self::NotesView,
+        Self::Attachments,
+        Self::LocalGraph,
+        Self::Search,
+        Self::NewNote,
+        Self::Templates,
+    ];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::NotesView => "List or gallery",
+            Self::Attachments => "Attachments",
+            Self::LocalGraph => "Graph around this note",
+            Self::Theme => "Light or dark",
+            Self::Print => "Print",
+            Self::NewTab => "New tab",
+            Self::Search => "Search",
+            Self::NewNote => "New note",
+            Self::Templates => "New note from a template",
         }
     }
 }

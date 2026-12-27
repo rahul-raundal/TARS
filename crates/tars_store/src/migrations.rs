@@ -15,6 +15,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0004_files_and_synced_blocks.sql"),
     include_str!("../migrations/0005_databases.sql"),
     include_str!("../migrations/0006_templates_and_linked_databases.sql"),
+    include_str!("../migrations/0007_history_locks_and_comments.sql"),
 ];
 
 const BACKUPS_TO_KEEP: usize = 3;
@@ -390,6 +391,65 @@ mod tests {
             ),
             r#"|9|6|{"v":1,"text":"नोट"}"#
         );
+        assert_eq!(count(folder.path()), 1);
+    }
+
+    /// Real rows from version 6: links, files, synced blocks and a template.
+    #[test]
+    fn everything_from_the_sixth_version_is_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut connection = Connection::open_in_memory().unwrap();
+        run_list(&mut connection, Path::new("unused"), &MIGRATIONS[..6]).unwrap();
+        connection
+            .execute_batch(
+                r#"INSERT INTO folders (id, name, position) VALUES ('f', 'नोट', 0);
+                INSERT INTO pages (id, folder_id, title, preview, created_at, edited_at, pinned,
+                    locked, deleted_at, parent_id, is_template) VALUES
+                    ('p', 'f', 'नोट 🙂', 'x', 1, 2, 1, 1, NULL, NULL, 0),
+                    ('t', NULL, '', '', 1, 2, 0, 0, 9, 'p', 1);
+                INSERT INTO blocks VALUES ('b', 'p', 0, 'paragraph', '{"v":7,"text":"x"}', 0);
+                INSERT INTO page_text VALUES (7, 'p', 'नोट', 'x');
+                INSERT INTO attachments VALUES (printf('%064d', 7), 10, 1, 5);
+                INSERT INTO page_tags VALUES ('p', 'work');
+                INSERT INTO databases (page_id, next_number) VALUES ('t', 3);
+                INSERT INTO settings VALUES ('theme', '"dark"');"#,
+            )
+            .unwrap();
+        run(&mut connection, folder.path()).unwrap();
+        let row =
+            |sql: &str| -> String { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            row(
+                "SELECT group_concat(concat_ws('|', id, ifnull(folder_id, '-'), title, preview,
+                     created_at, edited_at, pinned, locked, ifnull(deleted_at, '-'),
+                     ifnull(parent_id, '-'), is_template, ifnull(archived_at, '-')), ';')
+                 FROM (SELECT * FROM pages ORDER BY id)"
+            ),
+            "p|f|नोट 🙂|x|1|2|1|1|-|-|0|-;t|-|||1|2|0|0|9|p|1|-"
+        );
+        assert_eq!(
+            row(
+                "SELECT concat_ws('|', blocks.body, page_text.id, tag, next_number, value,
+                     unused_since)
+                 FROM blocks, page_text, page_tags, databases, settings, attachments"
+            ),
+            r#"{"v":7,"text":"x"}|7|work|3|"dark"|5"#
+        );
+        for table in [
+            "vaults",
+            "sealed_pages",
+            "page_versions",
+            "page_comments",
+            "reminders",
+        ] {
+            assert_eq!(
+                row(&format!("SELECT CAST(count(*) AS TEXT) FROM {table}")),
+                "0"
+            );
+        }
+        assert_eq!(count(folder.path()), 1);
+        // A second start changes nothing and makes no other backup.
+        run(&mut connection, folder.path()).unwrap();
         assert_eq!(count(folder.path()), 1);
     }
 

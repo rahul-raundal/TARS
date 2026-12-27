@@ -44,8 +44,8 @@ allow-wildcard-paths = true
 deny = [
     # Two copies of gpui cannot share types.
     { crate = "gpui", deny-multiple-versions = true },
-    # Only UI crates may use GPUI. Never add tars_core, tars_store,
-    # tars_data or tars_media.
+    # Only UI crates may use GPUI. Never add tars_core, tars_store, tars_data,
+    # tars_media, tars_system or tars_transfer.
     { crate = "gpui", wrappers = [
         "gpui-base",
         "gpui-component",

@@ -8,8 +8,8 @@ use std::{
 
 use gpui::{Context, SharedString};
 use tars_core::{
-    Block, BlockId, BlockKind, DateRange, FolderId, LinkKind, NoteSummary, OutgoingLink, PageFacts,
-    PageFileKind, PageId, SyncRole, now,
+    Block, BlockId, BlockKind, DateRange, Days, FolderId, Having, LinkKind, MediaKind, NoteSummary,
+    OutgoingLink, PageFacts, PageFile, PageFileKind, PageId, SearchWords, SyncRole, now,
 };
 use tars_store::{Result, SearchHit, SearchQuery};
 
@@ -24,6 +24,8 @@ pub(crate) struct SearchFilter {
     pub created: Option<DateRange>,
     pub edited: Option<DateRange>,
     pub kind: Option<NoteKind>,
+    /// What was asked for in everyday words, on top of the rest.
+    pub words: SearchWords,
 }
 
 /// Searches that Tars suggests.
@@ -35,6 +37,19 @@ pub(crate) enum NoteKind {
     Tags,
     Attachments,
     Locked,
+}
+
+impl From<Having> for NoteKind {
+    fn from(having: Having) -> Self {
+        match having {
+            Having::Checklists => Self::Checklists,
+            Having::UntickedToDos => Self::UntickedToDos,
+            Having::Links => Self::Links,
+            Having::Tags => Self::Tags,
+            Having::Attachments => Self::Attachments,
+            Having::Lock => Self::Locked,
+        }
+    }
 }
 
 impl NoteKind {
@@ -75,8 +90,15 @@ impl Library {
         note.tags = facts.tags;
         note.checklist = facts.checklist;
         changed |= self.set_links(page, facts.links);
+        let is_pdf = |file: &PageFile| file.kind == PageFileKind::Media(MediaKind::Pdf);
+        let has_pdf = facts.files.iter().any(is_pdf);
         let old = self.files.insert(page, facts.files);
-        changed |= old.as_ref() != self.files.get(&page);
+        if old.as_ref() != self.files.get(&page) {
+            changed = true;
+            if has_pdf {
+                self.pdf_reading.again();
+            }
+        }
         self.synced.insert(page, facts.synced);
         changed
     }
@@ -105,7 +127,7 @@ impl Library {
         let mut notes: Vec<_> = sources
             .filter(|from| **from != page)
             .filter_map(|from| self.notes.get(from))
-            .filter(|note| note.deleted_at.is_none() && !note.is_template)
+            .filter(|note| note.is_listed() && !note.is_template)
             .collect();
         notes.sort_by_key(|note| Reverse(note.edited_at));
         notes
@@ -200,7 +222,7 @@ impl Library {
         let is_there = self
             .note(child)
             .is_none_or(|note| note.parent == Some(page) && note.deleted_at.is_none());
-        if is_there || self.is_inside(page, child) {
+        if is_there || self.is_sealed(page) || self.is_inside(page, child) {
             return;
         }
         self.restore_note(child, cx);
@@ -220,7 +242,7 @@ impl Library {
     ) -> bool {
         let inside: Vec<_> = blocks.iter().filter_map(Block::sub_page).collect();
         // What is inside a database are its rows.
-        if self.note(page).is_none()
+        if self.note(page).is_none_or(|note| note.sealed)
             || self.is_database(page)
             || inside.iter().any(|child| self.is_inside(page, *child))
         {
@@ -270,6 +292,9 @@ impl Library {
         if note.deleted_at.is_some() {
             return "Recently Deleted".into();
         }
+        if note.archived_at.is_some() {
+            return "Archive".into();
+        }
         if let Some(parent) = note.parent.and_then(|parent| self.note(parent)) {
             return parent.display_title().to_owned().into();
         }
@@ -289,7 +314,7 @@ impl Library {
         let mut found: Vec<_> = self
             .notes
             .values()
-            .filter(|note| note.deleted_at.is_none() && !note.is_template)
+            .filter(|note| note.is_listed() && !note.is_template)
             .filter(|note| Some(note.id) != without)
             .filter_map(|note| Some((title_rank(note.display_title(), &typed)?, note)))
             .collect();
@@ -302,7 +327,7 @@ impl Library {
         let title = title.trim().to_lowercase();
         self.notes
             .values()
-            .filter(|note| note.deleted_at.is_none() && !note.is_template)
+            .filter(|note| note.is_listed() && !note.is_template)
             .filter(|note| note.title.trim().to_lowercase() == title)
             .max_by_key(|note| last_used(note))
     }
@@ -311,29 +336,41 @@ impl Library {
         let is_there = match &filter.place {
             Some(source) => self.contains(source, note),
             // Rows of databases are found too.
-            None => note.deleted_at.is_none() && !note.is_template,
+            None => note.is_listed() && !note.is_template,
         };
         let in_range = |range: Option<DateRange>, time| {
             range.is_none_or(|range| range.contains(dates::local_date(time), dates::today()))
         };
+        let in_days = |days: Option<Days>, time| {
+            days.is_none_or(|days| days.contains(dates::local_date(time)))
+        };
         is_there
             && in_range(filter.created, note.created_at)
             && in_range(filter.edited, note.edited_at)
-            && filter.kind.is_none_or(|kind| match kind {
-                NoteKind::Checklists => note.checklist != tars_core::Checklist::None,
-                NoteKind::UntickedToDos => note.checklist == tars_core::Checklist::Unfinished,
-                NoteKind::Links => self
-                    .links
-                    .get(&note.id)
-                    .is_some_and(|links| links.iter().any(|link| link.to.is_some())),
-                NoteKind::Tags => !note.tags.is_empty(),
-                NoteKind::Attachments => self.files.get(&note.id).is_some_and(|files| {
-                    files
-                        .iter()
-                        .any(|file| matches!(file.kind, PageFileKind::Media(_)))
-                }),
-                NoteKind::Locked => note.locked,
-            })
+            && in_days(filter.words.created, note.created_at)
+            && in_days(filter.words.edited, note.edited_at)
+            && [filter.kind, filter.words.having.map(NoteKind::from)]
+                .into_iter()
+                .flatten()
+                .all(|kind| self.is_kind(note, kind))
+    }
+
+    fn is_kind(&self, note: &NoteSummary, kind: NoteKind) -> bool {
+        match kind {
+            NoteKind::Checklists => note.checklist != tars_core::Checklist::None,
+            NoteKind::UntickedToDos => note.checklist == tars_core::Checklist::Unfinished,
+            NoteKind::Links => self
+                .links
+                .get(&note.id)
+                .is_some_and(|links| links.iter().any(|link| link.to.is_some())),
+            NoteKind::Tags => !note.tags.is_empty(),
+            NoteKind::Attachments => self.files.get(&note.id).is_some_and(|files| {
+                files
+                    .iter()
+                    .any(|file| matches!(file.kind, PageFileKind::Media(_)))
+            }),
+            NoteKind::Locked => note.locked || note.sealed,
+        }
     }
 
     /// The pages that fit a filter, last used first.
@@ -392,7 +429,7 @@ impl Library {
         let mut notes: Vec<_> = self
             .notes
             .values()
-            .filter(|note| note.favorite.is_some() && note.deleted_at.is_none())
+            .filter(|note| note.favorite.is_some() && note.is_listed())
             .collect();
         notes.sort_by_key(|note| note.favorite);
         notes

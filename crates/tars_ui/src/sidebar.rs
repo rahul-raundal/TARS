@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, SharedString, Stateful,
-    Subscription, Window, div, prelude::*, px, rems,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Role,
+    SharedString, Stateful, Subscription, Window, div, prelude::*, px, rems,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
@@ -18,13 +18,18 @@ use gpui_kit_assets::IconName;
 use tars_core::{Folder, FolderId, Matching, PageId, Tag, TagFilter};
 
 use crate::{
-    actions::{self, CancelRename},
+    access::{pressable, ring_color, with_ring},
+    actions::{
+        self, CancelRename, CloseFolder, DeleteFolder, NextPlace, OpenFolder, PreviousPlace,
+        RenameFolder,
+    },
     drag::{DragLabel, DraggedFolder, DraggedNote},
     icons::page_icon,
-    library::{Counts, Library, LibraryEvent, Source},
+    library::{Counts, Library, LibraryEvent, Source, transfer::ExportScope},
     settings::{NewNoteStyle, TEXT_SIZES, ThemeChoice},
+    settings_view, shortcuts,
     smart_folder_form::SmartFolderForm,
-    theme,
+    theme, transfer_view,
 };
 
 /// What the rest of the window shows.
@@ -52,11 +57,20 @@ pub(crate) struct Sidebar {
     counts: Counts,
     collapsed: HashSet<FolderId>,
     rename: Option<Rename>,
+    focus: FocusHandle,
+    /// Whether the keys work here, so that the open row shows it.
+    has_keys: bool,
     _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<PlaceChanged> for Sidebar {}
 impl EventEmitter<FavoriteOpened> for Sidebar {}
+
+impl Focusable for Sidebar {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 impl Sidebar {
     pub(crate) fn new(library: Entity<Library>, cx: &mut Context<Self>) -> Self {
@@ -72,6 +86,10 @@ impl Sidebar {
                 LibraryEvent::TagReplaced { to: None, .. }
                 | LibraryEvent::MissingPageMade { .. }
                 | LibraryEvent::SaveFailed
+                | LibraryEvent::SaveNow
+                | LibraryEvent::NotesLocked
+                | LibraryEvent::NotesUnlocked
+                | LibraryEvent::CommentsChanged { .. }
                 | LibraryEvent::SyncedChanged { .. }
                 | LibraryEvent::Notice(_)
                 | LibraryEvent::ContentChanged { .. } => {}
@@ -83,6 +101,8 @@ impl Sidebar {
             place: Place::Notes(Source::AllNotes),
             collapsed: HashSet::new(),
             rename: None,
+            focus: cx.focus_handle(),
+            has_keys: false,
             _subscriptions: subscriptions,
         }
     }
@@ -107,6 +127,7 @@ impl Sidebar {
                     Source::Tags(left)
                 }
             }
+            Place::Notes(Source::Archive) if !library.has_archive() => Source::AllNotes,
             Place::Notes(_) | Place::Graph => return,
         };
         self.open(Place::Notes(place), cx);
@@ -136,6 +157,13 @@ impl Sidebar {
         }
     }
 
+    /// Marks a place without telling the window, which shows it already.
+    pub(crate) fn show_place(&mut self, place: Place, cx: &mut Context<Self>) {
+        self.place = place;
+        self.leave_missing_place(cx);
+        cx.notify();
+    }
+
     pub(crate) fn create_folder(
         &mut self,
         parent: Option<FolderId>,
@@ -162,8 +190,12 @@ impl Sidebar {
             return;
         };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
-        let events = cx.subscribe(&input, |this, _, event, cx| match event {
-            InputEvent::PressEnter { .. } | InputEvent::Blur => this.finish_rename(cx),
+        let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                this.finish_rename(cx);
+                this.focus.focus(window, cx);
+            }
+            InputEvent::Blur => this.finish_rename(cx),
             InputEvent::Change | InputEvent::Focus => {}
         });
         self.rename = Some(Rename {
@@ -359,6 +391,24 @@ impl Sidebar {
                     },
                 ))
             })
+            .when(!smart, |menu| {
+                menu.separator()
+                    .item(item(
+                        "Import into Folder…",
+                        IconName::Upload,
+                        |this, id, window, cx| {
+                            transfer_view::open_import(&this.library, Some(id), window, cx);
+                        },
+                    ))
+                    .item(item(
+                        "Export Folder…",
+                        IconName::Download,
+                        |this, id, window, cx| {
+                            let scope = ExportScope::Folder(id);
+                            transfer_view::open_export(&this.library, scope, window, cx);
+                        },
+                    ))
+            })
             .separator()
             .item(
                 item("Delete Folder", IconName::Trash, |this, id, window, cx| {
@@ -390,17 +440,88 @@ impl Sidebar {
         rows
     }
 
+    // Keys
+
+    /// Everything that Up and Down go through, in the order it is shown.
+    fn places(&self, cx: &App) -> Vec<Source> {
+        let library = self.library.read(cx);
+        let folders = self.visible_folders(cx).into_iter();
+        let mut places = vec![Source::AllNotes, Source::Notes];
+        places.extend(folders.map(|(folder, ..)| Source::Folder(folder.id)));
+        places.extend(library.has_templates().then_some(Source::Templates));
+        places.extend(library.has_archive().then_some(Source::Archive));
+        places.push(Source::RecentlyDeleted);
+        places
+    }
+
+    fn step(&mut self, is_forward: bool, cx: &mut Context<Self>) {
+        let places = self.places(cx);
+        let now = match &self.place {
+            Place::Notes(source) => places.iter().position(|place| place == source),
+            Place::Graph => None,
+        };
+        let next = match now {
+            Some(now) if is_forward => now + 1,
+            Some(now) => now.saturating_sub(1),
+            None => 0,
+        };
+        if let Some(place) = places.into_iter().nth(next) {
+            self.open(Place::Notes(place), cx);
+        }
+    }
+
+    /// The folder that is open, for the keys that do something with one. While
+    /// its name is changed, the keys are for the name.
+    fn folder_for_keys(&self, window: &Window) -> Option<FolderId> {
+        match &self.place {
+            Place::Notes(Source::Folder(id)) if self.focus.is_focused(window) => Some(*id),
+            Place::Notes(_) | Place::Graph => None,
+        }
+    }
+
+    fn fold(&mut self, is_open: bool, window: &Window, cx: &mut Context<Self>) {
+        let Some(id) = self.folder_for_keys(window) else {
+            return;
+        };
+        let library = self.library.read(cx);
+        let has_folders = !library.folders_in(Some(id)).is_empty();
+        let parent = library.folder(id).and_then(|folder| folder.parent);
+        if is_open {
+            self.collapsed.remove(&id);
+        } else if has_folders && !self.collapsed.contains(&id) {
+            self.collapsed.insert(id);
+        } else if let Some(parent) = parent {
+            self.open(Place::Notes(Source::Folder(parent)), cx);
+        }
+        cx.notify();
+    }
+
     fn row(
         &self,
         id: impl Into<gpui::ElementId>,
+        name: SharedString,
         source: Source,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let count = self.library.read(cx).settings().show_counts;
+        let count = count.then(|| match self.counts.get(&source) {
+            1 => "1 note".to_owned(),
+            count => format!("{count} notes"),
+        });
         let place = Place::Notes(source);
+        let is_open = self.place == place;
         let theme = cx.theme();
+        let ring = ring_color(cx);
+        let has_keys = self.has_keys;
         let hover = theme.sidebar_accent.opacity(0.6);
         h_flex()
             .id(id)
+            .role(Role::TreeItem)
+            .aria_label(name)
+            .when_some(count, |row, count| row.aria_description(count))
+            .aria_selected(is_open)
+            .when(is_open, |row| row.aria_active_descendant())
+            .when(is_open && has_keys, |row| with_ring(row, ring))
             .h(rems(1.75))
             .mx_2()
             .px_2()
@@ -408,7 +529,7 @@ impl Sidebar {
             .text_sm()
             .rounded(theme.radius)
             .map(|row| {
-                if self.place == place {
+                if is_open {
                     row.bg(theme.sidebar_accent)
                 } else {
                     row.hover(|row| row.bg(hover))
@@ -434,7 +555,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let count = self.count(&source, cx);
-        self.row(label, source, cx)
+        self.row(label, label.into(), source, cx)
             .child(Icon::new(icon).small().text_color(theme::accent(cx)))
             .child(div().flex_1().truncate().child(label))
             .children(count)
@@ -479,7 +600,10 @@ impl Sidebar {
                     }))
             });
 
-        self.row(SharedString::from(id.to_string()), Source::Folder(id), cx)
+        let row_id = SharedString::from(id.to_string());
+        self.row(row_id, name.clone(), Source::Folder(id), cx)
+            .aria_level(depth + 1)
+            .when(has_children, |row| row.aria_expanded(!collapsed))
             .pl(rems(0.25 + 0.875 * depth as f32))
             .gap_1p5()
             .child(arrow)
@@ -497,8 +621,9 @@ impl Sidebar {
                     div()
                         .flex_1()
                         .key_context(actions::FOLDER_NAME)
-                        .on_action(cx.listener(|this, _: &CancelRename, _, cx| {
+                        .on_action(cx.listener(|this, _: &CancelRename, window, cx| {
                             this.rename = None;
+                            this.focus.focus(window, cx);
                             cx.notify();
                         }))
                         .child(Input::new(&rename.input).xsmall()),
@@ -546,7 +671,15 @@ impl Sidebar {
         let sizes = library.clone();
         let styles = library.clone();
         let sort_checked = library.clone();
-        menu.submenu("Theme", window, cx, move |menu, _, _| {
+        let imports = library.clone();
+        let exports = library.clone();
+        let all = library.clone();
+        menu.item(
+            PopupMenuItem::new("Settings…")
+                .on_click(move |_, window, cx| settings_view::open(&all, window, cx)),
+        )
+        .separator()
+        .submenu("Theme", window, cx, move |menu, _, _| {
             ThemeChoice::ALL.into_iter().fold(menu, |menu, choice| {
                 let library = themes.clone();
                 menu.item(
@@ -613,6 +746,17 @@ impl Sidebar {
                     });
                 }),
         )
+        .separator()
+        .item(
+            PopupMenuItem::new("Import Notes…").on_click(move |_, window, cx| {
+                transfer_view::open_import(&imports, None, window, cx);
+            }),
+        )
+        .item(
+            PopupMenuItem::new("Export All Notes…").on_click(move |_, window, cx| {
+                transfer_view::open_export(&exports, ExportScope::All, window, cx);
+            }),
+        )
     }
 
     fn bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -629,7 +773,7 @@ impl Sidebar {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Waypoints))
-                    .tooltip("Graph (Ctrl+G)")
+                    .tooltip(shortcuts::tip("Graph", "Ctrl+G", cx))
                     .when(graph_open, |button| button.bg(cx.theme().sidebar_accent))
                     .on_click(cx.listener(|this, _, _, cx| this.open(Place::Graph, cx))),
             )
@@ -711,6 +855,7 @@ impl Sidebar {
             let library = self.library.clone();
             h_flex()
                 .id(SharedString::from(format!("favorite-{page}")))
+                .map(|row| pressable(row, Role::Link, title.clone(), cx))
                 .h(rems(1.75))
                 .mx_2()
                 .px_2()
@@ -795,6 +940,8 @@ impl Sidebar {
         let theme = cx.theme();
         div()
             .id(label.clone())
+            .map(|chip| pressable(chip, Role::Button, label.clone(), cx))
+            .aria_toggled(is_on.into())
             .max_w_full()
             .truncate()
             .px_2()
@@ -834,6 +981,7 @@ impl Sidebar {
             };
             div()
                 .id("matching")
+                .map(|line| pressable(line, Role::Button, label, cx))
                 .cursor_pointer()
                 .hover(|label| label.underline())
                 .child(label)
@@ -863,7 +1011,8 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.has_keys = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let folders: Vec<_> = self
             .visible_folders(cx)
             .iter()
@@ -879,6 +1028,9 @@ impl Render for Sidebar {
         let has_templates = self.library.read(cx).has_templates();
         let templates = has_templates
             .then(|| self.fixed_row("Templates", IconName::LayoutTemplate, Source::Templates, cx));
+        let has_archive = self.library.read(cx).has_archive();
+        let archive =
+            has_archive.then(|| self.fixed_row("Archive", IconName::Archive, Source::Archive, cx));
         let deleted = self
             .fixed_row(
                 "Recently Deleted",
@@ -893,6 +1045,29 @@ impl Render for Sidebar {
             }));
 
         v_flex()
+            .id("sidebar")
+            .role(Role::Tree)
+            .aria_label("Folders")
+            .key_context(actions::SIDEBAR)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &NextPlace, _, cx| this.step(true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousPlace, _, cx| this.step(false, cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
+                this.fold(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseFolder, window, cx| {
+                this.fold(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenameFolder, window, cx| {
+                if let Some(id) = this.folder_for_keys(window) {
+                    this.start_rename(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DeleteFolder, window, cx| {
+                if let Some(id) = this.folder_for_keys(window) {
+                    this.confirm_delete_folder(id, window, cx);
+                }
+            }))
             .size_full()
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
@@ -912,6 +1087,7 @@ impl Render for Sidebar {
                         .child(notes)
                         .children(folders)
                         .children(templates)
+                        .children(archive)
                         .child(deleted)
                         .children(self.tags(cx))
                         .overflow_y_scrollbar(),

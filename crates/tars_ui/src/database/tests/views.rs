@@ -17,6 +17,7 @@ fn between(from: i64, to: i64) -> Option<Value> {
     Some(Value::Date(DateValue {
         start: day(from).into(),
         end: Some(day(to).into()),
+        remind: None,
     }))
 }
 
@@ -58,10 +59,6 @@ impl Harness {
             let value = row.cell(property, &clock().zone)?.into_owned();
             Some(property.text(&value, dates::today()))
         })
-    }
-
-    fn is_shown(&mut self, name: &'static str) -> bool {
-        self.cx.debug_bounds(name).is_some()
     }
 
     /// Moves the mouse with the button down, by some pixels.

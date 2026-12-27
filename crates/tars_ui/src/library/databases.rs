@@ -180,7 +180,7 @@ impl Library {
             .iter()
             .filter(|(_, database)| database.source.is_none())
             .filter_map(|(page, _)| self.note(*page))
-            .filter(|note| note.deleted_at.is_none())
+            .filter(|note| note.is_listed())
             .filter(|note| note.display_title().to_lowercase().contains(&typed))
             .collect();
         found.sort_by_key(|note| std::cmp::Reverse(note.edited_at));
@@ -387,7 +387,7 @@ impl Library {
             .iter()
             .filter(|(_, values)| values.is_template == templates)
             .filter_map(|(page, values)| Some((self.notes.get(page)?, values)))
-            .filter(|(note, _)| note.parent == Some(database) && note.deleted_at.is_none())
+            .filter(|(note, _)| note.parent == Some(database) && note.is_listed())
             .map(|(note, values)| Self::row_of(note, values))
             .collect()
     }
@@ -472,6 +472,12 @@ impl Library {
         let Some(undo) = self.apply_edit(page, &edit, cx) else {
             return;
         };
+        for cell in &edit.cells {
+            self.row_changed(cell.row, false, Some(cell.property), cx);
+        }
+        for (row, _) in &edit.titles {
+            self.title_changed(*row, cx);
+        }
         if let Some(database) = self.databases.get_mut(&page) {
             database.redo.clear();
             database.undo.push(undo);
@@ -692,6 +698,15 @@ impl Library {
         }
     }
 
+    /// Tells the automations about it, if the page is a row.
+    pub(super) fn title_changed(&mut self, row: PageId, cx: &Context<Self>) {
+        let schema = self.database_of(row).and_then(|page| self.schema(page));
+        let title = schema.and_then(|schema| schema.live().find(|one| one.is_title()));
+        if let Some(title) = title.map(|title| title.id) {
+            self.row_changed(row, false, Some(title), cx);
+        }
+    }
+
     /// Renames a page without opening it.
     pub(crate) fn set_title(&mut self, page: PageId, title: String, cx: &mut Context<Self>) {
         if self.note(page).is_some_and(|note| note.title != title) {
@@ -699,6 +714,7 @@ impl Library {
                 note.title = title;
                 note.edited_at = now();
             });
+            self.title_changed(page, cx);
         }
     }
 
@@ -808,7 +824,7 @@ impl Library {
     }
 
     /// Adds rows at the end, or at a place in the order without sorting.
-    fn insert_rows(
+    pub(super) fn insert_rows(
         &mut self,
         page: PageId,
         new: Vec<(String, Cells)>,
@@ -958,6 +974,7 @@ impl Library {
         if let Some(template) = template {
             self.copy_page(template, row, cx);
         }
+        self.row_changed(row, true, None, cx);
         Some(row)
     }
 
@@ -999,7 +1016,7 @@ impl Library {
         found
     }
 
-    fn can_undo_adding(&mut self, page: PageId, rows: &[PageId]) {
+    pub(super) fn can_undo_adding(&mut self, page: PageId, rows: &[PageId]) {
         let page = self.source_of(page);
         if let Some(database) = self.databases.get_mut(&page)
             && !rows.is_empty()

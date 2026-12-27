@@ -15,9 +15,11 @@ use tars_core::{
 use crate::{
     Files, Result, StoreError,
     data::{self, StoredDatabase},
-    migrations,
+    history, migrations,
     search::{self, SearchHit, SearchQuery},
     synced::{self, Saved},
+    times::add_reminder,
+    vault::{Keys, read_sealed, vault_of, write_sealed},
 };
 
 /// How long a file is kept after the last note that used it let go of it.
@@ -37,11 +39,20 @@ pub struct LibraryData {
     pub synced: Vec<(PageId, SyncId, SyncRole)>,
     /// Every database without its rows.
     pub databases: Vec<StoredDatabase>,
+    pub emoji: Vec<CustomEmoji>,
+}
+
+/// A picture that the user made into an emoji.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomEmoji {
+    pub name: String,
+    pub hash: FileHash,
 }
 
 /// The open database. [`crate::Store`] keeps it on its own thread.
 pub struct Database {
     pub(crate) connection: Connection,
+    pub(crate) keys: Keys,
 }
 
 impl Database {
@@ -60,8 +71,13 @@ impl Database {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        // Overwrites deleted text, which may be of a note that is locked now.
+        connection.pragma_update(None, "secure_delete", true)?;
         migrations::run(&mut connection, backups)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            keys: Keys::default(),
+        })
     }
 
     pub fn library(&self) -> Result<LibraryData> {
@@ -77,7 +93,8 @@ impl Database {
             .prepare(
                 "SELECT id, folder_id, title, preview, created_at, edited_at, deleted_at, pinned,
                      font, small_text, full_width, parent_id, locked, favorite, opened_at,
-                     checklist, icon, cover, is_template
+                     checklist, icon, cover, is_template, archived_at,
+                     EXISTS (SELECT 1 FROM sealed_pages WHERE page_id = pages.id)
                  FROM pages ORDER BY id",
             )?
             .query_map([], read_note)?
@@ -140,21 +157,29 @@ impl Database {
             files,
             synced,
             databases: data::read_all(&self.connection)?,
+            emoji: self.custom_emoji()?,
         })
     }
 
     pub fn blocks(&self, page: PageId) -> Result<Vec<Block>> {
-        synced::read_page(&self.connection, page)
+        match vault_of(&self.connection, page)? {
+            Some(vault) => read_sealed(&self.connection, &self.keys, page, vault),
+            None => synced::read_page(&self.connection, page),
+        }
     }
 
     /// Saves a note's details and replaces its content, links, tags and the text
     /// that search uses. Other pages with the same synced blocks change too.
     pub fn save_note(&mut self, note: &NoteSummary, blocks: &[Block]) -> Result<Saved> {
         let transaction = self.connection.transaction()?;
+        history::keep(&transaction, &self.keys, note.id, &note.title, blocks)?;
         write_note(&transaction, note)?;
-        let synced = synced::write(&transaction, blocks)?;
-        write_content(&transaction, note.id, &note.title, blocks)?;
-        let pages = synced::update_pages(&transaction, note.id, &synced)?;
+        let synced = match vault_of(&transaction, note.id)? {
+            Some(_) => Vec::new(),
+            None => synced::write(&transaction, blocks)?,
+        };
+        write_content(&transaction, &self.keys, note.id, &note.title, blocks)?;
+        let pages = synced::update_pages(&transaction, &self.keys, note.id, &synced)?;
         synced::remove_unused(&transaction)?;
         transaction.commit()?;
         Ok(Saved { synced, pages })
@@ -167,7 +192,7 @@ impl Database {
         let transaction = self.connection.transaction()?;
         let title = title_of(&transaction, page)?;
         synced::write(&transaction, &all)?;
-        let facts = write_content(&transaction, page, &title, &all)?;
+        let facts = write_content(&transaction, &self.keys, page, &title, &all)?;
         transaction.commit()?;
         Ok(facts)
     }
@@ -191,7 +216,7 @@ impl Database {
         for (page, blocks) in changes {
             let title = title_of(&transaction, page)?;
             synced::write(&transaction, &blocks)?;
-            write_content(&transaction, page, &title, &blocks)?;
+            write_content(&transaction, &self.keys, page, &title, &blocks)?;
         }
         transaction.commit()?;
         Ok(())
@@ -246,7 +271,7 @@ impl Database {
         for (from, blocks) in changes {
             let title = title_of(&transaction, from)?;
             synced::write(&transaction, &blocks)?;
-            write_content(&transaction, from, &title, &blocks)?;
+            write_content(&transaction, &self.keys, from, &title, &blocks)?;
         }
         transaction.commit()?;
         Ok(())
@@ -305,17 +330,7 @@ impl Database {
 
     /// Remembers a file that was added to the attachments folder.
     pub fn add_attachment(&mut self, file: &StoredFile) -> Result<()> {
-        self.connection
-            .prepare_cached(
-                "INSERT INTO attachments (hash, size, added_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (hash) DO UPDATE SET unused_since = NULL",
-            )?
-            .execute(params![
-                file.hash.as_str(),
-                i64::try_from(file.size).unwrap_or(i64::MAX),
-                Timestamp::now().as_millisecond()
-            ])?;
-        Ok(())
+        write_attachment(&self.connection, file)
     }
 
     /// Removes files that no note has used for 30 days. Returns how many. Undo
@@ -325,6 +340,9 @@ impl Database {
         self.connection.execute(
             "WITH used (hash) AS (
                  SELECT hash FROM page_files WHERE hash IS NOT NULL
+                 UNION SELECT hash FROM sealed_files
+                 UNION SELECT hash FROM version_files
+                 UNION SELECT hash FROM custom_emoji
                  UNION SELECT json_extract(icon, '$.image') FROM pages
                      WHERE json_extract(icon, '$.image') IS NOT NULL
                  UNION SELECT json_extract(cover, '$.picture.image') FROM pages
@@ -359,6 +377,68 @@ impl Database {
         Ok(removed)
     }
 
+    // Custom emoji
+
+    pub fn custom_emoji(&self) -> Result<Vec<CustomEmoji>> {
+        Ok(self
+            .connection
+            .prepare("SELECT name, hash FROM custom_emoji ORDER BY name")?
+            .query_map([], |row| {
+                Ok(CustomEmoji {
+                    name: row.get(0)?,
+                    hash: read_id(row, 1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Adds an emoji, or gives one with the same name a new picture. Its file
+    /// must be added first.
+    pub fn save_custom_emoji(&mut self, emoji: &CustomEmoji) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO custom_emoji (name, hash, added_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (name) DO UPDATE SET hash = excluded.hash",
+            params![
+                emoji.name,
+                emoji.hash.as_str(),
+                Timestamp::now().as_millisecond()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Text that has the emoji keeps it.
+    pub fn delete_custom_emoji(&mut self, name: &str) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM custom_emoji WHERE name = ?1", [name])?;
+        Ok(())
+    }
+
+    // Text inside files
+
+    /// PDF files whose text was not read yet.
+    pub fn files_without_text(&self) -> Result<Vec<FileHash>> {
+        Ok(self
+            .connection
+            .prepare(
+                "SELECT DISTINCT hash FROM page_files JOIN attachments USING (hash)
+                 WHERE page_files.kind = 'pdf' AND hash NOT IN (SELECT hash FROM file_text)",
+            )?
+            .query_map([], |row| read_id(row, 0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_file_text(&mut self, hash: &FileHash, text: &str) -> Result<()> {
+        // The file may have been removed meanwhile.
+        self.connection.execute(
+            "INSERT INTO file_text (hash, body)
+             SELECT hash, ?2 FROM attachments WHERE hash = ?1
+             ON CONFLICT DO NOTHING",
+            [hash.as_str(), text],
+        )?;
+        Ok(())
+    }
+
     /// Removes notes for good if they were deleted before `time`.
     pub fn purge_deleted_before(&mut self, time: Timestamp) -> Result<usize> {
         let count = self.connection.execute(
@@ -370,31 +450,7 @@ impl Database {
     }
 
     pub fn save_folder(&mut self, folder: &Folder) -> Result<()> {
-        // Not INSERT OR REPLACE: that deletes the old row first, and the cascade
-        // would remove every folder inside it.
-        self.connection.execute(
-            "INSERT INTO folders (id, parent_id, name, position, sort, rules)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (id) DO UPDATE SET
-                 parent_id = excluded.parent_id,
-                 name = excluded.name,
-                 position = excluded.position,
-                 sort = excluded.sort,
-                 rules = excluded.rules",
-            params![
-                folder.id.to_string(),
-                folder.parent.map(|id| id.to_string()),
-                folder.name,
-                folder.position,
-                folder.sort.map(sort_name),
-                folder
-                    .rules
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()?,
-            ],
-        )?;
-        Ok(())
+        write_folder(&self.connection, folder)
     }
 
     /// Removes a folder and the folders inside it. Their notes, and the pages in
@@ -444,6 +500,48 @@ impl Database {
     }
 }
 
+pub(crate) fn write_attachment(connection: &Connection, file: &StoredFile) -> Result<()> {
+    connection
+        .prepare_cached(
+            "INSERT INTO attachments (hash, size, added_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (hash) DO UPDATE SET unused_since = NULL",
+        )?
+        .execute(params![
+            file.hash.as_str(),
+            i64::try_from(file.size).unwrap_or(i64::MAX),
+            Timestamp::now().as_millisecond()
+        ])?;
+    Ok(())
+}
+
+pub(crate) fn write_folder(connection: &Connection, folder: &Folder) -> Result<()> {
+    // Not INSERT OR REPLACE: that deletes the old row first, and the cascade
+    // would remove every folder inside it.
+    connection.execute(
+        "INSERT INTO folders (id, parent_id, name, position, sort, rules)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (id) DO UPDATE SET
+             parent_id = excluded.parent_id,
+             name = excluded.name,
+             position = excluded.position,
+             sort = excluded.sort,
+             rules = excluded.rules",
+        params![
+            folder.id.to_string(),
+            folder.parent.map(|id| id.to_string()),
+            folder.name,
+            folder.position,
+            folder.sort.map(sort_name),
+            folder
+                .rules
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+        ],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn write_note(connection: &Connection, note: &NoteSummary) -> Result<()> {
     // Not INSERT OR REPLACE: that would cascade and delete the note's blocks.
     connection
@@ -451,12 +549,15 @@ pub(crate) fn write_note(connection: &Connection, note: &NoteSummary) -> Result<
             "INSERT INTO pages
                  (id, folder_id, title, preview, created_at, edited_at, deleted_at, pinned,
                   font, small_text, full_width, parent_id, locked, favorite, opened_at,
-                  checklist, icon, cover, is_template)
+                  checklist, icon, cover, is_template, archived_at)
              VALUES
-                 (:id, :folder, :title, :preview, :created, :edited, :deleted, :pinned,
+                 (:id, :folder, :title,
+                  -- What a locked note is about must not show anywhere.
+                  iif(EXISTS (SELECT 1 FROM sealed_pages WHERE page_id = :id), '', :preview),
+                  :created, :edited, :deleted, :pinned,
                   :font, :small_text, :full_width,
                   (SELECT id FROM pages WHERE id = :parent), :locked, :favorite, :opened,
-                  :checklist, :icon, :cover, :is_template)
+                  :checklist, :icon, :cover, :is_template, :archived)
              ON CONFLICT (id) DO UPDATE SET
                  folder_id = excluded.folder_id,
                  title = excluded.title,
@@ -475,7 +576,8 @@ pub(crate) fn write_note(connection: &Connection, note: &NoteSummary) -> Result<
                  checklist = excluded.checklist,
                  icon = excluded.icon,
                  cover = excluded.cover,
-                 is_template = excluded.is_template",
+                 is_template = excluded.is_template,
+                 archived_at = excluded.archived_at",
         )?
         .execute(named_params! {
             ":id": note.id.to_string(),
@@ -497,6 +599,7 @@ pub(crate) fn write_note(connection: &Connection, note: &NoteSummary) -> Result<
             ":icon": note.icon.as_ref().map(serde_json::to_string).transpose()?,
             ":cover": note.cover.as_ref().map(serde_json::to_string).transpose()?,
             ":is_template": note.is_template,
+            ":archived": note.archived_at.map(Timestamp::as_millisecond),
         })?;
     Ok(())
 }
@@ -511,11 +614,19 @@ pub(crate) fn title_of(connection: &Connection, page: PageId) -> Result<String> 
 /// content of synced blocks must be saved first, with [`synced::write`].
 pub(crate) fn write_content(
     connection: &Connection,
+    keys: &Keys,
     page: PageId,
     title: &str,
     blocks: &[Block],
 ) -> Result<PageFacts> {
+    if let Some(vault) = vault_of(connection, page)? {
+        connection
+            .prepare_cached("UPDATE page_text SET title = ?2 WHERE page_id = ?1")?
+            .execute([&page.to_string(), title])?;
+        return write_sealed(connection, keys, page, vault, blocks.to_vec());
+    }
     let facts = PageFacts::new(blocks);
+    write_reminders(connection, page, &facts)?;
     let page_id = page;
     let page = page.to_string();
     connection
@@ -591,6 +702,26 @@ pub(crate) fn write_content(
     Ok(facts)
 }
 
+/// Replaces the reminders in the text of a page. Those of its properties are
+/// saved with the cells.
+pub(crate) fn write_reminders(
+    connection: &Connection,
+    page: PageId,
+    facts: &PageFacts,
+) -> Result<()> {
+    let page = page.to_string();
+    connection
+        .prepare_cached(
+            "DELETE FROM reminders WHERE page_id = ?1
+                 AND source_id NOT IN (SELECT id FROM properties)",
+        )?
+        .execute([&page])?;
+    for reminder in &facts.reminders {
+        add_reminder(connection, &page, &reminder.block.to_string(), reminder.at)?;
+    }
+    Ok(())
+}
+
 fn read_note(row: &Row<'_>) -> rusqlite::Result<NoteSummary> {
     Ok(NoteSummary {
         id: read_id(row, 0)?,
@@ -633,6 +764,11 @@ fn read_note(row: &Row<'_>) -> rusqlite::Result<NoteSummary> {
         icon: read_picture::<PageIcon>(row, 16),
         cover: read_picture::<Cover>(row, 17),
         is_template: row.get(18)?,
+        archived_at: match row.get::<_, Option<i64>>(19)? {
+            Some(_) => Some(read_time(row, 19)?),
+            None => None,
+        },
+        sealed: row.get(20)?,
         thumbnail: None,
     })
 }
@@ -750,7 +886,7 @@ fn sort_name(sort: NoteSort) -> &'static str {
     }
 }
 
-fn checklist_name(checklist: Checklist) -> &'static str {
+pub(crate) fn checklist_name(checklist: Checklist) -> &'static str {
     match checklist {
         Checklist::None => "none",
         Checklist::Unfinished => "unfinished",
@@ -1131,7 +1267,9 @@ mod tests {
         let icon = files.add_bytes("b.png", b"icon").unwrap();
         let cover = files.add_bytes("c.png", b"cover").unwrap();
         let unused = files.add_bytes("d.png", b"unused").unwrap();
-        for file in [&used, &icon, &cover, &unused] {
+        let emoji = files.add_bytes("e.png", b"emoji").unwrap();
+        let old = files.add_bytes("f.png", b"in an old version").unwrap();
+        for file in [&used, &icon, &cover, &unused, &emoji, &old] {
             database.add_attachment(file).unwrap();
         }
         let note = NoteSummary {
@@ -1144,7 +1282,15 @@ mod tests {
         };
         let media = tars_core::Media::of(used.clone());
         let blocks = [Block::new(BlockKind::Media(Box::new(media)))];
+        let old_blocks = [Block::media(tars_core::Media::of(old.clone()))];
+        database.save_note(&note, &old_blocks).unwrap();
         database.save_note(&note, &blocks).unwrap();
+        let cat = CustomEmoji {
+            name: "cat".into(),
+            hash: emoji.hash.clone(),
+        };
+        database.save_custom_emoji(&cat).unwrap();
+        assert_eq!(database.library().unwrap().emoji, [cat]);
 
         let start = Timestamp::now();
         let day = jiff::SignedDuration::from_hours(24);
@@ -1161,7 +1307,7 @@ mod tests {
                 .unwrap(),
             1
         );
-        for file in [&used, &icon, &cover] {
+        for file in [&used, &icon, &cover, &emoji, &old] {
             assert!(files.path(&file.hash).exists());
         }
         assert!(!files.path(&unused.hash).exists());

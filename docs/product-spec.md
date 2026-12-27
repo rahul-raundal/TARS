@@ -181,7 +181,9 @@ If live embeds don't work well, they fall back to a bookmark card that opens in 
 | T13 | Paste a web link as a mention with title and icon | 6 | Local |
 | T14 | Mention a person or group | Parked | Server |
 
-Reminders can only fire while Tars is running, so Phase 9 also decides whether it stays in the system tray.
+Reminders can only fire while Tars is running, so by default it stays in the system tray when its last window closes. A setting turns this off.
+
+Notion's help names only "30 minutes beforehand" as a choice for when to be reminded. The other choices in Tars follow general knowledge.
 
 ### 3.5 Things you can do to blocks
 
@@ -278,7 +280,7 @@ Some Ctrl+Shift+number keys can clash with Windows keyboard-layout switching, so
 | P04 | Small text and full width | 3 | Same |
 | P05 | Lock page against accidental edits | 4 | Same |
 | P06 | Word and character count | 3 | Same |
-| P07 | Spell check | 9 | Spike |
+| P07 | Spell check with Windows' own dictionaries | 9 | Local |
 | P08 | Backlinks shown under the title | 4 | Same |
 | P09 | Favourites and recents | 4 | Same |
 | P10 | Version history: look back, restore, copy from an old version | 9 | Local |
@@ -302,7 +304,7 @@ Some Ctrl+Shift+number keys can clash with Windows keyboard-layout switching, so
 | F09 | Everyday phrases such as "notes created last week" | 9 | Local |
 | F05 | Locked notes show only their title in results | 9 | Same |
 | F06 | Search attachment names | 6 | Same |
-| F07 | Search inside PDFs | 9 | Spike |
+| F07 | Search inside PDFs that have text, not in scans | 9 | Local |
 
 ---
 
@@ -442,7 +444,6 @@ Sub-pages and database relations are not in Obsidian. Tars will draw both as lin
 
 These have their own Notion help pages that I did not read. Each is checked at the start of its phase.
 
-- Reminder options (Phase 9)
 - Dashboards (parked)
 
 ## Legal limits on copying

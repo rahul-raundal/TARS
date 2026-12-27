@@ -32,7 +32,8 @@ use super::{
     panels::{Panel, colors, labels, row, select, title},
 };
 use crate::{
-    button_form::{ButtonPlace, open_button_form},
+    automation_form::open_repeat,
+    button_form::{ButtonKind, ButtonPlace, open_button_form},
     library::databases::{NewRow, Template},
 };
 
@@ -386,7 +387,7 @@ impl DatabaseView {
         };
         let place = ButtonPlace {
             database: Some(self.library.read(cx).source_of(self.page)),
-            is_block: false,
+            kind: ButtonKind::Property,
         };
         let view = cx.weak_entity();
         let done = Rc::new(
@@ -854,6 +855,10 @@ impl DatabaseView {
         let access = self.access(cx);
         let schema = self.schema(cx);
         let usual = schema.as_ref().and_then(|schema| schema.template);
+        let repeating: Vec<_> = schema
+            .iter()
+            .flat_map(|schema| schema.repeats.iter().map(|one| one.template))
+            .collect();
         let only_here = schema
             .as_ref()
             .and_then(|schema| schema.view(self.view)?.template);
@@ -910,6 +915,29 @@ impl DatabaseView {
                                 this.open_row(page, OpenIn::Center, window, cx);
                             },
                         )))
+                    })
+                },
+            );
+            let (all, weak) = (templates.clone(), view.clone());
+            let can_repeat = access.properties;
+            let menu = menu.submenu_with_icon(
+                Some(icon("repeat")),
+                "Repeat template",
+                window,
+                cx,
+                move |menu, _, _| {
+                    all.iter().fold(menu, |menu, (page, name)| {
+                        let page = *page;
+                        let is_on = repeating.contains(&page);
+                        menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(is_on)
+                                .disabled(!can_repeat)
+                                .on_click(act(&weak, move |this: &mut Self, window, cx| {
+                                    let database = this.library.read(cx).source_of(this.page);
+                                    open_repeat(this.library.clone(), database, page, window, cx);
+                                })),
+                        )
                     })
                 },
             );

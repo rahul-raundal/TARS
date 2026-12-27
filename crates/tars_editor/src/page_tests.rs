@@ -5,8 +5,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use gpui::{App, ClipboardItem, Modifiers, MouseButton, Task, TestAppContext, point, px};
 use jiff::civil::{Date, date};
 use tars_core::{
-    Block, BlockId, BlockKind, Bookmark, Mention, PageId, PageLink, PageRole, Position, RichText,
-    Selection, Span, StoredFile, Style, SyncId, Table, Tag, TextKind, plain_text,
+    Block, BlockId, BlockKind, Bookmark, FileHash, Mention, PageId, PageLink, PageRole, Position,
+    RichText, Selection, Span, StoredFile, Style, SyncId, Table, Tag, TextKind, plain_text,
 };
 
 use crate::{
@@ -26,6 +26,7 @@ pub(crate) struct Pages {
     /// How many other pages show every synced block.
     pub(crate) synced: std::cell::Cell<usize>,
     databases: RefCell<Vec<(PageId, NewDatabase)>>,
+    pub(crate) learned: RefCell<Vec<String>>,
 }
 
 impl PageHost for Pages {
@@ -102,6 +103,24 @@ impl PageHost for Pages {
 
     fn synced_elsewhere(&self, _: SyncId, _: &App) -> usize {
         self.synced.get()
+    }
+
+    fn find_emoji(&self, typed: &str, _: &App) -> Vec<(Arc<str>, FileHash)> {
+        let fits = "parrot".starts_with(typed);
+        let parrot = ("parrot".into(), "cd".repeat(32).parse().unwrap());
+        fits.then_some(parrot).into_iter().collect()
+    }
+
+    fn check_spelling(&self, text: &str, _: &mut App) -> Task<Vec<std::ops::Range<usize>>> {
+        Task::ready(self.unknown_words(text))
+    }
+
+    fn spelling_suggestions(&self, _: &str, _: &mut App) -> Task<Vec<String>> {
+        Task::ready(vec!["the".into(), "ten".into()])
+    }
+
+    fn learn_word(&self, word: &str, _: bool, _: &mut App) {
+        self.learned.borrow_mut().push(word.into());
     }
 
     fn add_file(&self, file: NewFile, _: &mut App) -> Task<Result<StoredFile, Failure>> {
@@ -409,6 +428,12 @@ fn copied_links_become_mentions(cx: &mut TestAppContext) {
     let spot = page.point(0, 1);
     page.cx.simulate_click(spot, Modifiers::default());
     assert_eq!(page.opened(), [link]);
+    // With Ctrl it opens in a tab, as in a browser.
+    page.cx.simulate_click(spot, Modifiers::control());
+    assert_eq!(page.opened(), [link]);
+    let in_tab =
+        |event: &EditorEvent| matches!(event, EditorEvent::OpenPageInTab(to) if *to == link);
+    assert!(page.events.borrow().iter().any(in_tab));
 }
 
 #[gpui::test]
@@ -487,4 +512,20 @@ fn a_table_becomes_a_database_with_its_text(cx: &mut TestAppContext) {
     assert!(!kinds.iter().any(|kind| matches!(kind, BlockKind::Table(_))));
     page.keys("ctrl-z");
     assert_eq!(shown(&page), blocks);
+}
+
+#[gpui::test]
+fn screen_readers_hear_the_text_and_the_cursor(cx: &mut TestAppContext) {
+    let (mut page, _) = open(&["Plans", "see ", ""], cx);
+    page.select(Selection::cursor(at(1, 4)));
+    page.write("[[plan");
+    page.keys("enter");
+    page.write("now");
+    let spoken = |page: &mut Harness| page.input(|editor, _, _| editor.spoken().marked());
+    assert_eq!(spoken(&mut page), ["Plans", "see Plan now|", ""]);
+    page.keys("home shift-right");
+    assert_eq!(spoken(&mut page), ["Plans", "[s|ee Plan now", ""]);
+    // Two whole blocks.
+    page.keys("escape shift-down");
+    assert_eq!(spoken(&mut page), ["Plans", "[see Plan now", "|"]);
 }

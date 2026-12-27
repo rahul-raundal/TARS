@@ -2,8 +2,8 @@
 
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, FontWeight, HighlightStyle, MouseMoveEvent,
-    ScrollHandle, SharedString, Stateful, StyledText, Subscription, Task, WeakEntity, Window, div,
-    prelude::*, rems,
+    Role, ScrollHandle, SharedString, Stateful, StyledText, Subscription, Task, WeakEntity, Window,
+    div, prelude::*, rems,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _,
@@ -14,10 +14,11 @@ use gpui_component::{
     v_flex,
 };
 use gpui_kit_assets::IconName;
-use tars_core::{DateRange, PageId};
+use tars_core::{DateRange, Days, PageId, SearchWords, read_search};
 use tars_store::{SearchHit, SearchOrder, SearchQuery};
 
 use crate::{
+    access::pressable,
     actions::{self, CloseSearch, NextResult, PreviousResult},
     dates,
     icons::page_icon,
@@ -44,6 +45,8 @@ pub(crate) struct SearchBox {
     text: Entity<InputState>,
     filter: SearchFilter,
     title_only: bool,
+    /// Whether the typed words are searched for as they are.
+    is_literal: bool,
     order: SearchOrder,
     rows: Vec<Row>,
     highlighted: usize,
@@ -63,6 +66,35 @@ const fn order_label(order: SearchOrder) -> &'static str {
     }
 }
 
+/// What was understood of a search, such as `Created 14 Dec – 20 Dec 2026`.
+fn understood(words: &SearchWords) -> Option<String> {
+    let days = |verb: &str, days: Option<Days>| {
+        Some(match days?.first.zip(days?.last) {
+            Some((first, last)) if first == last => format!("{verb} {}", dates::typed(first)),
+            Some((first, last)) => {
+                format!("{verb} {} – {}", dates::typed(first), dates::typed(last))
+            }
+            None => match (days?.first, days?.last) {
+                (Some(first), _) => format!("{verb} since {}", dates::typed(first)),
+                (None, Some(last)) => format!("{verb} until {}", dates::typed(last)),
+                (None, None) => return None,
+            },
+        })
+    };
+    let having = words
+        .having
+        .map(|having| NoteKind::from(having).label().to_owned());
+    let parts: Vec<_> = [
+        having,
+        days("Created", words.created),
+        days("Edited", words.edited),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 type SetRange = fn(&mut SearchFilter, Option<DateRange>);
 
 impl SearchBox {
@@ -74,7 +106,12 @@ impl SearchBox {
         let text = cx.new(|cx| InputState::new(window, cx).placeholder("Search all notes"));
         text.update(cx, |text, cx| text.focus(window, cx));
         let subscription = cx.subscribe(&text, |this, _, event, cx| match event {
-            InputEvent::Change => this.update(cx),
+            InputEvent::Change => {
+                if this.typed(cx).is_empty() {
+                    this.is_literal = false;
+                }
+                this.update(cx);
+            }
             InputEvent::PressEnter { .. } => this.pick(cx),
             InputEvent::Focus | InputEvent::Blur => {}
         });
@@ -83,6 +120,7 @@ impl SearchBox {
             text,
             filter: SearchFilter::default(),
             title_only: false,
+            is_literal: false,
             order: SearchOrder::default(),
             rows: Vec::new(),
             highlighted: 0,
@@ -102,7 +140,14 @@ impl SearchBox {
     fn update(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let typed = self.typed(cx);
-        if typed.trim().is_empty() {
+        let words = (!self.is_literal).then_some(&typed);
+        let words = words.and_then(|typed| read_search(typed, dates::today()));
+        let text = match &words {
+            Some(words) => words.text.clone(),
+            None => typed.to_string(),
+        };
+        self.filter.words = words.unwrap_or_default();
+        if text.trim().is_empty() {
             self.search = None;
             let is_filtered = self.filter != SearchFilter::default();
             let limit = if is_filtered {
@@ -116,6 +161,7 @@ impl SearchBox {
                     page: note.id,
                     excerpt: note.preview.clone(),
                     found: Vec::new(),
+                    file: None,
                 })
             });
             let suggestions = NoteKind::ALL.into_iter().filter(|_| !is_filtered);
@@ -124,7 +170,7 @@ impl SearchBox {
             return;
         }
         let query = SearchQuery {
-            text: typed.to_string(),
+            text,
             title_only: self.title_only,
             order: self.order,
             limit: LONGEST_RESULTS,
@@ -209,10 +255,12 @@ impl SearchBox {
             .into_any_element()
     }
 
-    fn row(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+    fn row(&self, index: usize, name: SharedString, cx: &Context<Self>) -> Stateful<Div> {
         let is_highlighted = self.highlighted == index;
         h_flex()
             .id(("result", index))
+            .map(|row| pressable(row, Role::ListBoxOption, name, cx))
+            .aria_selected(is_highlighted)
             .flex_none()
             .mx_1()
             .px_2()
@@ -249,7 +297,15 @@ impl SearchBox {
         };
         let found = hit.found.iter().map(|range| (range.clone(), highlight));
         let excerpt = StyledText::new(hit.excerpt.clone()).with_highlights(found);
-        self.row(index, cx)
+        let file = hit.file.clone().map(|file| {
+            h_flex()
+                .gap_1()
+                .text_xs()
+                .text_color(muted)
+                .child(Icon::new(IconName::Paperclip).xsmall())
+                .child(div().min_w_0().truncate().child(SharedString::from(file)))
+        });
+        self.row(index, title.clone(), cx)
             .items_start()
             .child(
                 div()
@@ -282,6 +338,7 @@ impl SearchBox {
                             )
                             .child(div().flex_none().text_xs().text_color(muted).child(date)),
                     )
+                    .children(file)
                     .when(!hit.excerpt.is_empty(), |column| {
                         column.child(div().truncate().text_xs().text_color(muted).child(excerpt))
                     }),
@@ -304,7 +361,7 @@ impl SearchBox {
             items.push(match row {
                 Row::Page(hit) => self.page_row(index, hit, cx),
                 Row::Suggestion(kind) => self
-                    .row(index, cx)
+                    .row(index, kind.label().into(), cx)
                     .text_sm()
                     .child(
                         Icon::new(IconName::Search)
@@ -453,6 +510,14 @@ impl SearchBox {
                 cx.listener(|this, _, _, cx| this.change(cx, |this| this.filter.kind = None)),
             )
         });
+        let words = understood(&self.filter.words).map(|label| {
+            Self::filter_button("words", format!("{label}  ×"), true, cx)
+                .tooltip("Search for the typed words instead")
+                .debug_selector(|| "search-words".into())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.change(cx, |this| this.is_literal = true);
+                }))
+        });
         h_flex()
             .px_2()
             .py_1()
@@ -460,6 +525,7 @@ impl SearchBox {
             .flex_wrap()
             .border_b_1()
             .border_color(cx.theme().border)
+            .children(words)
             .children(kind)
             .child(sort)
             .child(title_only)

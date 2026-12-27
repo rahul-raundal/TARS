@@ -1,7 +1,7 @@
 use std::{cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 
 use gpui::{
-    Context, Div, Entity, EventEmitter, Pixels, SharedString, Subscription, Task,
+    Context, Div, Entity, EventEmitter, Pixels, Role, SharedString, Subscription, Task,
     UniformListScrollHandle, Window, canvas, div, img, prelude::*, rems, uniform_list,
 };
 use gpui_component::{
@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use tars_core::{NoteSummary, PageId};
 
 use crate::{
+    access::pressable,
     dates,
     icons::{SmallPicture, page_icon, thumbnail},
     library::{Library, Source},
@@ -152,9 +153,13 @@ impl Gallery {
         let excerpt = self.excerpts.get(&id).map(|excerpt| excerpt.text.clone());
         let title = SharedString::from(note.display_title().to_owned());
         let hover = theme.muted_foreground;
-        v_flex().flex_1().min_w_0().px_2().child(
+        v_flex().flex_1().min_w_0().px_1().child(
             v_flex()
                 .id(SharedString::from(format!("card-{id}")))
+                .map(|card| pressable(card, Role::Button, title.clone(), cx))
+                // Room for the line around the card that has the keys.
+                .p_1()
+                .rounded(theme.radius)
                 .cursor_pointer()
                 .gap_1()
                 .child(

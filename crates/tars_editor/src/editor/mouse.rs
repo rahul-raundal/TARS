@@ -587,13 +587,20 @@ impl Editor {
         match drag.kind {
             DragKind::Text { link, .. } => {
                 if let Some(target) = link {
-                    self.open_target(target, window, cx);
+                    match target {
+                        Target::Page(link) => Self::follow(link, window.modifiers(), cx),
+                        target => self.open_target(target, window, cx),
+                    }
+                } else if !drag.moved
+                    && let Some(comment) = self.comment_at(drag.start)
+                {
+                    cx.emit(EditorEvent::OpenComment(comment));
                 }
             }
             DragKind::Blocks { opens, row, acts } => {
                 if drag.moved {
                 } else if let Some(link) = opens {
-                    cx.emit(EditorEvent::OpenPage(link));
+                    Self::follow(link, window.modifiers(), cx);
                 } else if acts && row < self.rows.len() {
                     self.click_block(row, window, cx);
                 }

@@ -9,7 +9,9 @@ use crate::{
 /// kind of block except paragraphs, and colours. Version 4 added mentions and
 /// blocks that are pages. Version 5 added tables, columns, synced blocks, code,
 /// captions, pictures, files, bookmarks, contents and breadcrumbs.
-const VERSION: u32 = 7;
+/// Version 6 added databases inside a page. Version 7 added buttons. Version 8
+/// added times, reminders, custom emoji and text with comments.
+const VERSION: u32 = 8;
 const DIVIDER: &str = "divider";
 const SUB_PAGE: &str = "page";
 const PAGE_LINK: &str = "page_link";
@@ -411,12 +413,23 @@ mod tests {
             },
             Mention::Date {
                 date: jiff::civil::date(2026, 12, 27),
-                label: "Tomorrow".into(),
+                label: "Tomorrow 09:30".into(),
+                time: Some(jiff::civil::time(9, 30, 0, 0)),
+                remind: Some(crate::Remind(60)),
+            },
+            Mention::Emoji {
+                name: "cat".into(),
+                hash: "0".repeat(64).parse().unwrap(),
             },
             Mention::Tag("work".parse().unwrap()),
         ] {
             line.append(&RichText::mention(mention, &Style::default()));
         }
+        let commented = Style {
+            comment: Some(crate::CommentId::new()),
+            ..Style::default()
+        };
+        line.append(&RichText::styled("noted", &commented));
         let block = Block::paragraph(line);
         assert_eq!(read_back(&block), block);
     }
@@ -425,7 +438,7 @@ mod tests {
     fn what_cannot_be_read_is_kept_unchanged() {
         for (kind, body) in [
             ("hologram", r#"{"v":3,"text":"a"}"#),
-            ("paragraph", r#"{"v":8,"text":"a"}"#),
+            ("paragraph", r#"{"v":9,"text":"a"}"#),
             ("page", r#"{"v":4,"page":"x","title":"a"}"#),
             (
                 "paragraph",

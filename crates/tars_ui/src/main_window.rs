@@ -1,3 +1,6 @@
+mod panes;
+mod tabs;
+
 use anyhow::Result;
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable as _, MouseButton,
@@ -19,24 +22,29 @@ use tars_core::{PageId, PageLink, Tag, TagFilter};
 
 use crate::{
     actions::{
-        self, CopyPageLink, FindInPage, GoBack, GoForward, GoUp, NewNote, NewWindow, OpenGraph,
-        OpenPageOptions, OpenSearch, ResetZoom, ToggleAttachments, ToggleLocalGraph, ToggleSidebar,
-        ToggleTheme, ZoomIn, ZoomOut,
+        self, CloseTab, CopyPageLink, FindInPage, GoBack, GoForward, GoUp, NewNote, NewWindow,
+        NextPane, NextTab, OpenGraph, OpenPageOptions, OpenSearch, OpenSettings, OpenTab,
+        PreviousPane, PreviousTab, ReopenTab, ResetZoom, ToggleAttachments, ToggleLocalGraph,
+        ToggleSidebar, ToggleTheme, ZoomIn, ZoomOut,
     },
     attachments::{Attachments, AttachmentsEvent},
     database::act,
+    desktop,
     gallery::{CardOpened, Gallery},
     graph_panel::{GraphPanel, GraphPanelEvent, Scope},
     history::History,
     library::{Library, Source},
-    note_pane::{FocusOnOpen, NotePane, NotePaneEvent},
-    note_window::{focus_for, save_when_closed, show_problems},
+    note_pane::{FocusOnOpen, NotePane},
+    note_window::{focus_for, show_problems, watch_use},
     notes_list::{NotesList, NotesListEvent},
     search_box::{SearchBox, SearchBoxEvent},
-    settings::{NotesView, Settings, ThemeChoice},
+    settings::{NotesView, Settings, ThemeChoice, ToolbarButton},
+    settings_view, shortcuts,
     sidebar::{FavoriteOpened, Place, PlaceChanged, Sidebar},
-    theme,
+    theme, transfer_view,
 };
+
+use self::tabs::{ClosedTab, Tab};
 
 const TITLE: &str = "Tars";
 
@@ -45,7 +53,14 @@ pub struct MainWindow {
     library: Entity<Library>,
     sidebar: Entity<Sidebar>,
     list: Entity<NotesList>,
+    /// The note of the open tab.
     note: Entity<NotePane>,
+    /// There is always at least one.
+    tabs: Vec<Tab>,
+    /// Which tab is open.
+    tab: usize,
+    /// The one closed last is at the end.
+    closed_tabs: Vec<ClosedTab>,
     gallery: Entity<Gallery>,
     graph: Entity<GraphPanel>,
     /// The graph around the open note.
@@ -62,7 +77,20 @@ pub struct MainWindow {
     /// The settings the theme was last set from.
     applied: Settings,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 12],
+    /// For the gallery and the attachments.
+    cards_focus: FocusHandle,
+    _subscriptions: [Subscription; 10],
+}
+
+/// Opens a page in the main window that `window` is.
+pub(crate) fn go_to(page: PageId, window: &mut Window, cx: &mut App) {
+    let root = window.root::<Root>().flatten();
+    let view = root.map(|root| root.read(cx).view().clone());
+    if let Some(Ok(main)) = view.map(|view| view.downcast::<MainWindow>()) {
+        main.update(cx, |main, cx| {
+            main.open_page(PageLink::page(page), window, cx);
+        });
+    }
 }
 
 impl MainWindow {
@@ -72,7 +100,8 @@ impl MainWindow {
 
         let sidebar = cx.new(|cx| Sidebar::new(library.clone(), cx));
         let list = cx.new(|cx| NotesList::new(library.clone(), Source::AllNotes, window, cx));
-        let note = cx.new(|cx| NotePane::new(library.clone(), window, cx));
+        let tab = Tab::first(&library, window, cx);
+        let note = tab.note.clone();
         let gallery = cx.new(|cx| Gallery::new(library.clone(), Source::AllNotes, cx));
         let graph = cx.new(|cx| GraphPanel::new(library.clone(), Scope::Everything, window, cx));
         let local_graph =
@@ -91,11 +120,6 @@ impl MainWindow {
             history.visit(first);
         }
         let subscriptions = [
-            cx.subscribe_in(&note, window, |this, _, event, window, cx| match event {
-                NotePaneEvent::OpenPage(link) => this.open_page(*link, window, cx),
-                NotePaneEvent::OpenTag(tag) => this.open_tag(tag, cx),
-                NotePaneEvent::UseTemplate(page) => this.use_template(*page, window, cx),
-            }),
             cx.subscribe_in(&gallery, window, |this, _, CardOpened(page), window, cx| {
                 this.open_page(PageLink::page(*page), window, cx);
             }),
@@ -105,11 +129,6 @@ impl MainWindow {
             }),
             cx.subscribe_in(&graph, window, Self::graph_event),
             cx.subscribe_in(&local_graph, window, Self::graph_event),
-            cx.observe(&note, |this, note, cx| {
-                let page = note.read(cx).page();
-                this.local_graph
-                    .update(cx, |graph, cx| graph.follow(page, cx));
-            }),
             cx.observe(&library, Self::library_changed),
             show_problems(&library, window, cx),
             cx.subscribe_in(
@@ -135,13 +154,21 @@ impl MainWindow {
             cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)),
         ];
 
-        save_when_closed(&note, window, cx);
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            // An error here means that the notes are already closed, and so saved.
+            this.update(cx, |this, cx| this.save_all(cx)).ok();
+            true
+        });
 
         Self {
             library,
             sidebar,
             list,
             note,
+            tabs: vec![tab],
+            tab: 0,
+            closed_tabs: Vec::new(),
             gallery,
             graph,
             local_graph,
@@ -154,6 +181,7 @@ impl MainWindow {
             graph_columns: cx.new(|_| ResizableState::default()),
             applied: settings,
             focus,
+            cards_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
     }
@@ -194,6 +222,8 @@ impl MainWindow {
                 });
                 cx.notify();
             }
+            NotesListEvent::Enter => self.focus_content(window, cx),
+            NotesListEvent::OpenInTab(page) => self.add_tab(PageLink::page(*page), window, cx),
             NotesListEvent::Duplicate(page) => {
                 self.note.update(cx, |note, cx| note.save(cx));
                 let copy = self
@@ -239,7 +269,9 @@ impl MainWindow {
     fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let source = match self.sidebar.read(cx).place() {
             // New notes don't show up in these places.
-            Place::Notes(Source::RecentlyDeleted) | Place::Graph => Source::AllNotes,
+            Place::Notes(Source::RecentlyDeleted | Source::Archive) | Place::Graph => {
+                Source::AllNotes
+            }
             Place::Notes(source) => source.clone(),
         };
         let page = self
@@ -259,7 +291,9 @@ impl MainWindow {
         // It may be open and not saved yet.
         self.note.update(cx, |note, cx| note.save(cx));
         let source = match self.sidebar.read(cx).place() {
-            Place::Notes(Source::RecentlyDeleted | Source::Templates | Source::Tags(_))
+            Place::Notes(
+                Source::RecentlyDeleted | Source::Archive | Source::Templates | Source::Tags(_),
+            )
             | Place::Graph => Source::AllNotes,
             Place::Notes(source) => source.clone(),
         };
@@ -351,6 +385,13 @@ impl MainWindow {
             .update(cx, |library, cx| library.update_settings(cx, change));
     }
 
+    fn cards(&self, cards: impl IntoElement) -> impl IntoElement {
+        div()
+            .size_full()
+            .track_focus(&self.cards_focus)
+            .child(cards)
+    }
+
     fn toggle_sidebar(&self, cx: &mut Context<Self>) {
         self.change_settings(cx, |settings| {
             settings.sidebar_open = !settings.sidebar_open;
@@ -413,7 +454,7 @@ impl MainWindow {
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // Stops a click on a button from also dragging the window.
         let buttons = || h_flex().occlude();
-        let button = |id, icon, tooltip| {
+        let button = |id, icon, tooltip: SharedString| {
             Button::new(id)
                 .ghost()
                 .small()
@@ -421,17 +462,10 @@ impl MainWindow {
                 .tooltip(tooltip)
         };
         let can_go = |forward| self.history.can_go(forward, |page| self.exists(page, cx));
-        // Over the gallery, an open note needs a way back.
-        let (view_icon, view_tooltip) = match self.applied.notes_view {
-            NotesView::Gallery if self.note_covers_gallery => {
-                (IconName::LayoutGrid, "Back to the gallery")
-            }
-            NotesView::Gallery => (IconName::List, "Show as a list"),
-            NotesView::List => (IconName::LayoutGrid, "Show as a gallery"),
-        };
         TitleBar::new().child(
             h_flex()
                 .flex_1()
+                .min_w_0()
                 .justify_between()
                 .pr_2()
                 .child(
@@ -440,64 +474,122 @@ impl MainWindow {
                             button(
                                 "toggle-sidebar",
                                 IconName::PanelLeft,
-                                "Show or hide the sidebar (Ctrl+\\)",
+                                shortcuts::tip("Show or hide the sidebar", "Ctrl+\\", cx),
                             )
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                         )
                         .child(
-                            button("back", IconName::ChevronLeft, "Back (Ctrl+[)")
-                                .disabled(!can_go(false))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.go(false, window, cx)),
-                                ),
+                            button(
+                                "back",
+                                IconName::ChevronLeft,
+                                shortcuts::tip("Back", "Ctrl+[", cx),
+                            )
+                            .disabled(!can_go(false))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.go(false, window, cx)),
+                            ),
                         )
                         .child(
-                            button("forward", IconName::ChevronRight, "Forward (Ctrl+])")
-                                .disabled(!can_go(true))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.go(true, window, cx)),
-                                ),
+                            button(
+                                "forward",
+                                IconName::ChevronRight,
+                                shortcuts::tip("Forward", "Ctrl+]", cx),
+                            )
+                            .disabled(!can_go(true))
+                            .on_click(cx.listener(|this, _, window, cx| this.go(true, window, cx))),
                         ),
                 )
-                .child(
-                    buttons()
-                        .child(
-                            button("notes-view", view_icon, view_tooltip)
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_view(cx))),
-                        )
-                        .child(
-                            button(
-                                "attachments",
-                                IconName::Paperclip,
-                                "Show or hide attachments (Ctrl+Shift+A)",
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.toggle_attachments(window, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            button(
-                                "local-graph",
-                                IconName::Waypoints,
-                                "Show or hide the graph around this note (Ctrl+Shift+G)",
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_local_graph(cx))),
-                        )
-                        .child(
-                            button("search", IconName::Search, "Search (Ctrl+P)").on_click(
-                                cx.listener(|this, _, window, cx| this.open_search(window, cx)),
-                            ),
-                        )
-                        .child(
-                            button("new-note", IconName::SquarePen, "New note (Ctrl+N)").on_click(
-                                cx.listener(|this, _, window, cx| this.new_note(window, cx)),
-                            ),
-                        )
-                        .children(self.templates_button(cx)),
-                ),
+                .children(self.tab_bar(cx))
+                .child(buttons().children(self.toolbar(cx))),
         )
+    }
+
+    /// The buttons that the user wants at the right of the title bar.
+    fn toolbar(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let button = |id, icon, tooltip: SharedString| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(Icon::new(icon))
+                .tooltip(tooltip)
+        };
+        let wanted = ToolbarButton::ALL.into_iter();
+        let wanted = wanted.filter(|one| self.applied.toolbar.contains(one));
+        let buttons = wanted.filter_map(|wanted| {
+            let button = match wanted {
+                ToolbarButton::NotesView => {
+                    // Over the gallery, an open note needs a way back.
+                    let (icon, tooltip) = match self.applied.notes_view {
+                        NotesView::Gallery if self.note_covers_gallery => {
+                            (IconName::LayoutGrid, "Back to the gallery")
+                        }
+                        NotesView::Gallery => (IconName::List, "Show as a list"),
+                        NotesView::List => (IconName::LayoutGrid, "Show as a gallery"),
+                    };
+                    button("notes-view", icon, tooltip.into())
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_view(cx)))
+                }
+                ToolbarButton::Attachments => {
+                    let tip = shortcuts::tip("Show or hide attachments", "Ctrl+Shift+A", cx);
+                    button("attachments", IconName::Paperclip, tip).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.toggle_attachments(window, cx);
+                        },
+                    ))
+                }
+                ToolbarButton::LocalGraph => {
+                    let text = "Show or hide the graph around this note";
+                    let tip = shortcuts::tip(text, "Ctrl+Shift+G", cx);
+                    button("local-graph", IconName::Waypoints, tip)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_local_graph(cx)))
+                }
+                ToolbarButton::Theme => {
+                    let icon = if cx.theme().mode.is_dark() {
+                        IconName::Sun
+                    } else {
+                        IconName::Moon
+                    };
+                    button(
+                        "theme",
+                        icon,
+                        shortcuts::tip("Light or dark", "Ctrl+Shift+L", cx),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
+                }
+                ToolbarButton::Print => button("print", IconName::Printer, "Print".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+                ToolbarButton::NewTab => {
+                    let tip = shortcuts::tip("New tab", "Ctrl+T", cx);
+                    button("new-tab", IconName::Plus, tip)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)))
+                }
+                ToolbarButton::Search => {
+                    let tip = shortcuts::tip("Search", "Ctrl+P", cx);
+                    button("search", IconName::Search, tip)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)))
+                }
+                ToolbarButton::NewNote => {
+                    let tip = shortcuts::tip("New note", "Ctrl+N", cx);
+                    button("new-note", IconName::SquarePen, tip)
+                        .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx)))
+                }
+                ToolbarButton::Templates => {
+                    return self.templates_button(cx).map(IntoElement::into_any_element);
+                }
+            };
+            let name = format!("toolbar-{wanted:?}");
+            Some(button.debug_selector(|| name).into_any_element())
+        });
+        buttons.collect()
+    }
+
+    fn print(&self, cx: &mut Context<Self>) {
+        let page = self.note.read(cx).page();
+        // Nothing can be read in a locked note, so there is nothing to print.
+        let page = page.filter(|page| !self.library.read(cx).is_sealed(*page));
+        if let Some(page) = page {
+            transfer_view::print(&self.library, page, cx);
+        }
     }
 
     /// Makes notes from templates, if there are any.
@@ -615,12 +707,12 @@ impl Render for MainWindow {
             .update(cx, |note, cx| note.set_covered(covered, cx));
         let content = match self.sidebar.read(cx).place() {
             Place::Notes(_) if let Some((attachments, _)) = &self.attachments => {
-                attachments.clone().into_any_element()
+                self.cards(attachments.clone()).into_any_element()
             }
             Place::Notes(_) => match self.applied.notes_view {
                 NotesView::List => self.notes_area(cx).into_any_element(),
                 NotesView::Gallery if self.note_covers_gallery => self.note_with_graph(cx),
-                NotesView::Gallery => self.gallery.clone().into_any_element(),
+                NotesView::Gallery => self.cards(self.gallery.clone()).into_any_element(),
             },
             Place::Graph => self.graph.clone().into_any_element(),
         };
@@ -666,11 +758,31 @@ impl Render for MainWindow {
                 settings.sidebar_width = width;
             }));
 
-        v_flex()
+        watch_use(v_flex(), &self.library)
             .size_full()
             .key_context(actions::MAIN_WINDOW)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NewNote, window, cx| this.new_note(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenTab, window, cx| this.open_new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.close_tab(this.tab, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.step_tab(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.step_tab(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextPane, window, cx| {
+                this.step_pane(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousPane, window, cx| {
+                this.step_pane(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                settings_view::open(&this.library, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
@@ -733,11 +845,13 @@ impl Render for MainWindow {
 /// Opens the main window. Dropping the task before it finishes cancels the request.
 pub fn open_main_window(library: Library, cx: &mut App) -> Task<Result<WindowHandle<Root>>> {
     let library = cx.new(|_| library);
+    desktop::keep(&library, cx);
+    shortcuts::follow(&library, cx);
     open_window(library, cx)
 }
 
 /// Opens one more main window on the same notes.
-fn open_another_window(library: Entity<Library>, cx: &mut App) {
+pub(crate) fn open_another_window(library: Entity<Library>, cx: &mut App) {
     let window = open_window(library, cx);
     cx.spawn(async move |_| {
         if let Err(error) = window.await {
@@ -832,6 +946,14 @@ pub(crate) mod tests {
             self.cx.run_until_parked();
         }
 
+        /// Buttons only do something when the key is let go.
+        pub(crate) fn press_enter(&mut self) {
+            self.keys("enter");
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            self.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            self.settle();
+        }
+
         pub(crate) fn keys(&mut self, keys: &str) {
             self.cx.simulate_keystrokes(keys);
             self.settle();
@@ -843,6 +965,21 @@ pub(crate) mod tests {
             self.keys("enter");
             self.cx.simulate_input(body);
             self.settle();
+        }
+
+        /// What a task gives, once the window and the database are done with it.
+        pub(crate) fn wait_for<T: 'static>(&mut self, task: Task<T>) -> T {
+            let result = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let slot = result.clone();
+            self.cx
+                .foreground_executor()
+                .spawn(async move { *slot.borrow_mut() = Some(task.await) })
+                .detach();
+            for _ in 0..10 {
+                self.settle();
+            }
+            let result = result.borrow_mut().take();
+            result.expect("the task did not end")
         }
 
         pub(crate) fn wait_for_autosave(&mut self) {
@@ -882,7 +1019,7 @@ pub(crate) mod tests {
         }
 
         /// What the open note shows now.
-        fn blocks(&self) -> Vec<tars_core::Block> {
+        pub(crate) fn blocks(&self) -> Vec<tars_core::Block> {
             self.view.read_with(&self.cx, |view, cx| {
                 view.note.read(cx).editor().read(cx).blocks().to_vec()
             })
@@ -900,7 +1037,20 @@ pub(crate) mod tests {
             result
         }
 
-        fn selected_title(&self) -> Option<String> {
+        /// The titles in the tabs, with a star at the open one.
+        pub(crate) fn tabs(&self) -> Vec<String> {
+            self.view.read_with(&self.cx, |view, cx| {
+                let title = |page: Option<PageId>| view.library.read(cx).title(page?);
+                let titles = view.tabs.iter().enumerate().map(|(index, tab)| {
+                    let title = title(tab.note.read(cx).page()).unwrap_or_default();
+                    let star = if index == view.tab { "*" } else { "" };
+                    format!("{star}{title}")
+                });
+                titles.collect()
+            })
+        }
+
+        pub(crate) fn selected_title(&self) -> Option<String> {
             self.view.read_with(&self.cx, |view, cx| {
                 let id = view.list.read(cx).selected()?;
                 Some(view.library.read(cx).note(id)?.title.clone())
@@ -918,8 +1068,26 @@ pub(crate) mod tests {
             self.settle();
         }
 
-        /// Clicks into the text of the open note.
-        fn focus_text(&mut self) {
+        /// Clicks what has this debug selector.
+        pub(crate) fn click(&mut self, name: &'static str) {
+            let place = self
+                .cx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("{name} is not on the screen"))
+                .center();
+            self.cx
+                .simulate_mouse_move(place, None, gpui::Modifiers::default());
+            self.settle();
+            self.cx.simulate_click(place, gpui::Modifiers::default());
+            self.settle();
+        }
+
+        pub(crate) fn is_shown(&mut self, name: &'static str) -> bool {
+            self.cx.debug_bounds(name).is_some()
+        }
+
+        /// Puts the cursor into the text of the open note.
+        pub(crate) fn focus_text(&mut self) {
             let editor = self
                 .view
                 .read_with(&self.cx, |view, cx| view.note.read(cx).editor().clone());
@@ -938,14 +1106,14 @@ pub(crate) mod tests {
             })
         }
 
-        fn found(&self) -> Vec<String> {
+        pub(crate) fn found(&self) -> Vec<String> {
             self.view.read_with(&self.cx, |view, cx| {
                 let (search, _) = view.search.as_ref().unwrap();
                 search.read(cx).titles(cx)
             })
         }
 
-        fn show(&mut self, source: Source) {
+        pub(crate) fn show(&mut self, source: Source) {
             let sidebar = self
                 .view
                 .read_with(&self.cx, |view, _| view.sidebar.clone());
@@ -1056,9 +1224,9 @@ pub(crate) mod tests {
         window.write_note("Plan", "two words");
         // The first item is the default font, so the second is Serif.
         window.keys("ctrl-shift-o down down enter");
-        // Below full width are outline, lock, favourite, copy link, new window
-        // and template.
-        window.keys("ctrl-shift-o up up up up up up up enter");
+        // Below full width are outline, lock, favourite, copy link, new window,
+        // history, password, archive, template, export and print.
+        window.keys("ctrl-shift-o up up up up up up up up up up up up enter");
         let look = window.saved_note("Plan").look;
         assert_eq!(look.font, PageFont::Serif);
         assert!(look.full_width && !look.small_text);

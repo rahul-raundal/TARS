@@ -1,8 +1,9 @@
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, ObjectFit, Pixels, SharedString, Subscription,
-    UniformListScrollHandle, Window, canvas, div, img, prelude::*, px, rems, uniform_list,
+    AnyElement, Context, Div, Entity, EventEmitter, ObjectFit, Pixels, Role, SharedString,
+    Subscription, UniformListScrollHandle, Window, canvas, div, img, prelude::*, px, rems,
+    uniform_list,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _,
@@ -17,6 +18,7 @@ use tars_core::{BlockId, MediaKind, PageFile, PageFileKind, PageId, PageLink, St
 use tars_editor::size_label;
 
 use crate::{
+    access::pressable,
     icons::{SmallPicture, thumbnail},
     library::{Library, Source, files},
 };
@@ -223,6 +225,7 @@ impl Attachments {
         v_flex().flex_1().min_w_0().px_2().child(
             v_flex()
                 .id(SharedString::from(format!("attachment-{block}")))
+                .map(|card| pressable(card, Role::Button, title.clone(), cx))
                 .cursor_pointer()
                 .gap_1()
                 .child(

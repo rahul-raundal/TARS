@@ -91,7 +91,61 @@ impl Block {
     }
 }
 
+/// Turns synced blocks into ordinary ones, wherever they are.
+pub fn without_sync(blocks: Vec<Block>) -> Vec<Block> {
+    let mut around: Vec<usize> = Vec::new();
+    let mut plain = Vec::with_capacity(blocks.len());
+    for mut block in blocks {
+        while around.last().is_some_and(|depth| block.depth <= *depth) {
+            around.pop();
+        }
+        if block.synced().is_some() {
+            around.push(block.depth);
+            continue;
+        }
+        if !around.is_empty() {
+            // The stored blocks stay with the other places.
+            block.id = BlockId::new();
+            block.depth -= around.len();
+        }
+        plain.push(block);
+    }
+    plain
+}
+
 impl Document {
+    /// Puts other content in place of everything, such as an old version of the
+    /// page. Blocks that are not in the page now get new IDs, as another page may
+    /// have them by now.
+    pub fn replace_all(&mut self, blocks: Vec<Block>, selection: Selection) -> Option<Edit> {
+        let here: std::collections::HashSet<_> =
+            self.blocks().iter().map(|block| block.id).collect();
+        let mut insert = without_sync(blocks);
+        for block in &mut insert {
+            if !here.contains(&block.id) {
+                block.id = BlockId::new();
+            }
+        }
+        if !self.is_editable() || insert == self.blocks() {
+            return None;
+        }
+        if insert.is_empty() {
+            insert.push(Block::paragraph(""));
+        }
+        let mut progress = Progress::default();
+        let remove = self.blocks().len();
+        self.apply(
+            &mut progress,
+            Operation::Blocks {
+                start: 0,
+                remove,
+                insert,
+            },
+        );
+        let after = Selection::cursor(Position::default());
+        self.finish(progress, selection, after, EditKind::Other)
+    }
+
     /// Every place that shows synced blocks.
     pub fn synced(&self) -> impl Iterator<Item = (usize, SyncId, SyncRole)> {
         self.blocks().iter().enumerate().filter_map(|(at, block)| {
@@ -385,5 +439,19 @@ mod tests {
         assert!(document.update_synced(sync, &[Block::paragraph("new")]));
         assert_eq!(plain_text(document.blocks()), "new\nnew\nend");
         assert!(!document.has_history());
+    }
+
+    #[test]
+    fn an_old_version_comes_back_without_syncing_and_can_be_undone() {
+        let synced = two_places().blocks().to_vec();
+        let plain = plain_text(&synced);
+        let mut now = Document::new(vec![Block::paragraph("now")]);
+        let before = now.blocks().to_vec();
+        let start = Selection::cursor(Position::new(0, 0));
+        now.replace_all(synced, start).unwrap();
+        assert_eq!(plain_text(now.blocks()), plain);
+        assert!(now.synced().next().is_none());
+        now.undo().unwrap();
+        assert_eq!(now.blocks(), before);
     }
 }

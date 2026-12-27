@@ -1,20 +1,35 @@
+mod clock;
 pub(crate) mod databases;
+mod emoji;
 pub(crate) mod files;
 mod graph;
+mod locks;
 mod pages;
+mod pdfs;
 mod tags;
+pub(crate) mod transfer;
+mod versions;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use self::clock::Automatic;
+pub(crate) use self::clock::start_clock;
+#[cfg(test)]
+pub(crate) use self::clock::tick;
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    time::Instant,
+};
 
 use gpui::{Context, EntityId, EventEmitter, SharedString, Task};
 use tars_core::{
     Block, Cover, Folder, FolderId, Matching, NoteSort, NoteSummary, OutgoingLink, PageFacts,
     PageFile, PageIcon, PageId, PageLook, SyncId, SyncRole, Tag, TagFilter, is_inside, now,
 };
-use tars_store::{Database, LibraryData, Result, Saved, Store, StoreError};
+use tars_store::{CustomEmoji, Database, LibraryData, Result, Saved, Store, StoreError, Vault};
 
 use self::databases::DatabaseState;
 pub(crate) use self::pages::{NoteKind, SearchFilter};
+use self::pdfs::PdfReading;
 use self::tags::{fits_rules, line_of_tags};
 use crate::{
     dates,
@@ -32,6 +47,8 @@ pub(crate) enum Source {
     Tags(TagFilter),
     /// Pages that new notes are made from.
     Templates,
+    /// Notes that are only found by links.
+    Archive,
     RecentlyDeleted,
 }
 
@@ -39,6 +56,7 @@ pub(crate) enum Source {
 #[derive(Debug, Default)]
 pub(crate) struct Counts {
     all: usize,
+    archived: usize,
     deleted: usize,
     folders: HashMap<Option<FolderId>, usize>,
 }
@@ -52,6 +70,7 @@ impl Counts {
             Source::Folder(id) => folder(Some(*id)),
             // The sidebar shows no count for these.
             Source::Tags(_) | Source::Templates => 0,
+            Source::Archive => self.archived,
             Source::RecentlyDeleted => self.deleted,
         }
     }
@@ -79,6 +98,17 @@ pub(crate) enum LibraryEvent {
         changed: Vec<(SyncId, Vec<Block>)>,
         by: Option<EntityId>,
     },
+    /// Whatever is being typed must be saved at once, as the stored notes are
+    /// about to be read or changed.
+    SaveNow,
+    /// Notes with a password must close.
+    NotesLocked,
+    /// Notes with a password can be read now.
+    NotesUnlocked,
+    CommentsChanged {
+        page: PageId,
+        by: EntityId,
+    },
     /// Something that the user asked for could not be done.
     Notice(SharedString),
 }
@@ -101,6 +131,13 @@ pub struct Library {
     /// The places on each page that show synced blocks.
     synced: HashMap<PageId, Vec<(SyncId, SyncRole)>>,
     databases: HashMap<PageId, DatabaseState>,
+    /// The passwords that notes are locked with, the newest first.
+    vaults: Vec<Vault>,
+    automatic: Automatic,
+    emoji: Vec<CustomEmoji>,
+    pdf_reading: PdfReading,
+    /// When the user last did something in a window.
+    used_at: Option<Instant>,
     settings: Settings,
 }
 
@@ -111,8 +148,9 @@ impl Library {
     /// Blocks, so call it before opening a window.
     pub fn load(store: Store) -> Result<Self> {
         let limit = dates::trash_limit(now());
+        transfer::remove_printed(&Self::printing_folder(&store));
         let stored = store.files();
-        let (data, settings) = store.run_blocking(move |database| {
+        let (data, (vaults, runs), settings) = store.run_blocking(move |database| {
             if let Some(limit) = limit {
                 let purged = database.purge_deleted_before(limit)?;
                 tracing::info!(purged, "removed expired notes");
@@ -127,7 +165,10 @@ impl Library {
                 }
                 Err(error) => return Err(error),
             };
-            Ok((database.library()?, settings))
+            let versions = database.thin_out_versions(now())?;
+            tracing::info!(versions, "removed old versions of notes");
+            let kept = (database.vaults()?, database.schedule_runs()?);
+            Ok((database.library()?, kept, settings))
         })?;
         let LibraryData {
             folders,
@@ -136,6 +177,7 @@ impl Library {
             files,
             synced,
             databases,
+            emoji,
         } = data;
         let mut links_from: HashMap<_, Vec<_>> = HashMap::new();
         for (page, link) in links {
@@ -161,6 +203,11 @@ impl Library {
                 .into_iter()
                 .map(|database| (database.page, DatabaseState::new(database)))
                 .collect(),
+            vaults,
+            automatic: Automatic::new(runs),
+            emoji,
+            pdf_reading: PdfReading::ToDo,
+            used_at: None,
             settings,
         };
         for (page, links) in links_from {
@@ -217,25 +264,37 @@ impl Library {
 
     pub(crate) fn contains(&self, source: &Source, note: &NoteSummary) -> bool {
         let is_deleted = note.deleted_at.is_some();
+        let is_listed = note.is_listed();
         if note.is_template {
             return match source {
-                Source::Templates => !is_deleted && !self.is_row(note),
+                Source::Templates => is_listed && !self.is_row(note),
                 Source::RecentlyDeleted => is_deleted && !self.went_with_database(note),
+                Source::Archive => !is_deleted && !is_listed && !self.is_row(note),
                 Source::AllNotes | Source::Notes | Source::Folder(_) | Source::Tags(_) => false,
             };
         }
         match source {
             Source::Templates => false,
             // Rows are only listed in their database.
-            Source::AllNotes => !is_deleted && !self.is_row(note),
-            Source::Notes => !is_deleted && note.folder.is_none() && note.parent.is_none(),
+            Source::AllNotes => is_listed && !self.is_row(note),
+            Source::Notes => is_listed && note.folder.is_none() && note.parent.is_none(),
             Source::Folder(id) => match self.folder(*id).and_then(|folder| folder.rules.as_ref()) {
                 Some(rules) => fits_rules(rules, note),
-                None => !is_deleted && note.folder == Some(*id),
+                None => is_listed && note.folder == Some(*id),
             },
-            Source::Tags(filter) => !is_deleted && filter.fits(&note.tags),
+            Source::Tags(filter) => is_listed && filter.fits(&note.tags),
+            // With the one they are inside of, if that is archived too.
+            Source::Archive => !is_deleted && !is_listed && !self.went_with_archived(note),
             Source::RecentlyDeleted => is_deleted && !self.went_with_database(note),
         }
+    }
+
+    /// Whether a page was archived together with the one it is inside of, which
+    /// stands for it.
+    fn went_with_archived(&self, note: &NoteSummary) -> bool {
+        note.parent
+            .and_then(|parent| self.note(parent))
+            .is_some_and(|parent| parent.archived_at == note.archived_at)
     }
 
     /// Whether a row was deleted together with its database, which stands for it.
@@ -254,6 +313,7 @@ impl Library {
             | Source::Notes
             | Source::Tags(_)
             | Source::Templates
+            | Source::Archive
             | Source::RecentlyDeleted => None,
         };
         own.unwrap_or(self.settings.sort)
@@ -274,6 +334,7 @@ impl Library {
             | Source::Notes
             | Source::Folder(_)
             | Source::Tags(_)
+            | Source::Archive
             | Source::Templates => {
                 self.sort(source).apply(&mut notes);
             }
@@ -291,6 +352,8 @@ impl Library {
         for note in self.notes.values() {
             if note.deleted_at.is_some() {
                 counts.deleted += usize::from(!self.went_with_database(note));
+            } else if !note.is_listed() {
+                counts.archived += usize::from(self.contains(&Source::Archive, note));
             } else if !note.is_template {
                 counts.all += usize::from(!self.is_row(note));
                 if note.parent.is_none() {
@@ -320,9 +383,11 @@ impl Library {
                 };
                 (None, tags)
             }
-            Source::AllNotes | Source::Notes | Source::Templates | Source::RecentlyDeleted => {
-                (None, Vec::new())
-            }
+            Source::AllNotes
+            | Source::Notes
+            | Source::Templates
+            | Source::Archive
+            | Source::RecentlyDeleted => (None, Vec::new()),
         };
         let mut note = NoteSummary::new(folder);
         note.is_template = *source == Source::Templates;
@@ -342,7 +407,8 @@ impl Library {
         if self.database_of(id).is_some() {
             return self.duplicate_row(id, cx);
         }
-        let original = self.notes.get(&id)?;
+        // The copy would not be locked.
+        let original = self.notes.get(&id).filter(|note| !note.sealed)?;
         let mut copy = NoteSummary::new(original.folder);
         if !original.title.is_empty() {
             copy.title = format!("{} copy", original.title);
@@ -375,7 +441,7 @@ impl Library {
         id: PageId,
         cx: &mut Context<Self>,
     ) -> Option<PageId> {
-        let original = self.notes.get(&id)?;
+        let original = self.notes.get(&id).filter(|note| !note.sealed)?;
         let template = NoteSummary {
             title: original.title.clone(),
             is_template: true,
@@ -405,6 +471,7 @@ impl Library {
             | Source::Notes
             | Source::Tags(_)
             | Source::Templates
+            | Source::Archive
             | Source::RecentlyDeleted => None,
         };
         let note = NoteSummary {
@@ -465,7 +532,9 @@ impl Library {
     ) {
         if let Some(note) = self.notes.get_mut(&id) {
             note.title = title;
-            note.preview = preview;
+            if !note.sealed {
+                note.preview = preview;
+            }
             note.edited_at = now();
             self.touch_database_of(id);
             cx.notify();
@@ -488,7 +557,7 @@ impl Library {
         by: EntityId,
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<()>>> {
-        if self.set_facts(id, PageFacts::new(&blocks)) {
+        if !self.is_sealed(id) && self.set_facts(id, PageFacts::new(&blocks)) {
             cx.notify();
         }
         let note = self.notes.get(&id)?.clone();
@@ -596,6 +665,7 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         self.restore_note(id, cx);
+        self.unarchive(id, cx);
         self.change_note(id, cx, |note| {
             note.folder = folder;
             note.parent = None;
@@ -746,6 +816,23 @@ impl Library {
             .map_or(0, |folder| folder.position.saturating_add(1))
     }
 
+    /// Makes a note in the folder with this name, which is made if needed.
+    pub(crate) fn create_in_folder(&mut self, name: &str, cx: &mut Context<Self>) -> PageId {
+        let mut folders = self.folders.iter();
+        let known = folders.find(|folder| {
+            folder.parent.is_none() && folder.rules.is_none() && folder.name == name
+        });
+        let folder = match known {
+            Some(folder) => folder.id,
+            None => {
+                let folder = self.create_folder(None, cx);
+                self.rename_folder(folder, name.to_owned(), cx);
+                folder
+            }
+        };
+        self.create_note(&Source::Folder(folder), cx)
+    }
+
     pub(crate) fn create_folder(
         &mut self,
         parent: Option<FolderId>,
@@ -779,6 +866,11 @@ impl Library {
         let folder = folder.clone();
         self.write(cx, move |database| database.save_folder(&folder));
         cx.notify();
+    }
+
+    pub(crate) fn folder_name(&self, id: FolderId) -> Option<String> {
+        let folder = self.folders.iter().find(|folder| folder.id == id)?;
+        Some(folder.name.clone())
     }
 
     pub(crate) fn rename_folder(&mut self, id: FolderId, name: String, cx: &mut Context<Self>) {

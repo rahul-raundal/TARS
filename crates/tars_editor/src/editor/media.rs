@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, Bounds, ClipboardItem, Context, Corners, Div, ImageSource, ImgResourceLoader,
-    MouseButton, Pixels, Point, RenderImage, Resource, SharedString, Size, Stateful, Window,
+    MouseButton, Pixels, Point, RenderImage, Resource, Role, SharedString, Size, Stateful, Window,
     canvas, div, img, point, prelude::*, px, size, svg,
 };
 use tars_core::{
@@ -574,8 +574,11 @@ impl Editor {
         id: impl Into<gpui::ElementId>,
         label: impl Into<SharedString>,
     ) -> Stateful<Div> {
+        let label = label.into();
         div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
             .flex_none()
             .px(px(8.))
             .py(px(2.))
@@ -584,7 +587,7 @@ impl Editor {
             .text_color(self.style.text)
             .hover(|button| button.bg(self.style.hover))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(label.into())
+            .child(label)
     }
 
     /// A small button with a picture. Clicks on it don't reach the page.
@@ -592,6 +595,7 @@ impl Editor {
         &self,
         id: impl Into<gpui::ElementId>,
         icon: &'static str,
+        name: &'static str,
         is_on: bool,
     ) -> Stateful<Div> {
         let color = if is_on {
@@ -601,6 +605,8 @@ impl Editor {
         };
         div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(name)
             .flex_none()
             .size(px(24.))
             .flex()
@@ -789,20 +795,30 @@ impl Editor {
                 .border_color(self.style.border)
                 .when(is_picture, |line| {
                     line.child(
-                        self.icon_button(("picture-full", row), "icons/maximize-2.svg", false)
-                            .on_click(command(MediaCommand::FullScreen)),
+                        self.icon_button(
+                            ("picture-full", row),
+                            "icons/maximize-2.svg",
+                            "Full screen",
+                            false,
+                        )
+                        .on_click(command(MediaCommand::FullScreen)),
                     )
                     .child(
-                        self.icon_button(("picture-crop", row), "icons/crop.svg", false)
+                        self.icon_button(("picture-crop", row), "icons/crop.svg", "Crop", false)
                             .on_click(command(MediaCommand::Crop)),
                     )
                 })
                 .child(
-                    self.icon_button(("picture-caption", row), "icons/captions.svg", false)
-                        .on_click(command(MediaCommand::Caption)),
+                    self.icon_button(
+                        ("picture-caption", row),
+                        "icons/captions.svg",
+                        "Caption",
+                        false,
+                    )
+                    .on_click(command(MediaCommand::Caption)),
                 )
                 .child(
-                    self.icon_button(("picture-more", row), "icons/ellipsis.svg", false)
+                    self.icon_button(("picture-more", row), "icons/ellipsis.svg", "More", false)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_media_menu(id, window, cx);
                         })),
@@ -997,7 +1013,7 @@ impl Editor {
         let id = self.rows[row].id;
         let is_shown = self.hovered == Some(row) && self.can_edit() && !self.is_dragging();
         is_shown.then(|| {
-            self.icon_button(("file-more", row), "icons/ellipsis.svg", false)
+            self.icon_button(("file-more", row), "icons/ellipsis.svg", "More", false)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_media_menu(id, window, cx);
                 }))

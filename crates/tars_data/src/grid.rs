@@ -65,7 +65,7 @@ fn quoted(text: String) -> String {
 
 /// What text means in a cell. Options that don't exist yet are added.
 /// `None` if it doesn't fit there, `Some(None)` if it empties the cell.
-fn read_cell(
+pub(crate) fn read_cell(
     property: &mut Property,
     text: &str,
     today: Date,

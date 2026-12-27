@@ -1,4 +1,6 @@
-use gpui::{App, KeyBinding, actions};
+use std::collections::HashMap;
+
+use gpui::{App, Global, KeyBinding, SharedString, actions};
 
 pub(crate) const EDITOR: &str = "Editor";
 /// Added while a menu is open.
@@ -55,6 +57,7 @@ actions!(
         ToggleCode,
         EditLink,
         AddEquation,
+        AddComment,
         ShowPicture,
         Escape,
         Indent,
@@ -83,6 +86,25 @@ actions!(
         MenuClose
     ]
 );
+
+/// What menus show for shortcuts that the user changed, by what they show
+/// otherwise. Nothing is shown for one without keys.
+#[derive(Default)]
+struct ChangedKeys(HashMap<String, Option<SharedString>>);
+
+impl Global for ChangedKeys {}
+
+/// Call when the user changes shortcuts, with names such as "Ctrl+B".
+pub fn set_changed_keys(changed: HashMap<String, Option<SharedString>>, cx: &mut App) {
+    cx.set_global(ChangedKeys(changed));
+}
+
+/// The keys to show for a shortcut that has `usual` keys.
+pub fn shown_keys(usual: &str, cx: &App) -> Option<SharedString> {
+    cx.try_global::<ChangedKeys>()
+        .and_then(|changed| changed.0.get(usual).cloned())
+        .unwrap_or_else(|| Some(usual.to_owned().into()))
+}
 
 /// Registers the editor's shortcuts. Call once, before opening any window.
 pub fn init(cx: &mut App) {
@@ -138,6 +160,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-e", ToggleCode, editor),
         KeyBinding::new("ctrl-k", EditLink, editor),
         KeyBinding::new("ctrl-shift-e", AddEquation, editor),
+        KeyBinding::new("ctrl-shift-m", AddComment, editor),
         KeyBinding::new("space", ShowPicture, Some(PICTURE)),
         KeyBinding::new("escape", Escape, editor),
         KeyBinding::new("tab", Indent, editor),
