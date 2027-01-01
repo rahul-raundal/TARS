@@ -4,6 +4,7 @@ import {
     ArrowDownToLine,
     BookOpen,
     Cubes3,
+    Grip,
     Keyboard,
     LayoutSideContentLeft,
     Palette,
@@ -12,6 +13,7 @@ import {
 
 const ICONS: Record<string, ReactNode> = {
     blocks: <Cubes3 />,
+    handle: <Grip />,
     install: <ArrowDownToLine />,
     introduction: <BookOpen />,
     keyboard: <Keyboard />,

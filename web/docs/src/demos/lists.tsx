@@ -17,6 +17,18 @@ const ERRANDS = makeBlocks(
     {kind: "todo", text: "Tomatoes"},
 );
 
+const MIXED = makeBlocks(
+    {kind: "h2", text: "Saturday"},
+    {text: "Water the plants"},
+    {text: "Buy bread"},
+    {text: "Call Ana"},
+    {kind: "quote", text: "Nothing else today"},
+);
+
+export function WorkingWithBlocksDemo() {
+    return <Paper blocks={MIXED} label="Example of a note with a few blocks" />;
+}
+
 export function ToDoDemo() {
     return <Paper blocks={TO_DOS} label="Example of a to-do list" placeholder="Type [] here" />;
 }

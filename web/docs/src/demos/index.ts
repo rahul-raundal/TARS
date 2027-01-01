@@ -16,7 +16,14 @@ import {
     TimelineDemo,
 } from "./databases/views";
 import {BreadcrumbDemo, ColumnsDemo, ContentsDemo, TableDemo} from "./layout";
-import {BulletsDemo, NumbersDemo, SortedToDoDemo, ToDoDemo, TogglesDemo} from "./lists";
+import {
+    BulletsDemo,
+    NumbersDemo,
+    SortedToDoDemo,
+    ToDoDemo,
+    TogglesDemo,
+    WorkingWithBlocksDemo,
+} from "./lists";
 import {DrawingDemo, FileDemo, ImageDemo, SoundDemo, WebDemo} from "./media";
 import {AttachmentsDemo} from "./notes/attachments";
 import {SmartFolderDemo, TagFilterDemo} from "./notes/filters";
@@ -521,6 +528,17 @@ export const DEMOS = {
     "tag-filter": {
         Component: TagFilterDemo,
         keys: [{click: "A tag", does: "Picks it. Again leaves it out, and once more ends that"}],
+    },
+    "working-with-blocks": {
+        Component: WorkingWithBlocksDemo,
+        keys: [
+            {does: "Moves the block up", press: "Ctrl+Shift+Up"},
+            {does: "Moves it down", press: "Ctrl+Shift+Down"},
+            {does: "Puts a copy below", press: "Ctrl+D"},
+            {does: "Makes it a to-do", press: "Ctrl+Shift+4"},
+            {does: "Makes it text again", press: "Ctrl+Shift+0"},
+            {does: "Undoes the last change", press: "Ctrl+Z"},
+        ],
     },
 } satisfies Record<string, DemoInfo>;
 
