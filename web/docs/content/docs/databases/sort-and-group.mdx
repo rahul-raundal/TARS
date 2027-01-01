@@ -1,0 +1,38 @@
+---
+title: Sort and group
+description: Put the pages in order, or in parts.
+---
+
+## Usage
+
+<Demo name="sort-and-group" />
+
+## Sort
+
+Click **Sort** above the rows and choose a property, then **Ascending** or **Descending**. Or click the name of a column and pick **Sort ascending**.
+
+- With more than one sort, the first matters most. The next one only decides between pages that are the same in the first.
+- Options are sorted in the order of their list, not by name.
+- Pages without a value come last, in both directions.
+
+Rows can only be moved by hand if there is no sorting. Remove it under **Sort** to drag them again.
+
+## Group
+
+Open the view options and pick **Group**, then a property in **Group by**. Each value gets a part of its own, and a click on its arrow closes it.
+
+| Setting           | What it does                                                                  |
+| ----------------- | ----------------------------------------------------------------------------- |
+| Sub-group by      | Groups again inside every group                                               |
+| By                | Puts dates together by day, week, month or year, and text by its first letter |
+| Order             | Turns the order of the groups round                                           |
+| Hide empty groups | Leaves out groups without pages                                               |
+| Beside the name   | Shows the number of rows, or a [total](./totals.mdx) such as the sum          |
+
+Files, IDs, rollups, formulas and buttons can't make groups.
+
+A new row in a group gets its value. If you add a row under _Food_, its kind is Food.
+
+## Colour rows
+
+Pick **Colour rows** in the view options, then **Add a rule**. A rule is a filter with a colour, for the whole row or for one cell. If more than one rule fits, the first counts.

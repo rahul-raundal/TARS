@@ -1,0 +1,44 @@
+---
+title: Table view
+description: Every page is a row, and every property a column.
+---
+
+## Usage
+
+<Demo name="table-view" />
+
+## Add one
+
+<AddBlock menu="Table view" />
+
+## Keys
+
+Click a cell to change it. Press <Keys press="Esc" /> to stop writing and keep the cell selected.
+
+| Keys                                                         | What they do                                      |
+| ------------------------------------------------------------ | ------------------------------------------------- |
+| The arrows, <Keys press="Tab" />, <Keys press="Shift+Tab" /> | Go to another cell                                |
+| <Keys press="Enter" />                                       | Changes the cell                                  |
+| <Keys press="Delete" />                                      | Clears the cells                                  |
+| <Keys press="Shift" /> and an arrow or a click               | Selects more than one cell                        |
+| <Keys press="Ctrl+C" />, <Keys press="Ctrl+V" />             | Copies and pastes the cells                       |
+| <Keys press="Ctrl+D" />                                      | Fills the selected cells below with the first one |
+| <Keys press="Ctrl+R" />                                      | Fills the selected cells to the right             |
+
+If more than one cell of a column is selected, a change in one of them changes them all.
+
+## Rows
+
+Click the dots beside a row for its menu. There you can insert a row above or below, duplicate it, copy a link to it, or delete it. Drag the dots to move the row.
+
+Rows can't be moved by hand while the view is [sorted](./sort-and-group.mdx).
+
+## Columns
+
+- Drag the name of a column to move it, and its edge to change the width.
+- **Freeze up to here** in its menu keeps the first columns in place while the others scroll.
+- **Wrap text** shows long values in full. **Wrap all columns**, under **Layout** in the view options, does that for the whole table.
+
+## Totals
+
+Point below a column and click **Calculate** to count or add up its values. See [totals](./totals.mdx).

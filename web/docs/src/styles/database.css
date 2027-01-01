@@ -1,0 +1,131 @@
+/* The databases of the examples. They use the colours of the look they are in. */
+
+.db-tag {
+    min-height: 20px;
+    background: color-mix(in oklab, var(--tint) 22%, transparent);
+    line-height: 20px;
+}
+
+.dark .db-tag {
+    background: color-mix(in oklab, var(--tint) 35%, transparent);
+}
+
+.db-box {
+    min-width: 200px;
+    max-width: 290px;
+    padding: 6px;
+    border: 1px solid var(--tars-line);
+    border-radius: max(var(--tars-radius), 8px);
+    background: var(--tars-popover);
+    box-shadow: 0 10px 30px rgb(0 0 0 / 18%);
+    color: var(--tars-ink);
+    font-family: var(--tars-font);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+.db-field {
+    width: 100%;
+    min-height: 30px;
+    padding: 3px 8px;
+    border: 1px solid var(--tars-line);
+    border-radius: var(--tars-radius);
+    background: var(--tars-popover);
+    color: var(--tars-ink);
+    font-size: 13px;
+
+    &:focus-visible {
+        border-color: var(--tars-mark);
+        outline: 1px solid var(--tars-mark);
+    }
+
+    option {
+        background: var(--tars-popover);
+        color: var(--tars-ink);
+    }
+}
+
+.dark .db-field {
+    color-scheme: dark;
+}
+
+.db-table {
+    min-width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 14px;
+    line-height: 20px;
+    table-layout: fixed;
+
+    thead th {
+        height: 32px;
+        padding: 0 8px;
+        border-block: 1px solid var(--tars-line);
+        font-size: 13px;
+        font-weight: 400;
+        text-align: start;
+    }
+
+    thead th + th,
+    .db-cell + .db-cell {
+        border-inline-start: 1px solid var(--tars-line);
+    }
+
+    tfoot td {
+        vertical-align: top;
+    }
+}
+
+.db-gutter {
+    width: 24px;
+    padding: 4px 0;
+    vertical-align: top;
+}
+
+.db-cell {
+    position: relative;
+    height: 34px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--tars-line);
+    cursor: pointer;
+    vertical-align: top;
+
+    &:focus {
+        outline: 2px solid var(--tars-mark);
+        outline-offset: -2px;
+    }
+}
+
+.db-group {
+    padding: 10px 0 4px;
+    font-weight: 400;
+    text-align: start;
+}
+
+.db-drop > .db-cell {
+    box-shadow: inset 0 2px 0 var(--tars-mark);
+}
+
+.db-column {
+    background: color-mix(in oklab, var(--tars-fill) 60%, transparent);
+
+    &[data-colour] {
+        background: color-mix(in oklab, var(--tint) 12%, transparent);
+    }
+}
+
+.db-weekend {
+    background: color-mix(in oklab, var(--tars-fill) 55%, transparent);
+}
+
+/* The names stay in place, so the bars must not show through them. */
+.db-side {
+    border-inline-end: 1px solid var(--tars-line);
+    background: var(--tars-popover);
+}
+
+/* As wide as its longest name, and no wider than the example. */
+select.db-field {
+    width: auto;
+    max-width: 100%;
+}

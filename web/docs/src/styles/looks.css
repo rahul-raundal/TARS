@@ -1,0 +1,475 @@
+/* The colours of each look, light and dark, as in the app:
+   crates/tars_ui/src/theme/palette.rs, and crates/tars_ui/src/theme.rs for Classic.
+   The ones of Glass fit `public/glass.png`.
+
+   `data-look` can be on any element, so that a card can show another look. On
+   `fill` and `selected`, text is always `ink`. Others are too hard to read there. */
+
+[data-look="classic"] {
+    --tars-window: #fafafa;
+    --tars-pane: #ffffff;
+    --tars-popover: #ffffff;
+    --tars-ink: #0a0a0a;
+    --tars-faint: #737373;
+    --tars-line: #e5e5e5;
+    --tars-fill: #f5f5f5;
+    --tars-hover: #f5f5f5;
+    --tars-selected: #ffde66;
+    --tars-selection: rgb(85 160 252 / 30%);
+    --tars-accent: #e09900;
+    --tars-link: #116cd4;
+    --tars-button: #171717;
+    --tars-on-button: #fafafa;
+    --tars-edge: #e5e5e5;
+    --tars-mark: #e09900;
+}
+
+.dark[data-look="classic"],
+.dark [data-look="classic"] {
+    --tars-window: #0a0a0a;
+    --tars-pane: #0a0a0a;
+    --tars-popover: #0a0a0a;
+    --tars-ink: #fafafa;
+    --tars-faint: #a3a3a3;
+    --tars-line: #262626;
+    --tars-fill: #262626;
+    --tars-hover: #262626;
+    --tars-selected: #8c6b17;
+    --tars-selection: rgb(29 78 216 / 55%);
+    --tars-accent: #f9c424;
+    --tars-link: #68a9f3;
+    --tars-button: #fafafa;
+    --tars-on-button: #171717;
+    --tars-edge: #262626;
+    --tars-mark: #f9c424;
+}
+
+[data-look="dots"] {
+    --tars-window: #e4e4e4;
+    --tars-pane: #ffffff;
+    --tars-popover: #ffffff;
+    --tars-ink: #0a0a0a;
+    --tars-faint: #626262;
+    --tars-line: #dedede;
+    --tars-edge: #d8d8d8;
+    --tars-grid: #c4c4c4;
+    --tars-fill: #ececec;
+    --tars-hover: #f1f1f1;
+    --tars-selected: #e6e6e6;
+    --tars-selection: rgb(215 25 33 / 35%);
+    --tars-accent: #3c3c3c;
+    --tars-mark: #d71921;
+    --tars-link: #d71921;
+    --tars-button: #0a0a0a;
+    --tars-on-button: #ffffff;
+}
+
+.dark[data-look="dots"],
+.dark [data-look="dots"] {
+    --tars-window: #000000;
+    --tars-pane: #0e0e0e;
+    --tars-popover: #1a1a1a;
+    --tars-ink: #ffffff;
+    --tars-faint: #9b9b9b;
+    --tars-line: #2b2b2b;
+    --tars-edge: #222222;
+    --tars-grid: #2a2a2a;
+    --tars-fill: #1f1f1f;
+    --tars-hover: #1c1c1c;
+    --tars-selected: #2a2a2a;
+    --tars-selection: rgb(215 25 33 / 35%);
+    --tars-accent: #c9c9c9;
+    --tars-mark: #d71921;
+    --tars-link: #e73139;
+    --tars-button: #ffffff;
+    --tars-on-button: #0a0a0a;
+}
+
+[data-look="glass"] {
+    --tars-window: #6e8296;
+    --tars-pane: rgb(235 238 240 / 51.3%);
+    --tars-popover: #e3e7eb;
+    --tars-ink: #0d1012;
+    --tars-faint: rgb(13 16 18 / 74%);
+    --tars-line: rgb(13 16 18 / 16%);
+    --tars-edge: rgb(255 255 255 / 60%);
+    --tars-fill: rgb(13 16 18 / 10%);
+    --tars-hover: rgb(13 16 18 / 10%);
+    --tars-selected: rgb(13 16 18 / 12%);
+    --tars-selection: rgb(243 158 97 / 42%);
+    --tars-accent: #572806;
+    --tars-mark: #572806;
+    --tars-link: #572806;
+    --tars-button: #0d1012;
+    --tars-on-button: #ebeef0;
+}
+
+.dark[data-look="glass"],
+.dark [data-look="glass"] {
+    --tars-window: #6e8296;
+    --tars-pane: rgb(31 36 42 / 68.7%);
+    --tars-popover: #303942;
+    --tars-ink: #ffffff;
+    --tars-faint: rgb(255 255 255 / 78%);
+    --tars-line: rgb(255 255 255 / 16%);
+    --tars-edge: rgb(255 255 255 / 24%);
+    --tars-fill: rgb(255 255 255 / 10%);
+    --tars-hover: rgb(255 255 255 / 10%);
+    --tars-selected: rgb(255 255 255 / 20%);
+    --tars-selection: rgb(243 158 97 / 42%);
+    --tars-accent: #f7bb90;
+    --tars-mark: #f7bb90;
+    --tars-link: #f7bb90;
+    --tars-button: #ffffff;
+    --tars-on-button: #1f242a;
+}
+
+[data-look="blueprint"] {
+    --tars-window: #e9eef9;
+    --tars-pane: #f7f9fe;
+    --tars-popover: #ffffff;
+    --tars-ink: #16307c;
+    --tars-faint: #4d64a6;
+    --tars-line: rgb(22 48 124 / 32%);
+    --tars-edge: rgb(22 48 124 / 85%);
+    --tars-grid: rgb(22 48 124 / 7%);
+    --tars-fill: rgb(22 48 124 / 10%);
+    --tars-hover: rgb(22 48 124 / 10%);
+    --tars-selected: rgb(22 48 124 / 20%);
+    --tars-selection: rgb(22 48 124 / 28%);
+    --tars-accent: #2a4bad;
+    --tars-mark: #16307c;
+    --tars-link: #1d4fd0;
+    --tars-button: #16307c;
+    --tars-on-button: #ffffff;
+}
+
+.dark[data-look="blueprint"],
+.dark [data-look="blueprint"] {
+    --tars-window: #10276b;
+    --tars-pane: #142f7d;
+    --tars-popover: #1a388e;
+    --tars-ink: #f2f6ff;
+    --tars-faint: #b4c6f2;
+    --tars-line: rgb(242 246 255 / 32%);
+    --tars-edge: rgb(242 246 255 / 85%);
+    --tars-grid: rgb(242 246 255 / 5.5%);
+    --tars-fill: rgb(242 246 255 / 10%);
+    --tars-hover: rgb(242 246 255 / 10%);
+    --tars-selected: rgb(242 246 255 / 26%);
+    --tars-selection: rgb(242 246 255 / 28%);
+    --tars-accent: #dbe6ff;
+    --tars-mark: #ffffff;
+    --tars-link: #9fd0ff;
+    --tars-button: #f2f6ff;
+    --tars-on-button: #142f7d;
+}
+
+/* Shapes, fonts and what is behind everything. */
+
+[data-look] {
+    --tars-radius: 6px;
+    --tars-radius-lg: 8px;
+    --tars-gap: 0px;
+    --tars-font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --tars-heading-font: var(--tars-font);
+    --tars-heading-weight: 650;
+    --tars-label-case: none;
+    --tars-label-spacing: normal;
+    --tars-backdrop: none;
+    --tars-backdrop-size: auto;
+}
+
+[data-look="dots"][data-look] {
+    --tars-radius: 12px;
+    --tars-radius-lg: 22px;
+    --tars-gap: 12px;
+    --tars-heading-font: var(--font-doto), var(--tars-font);
+    --tars-heading-weight: 800;
+    --tars-label-case: uppercase;
+    --tars-label-spacing: 0.06em;
+    --tars-backdrop: radial-gradient(circle, var(--tars-grid) 1px, transparent 1.5px);
+    --tars-backdrop-size: 14px 14px;
+}
+
+[data-look="glass"][data-look] {
+    --tars-radius: 10px;
+    --tars-radius-lg: 18px;
+    --tars-gap: 12px;
+    --tars-backdrop: url("/glass.png");
+    --tars-backdrop-size: cover;
+}
+
+/* Bahnschrift and Segoe Print come with Windows, and Tars uses them too. Others
+   get free fonts that are alike. */
+[data-look="blueprint"][data-look] {
+    --tars-radius: 2px;
+    --tars-radius-lg: 3px;
+    --tars-gap: 12px;
+    --tars-font: "Bahnschrift", var(--font-barlow), sans-serif;
+    --tars-heading-font: "Segoe Print", var(--font-patrick-hand), cursive;
+    --tars-heading-weight: 400;
+    --tars-label-case: uppercase;
+    --tars-label-spacing: 0.06em;
+    --tars-backdrop:
+        linear-gradient(var(--tars-grid) 1px, transparent 1px),
+        linear-gradient(90deg, var(--tars-grid) 1px, transparent 1px);
+    --tars-backdrop-size: 24px 24px;
+}
+
+/* The nine colours of text, readable on each look: `readable` in palette.rs. */
+[data-look="classic"] {
+    --tint-grey: #787774;
+    --tint-brown: #976d57;
+    --tint-orange: #cc782f;
+    --tint-yellow: #c29343;
+    --tint-green: #548164;
+    --tint-blue: #487ca5;
+    --tint-purple: #8a67ab;
+    --tint-pink: #b35488;
+    --tint-red: #c4554d;
+}
+
+.dark[data-look="classic"],
+.dark [data-look="classic"] {
+    --tint-grey: #9b9b9b;
+    --tint-brown: #ba856f;
+    --tint-orange: #c77d48;
+    --tint-yellow: #ca9849;
+    --tint-green: #529e72;
+    --tint-blue: #379ad3;
+    --tint-purple: #9d68d3;
+    --tint-pink: #d15796;
+    --tint-red: #df5452;
+}
+
+[data-look="dots"] {
+    --tint-grey: #757471;
+    --tint-brown: #976d57;
+    --tint-orange: #a86327;
+    --tint-yellow: #946f30;
+    --tint-green: #527e62;
+    --tint-blue: #4679a1;
+    --tint-purple: #8a67ab;
+    --tint-pink: #b35488;
+    --tint-red: #c25048;
+}
+
+.dark[data-look="dots"],
+.dark [data-look="dots"] {
+    --tint-grey: #9b9b9b;
+    --tint-brown: #ba856f;
+    --tint-orange: #c77d48;
+    --tint-yellow: #ca9849;
+    --tint-green: #529e72;
+    --tint-blue: #379ad3;
+    --tint-purple: #9d68d3;
+    --tint-pink: #d15796;
+    --tint-red: #df5452;
+}
+
+[data-look="glass"] {
+    --tint-grey: #484746;
+    --tint-brown: #5b4134;
+    --tint-orange: #6b3f19;
+    --tint-yellow: #59431d;
+    --tint-green: #324d3c;
+    --tint-blue: #2b4a63;
+    --tint-purple: #563d6e;
+    --tint-pink: #723355;
+    --tint-red: #7b2e29;
+}
+
+.dark[data-look="glass"],
+.dark [data-look="glass"] {
+    --tint-grey: #acacac;
+    --tint-brown: #cba393;
+    --tint-orange: #d6a17a;
+    --tint-yellow: #d1a560;
+    --tint-green: #7aba95;
+    --tint-blue: #6eb6df;
+    --tint-purple: #c2a1e4;
+    --tint-pink: #e296bd;
+    --tint-red: #eb9493;
+}
+
+[data-look="blueprint"] {
+    --tint-grey: #72716e;
+    --tint-brown: #8f6853;
+    --tint-orange: #a36026;
+    --tint-yellow: #8f6b2e;
+    --tint-green: #507b5f;
+    --tint-blue: #44769d;
+    --tint-purple: #8763a9;
+    --tint-pink: #b14f85;
+    --tint-red: #c14b43;
+}
+
+.dark[data-look="blueprint"],
+.dark [data-look="blueprint"] {
+    --tint-grey: #a0a0a0;
+    --tint-brown: #c39481;
+    --tint-orange: #cf9063;
+    --tint-yellow: #ca9849;
+    --tint-green: #63ae83;
+    --tint-blue: #50a7d8;
+    --tint-purple: #b58ede;
+    --tint-pink: #dc81b0;
+    --tint-red: #e88382;
+}
+
+/* These pages use the colours of the look too. Classic keeps the calm grey of
+   HeroUI, with the yellow of Tars. */
+
+html[data-look="classic"] {
+    --background: #ffffff;
+    --accent: #f5b21d;
+    --accent-foreground: #2b1d02;
+    --focus: #a86f00;
+}
+
+html.dark[data-look="classic"] {
+    --background: #060607;
+    --accent: #f9c424;
+    --focus: #f9c424;
+}
+
+html[data-look="dots"],
+html[data-look="glass"],
+html[data-look="blueprint"] {
+    --background: var(--page);
+    --foreground: var(--tars-ink);
+    --surface: var(--page);
+    --surface-foreground: var(--tars-ink);
+    --overlay: var(--tars-popover);
+    --overlay-foreground: var(--tars-ink);
+    --muted: color-mix(in oklab, var(--tars-ink) 72%, var(--page));
+    --default: color-mix(in oklab, var(--tars-ink) 10%, var(--page));
+    --default-foreground: var(--tars-ink);
+    --segment: var(--tars-popover);
+    --segment-foreground: var(--tars-ink);
+    --field-background: var(--tars-popover);
+    --field-foreground: var(--tars-ink);
+    --border: color-mix(in oklab, var(--tars-ink) 18%, var(--page));
+    --separator: color-mix(in oklab, var(--tars-ink) 14%, var(--page));
+    --accent: var(--tars-mark);
+    --accent-foreground: var(--page);
+    --focus: var(--accent);
+}
+
+html[data-look="dots"] {
+    --page: #ffffff;
+    --accent-foreground: #ffffff;
+}
+
+/* Mixing so little white into pure black can't be seen, so these are set by hand. */
+html.dark[data-look="dots"] {
+    --page: #000000;
+    --default: #262626;
+    --border: #333333;
+    --separator: #2b2b2b;
+    --docs-card: #161616;
+    --docs-demo: #1b1b1b;
+    --docs-item-active: #242424;
+    --docs-item-hover: #181818;
+    --docs-popover: #1b1b1b;
+}
+
+html[data-look="glass"] {
+    --page: #e9edf0;
+}
+
+html.dark[data-look="glass"] {
+    --page: #1c2229;
+}
+
+html[data-look="blueprint"] {
+    --page: #f7f9fe;
+    --font-sans: var(--tars-font);
+}
+
+html.dark[data-look="blueprint"] {
+    --page: #142f7d;
+}
+
+/* What is behind an example. */
+.tars-backdrop {
+    scrollbar-color: var(--tars-faint) transparent;
+    scrollbar-width: thin;
+    background-image: var(--tars-backdrop);
+    background-position: center;
+    background-size: var(--tars-backdrop-size);
+}
+
+.tars-heading {
+    font-family: var(--tars-heading-font);
+    font-weight: var(--tars-heading-weight);
+}
+
+html[data-look="dots"] :is(.docs-title, .prose > :is(h2, h3)),
+html[data-look="blueprint"] :is(.docs-title, .prose > :is(h2, h3)) {
+    font-family: var(--tars-heading-font);
+    font-weight: var(--tars-heading-weight);
+}
+
+/* The example of the whole window. In Classic the parts touch, and in the other
+   looks each one is a pane of its own. */
+.tars-window {
+    gap: var(--tars-gap);
+    min-height: 460px;
+    font-family: var(--tars-font);
+}
+
+[data-look="classic"] .tars-window {
+    border: 1px solid var(--tars-line);
+    border-radius: 10px;
+    background: var(--tars-pane);
+    box-shadow: 0 18px 50px rgb(0 0 0 / 12%);
+
+    .tars-part + .tars-part {
+        border-left: 1px solid var(--tars-line);
+    }
+
+    .tars-part:first-child {
+        border-radius: 9px 0 0 9px;
+        background: var(--tars-window);
+    }
+}
+
+html:not([data-look="classic"]) .tars-part {
+    border: 1px solid var(--tars-edge);
+    border-radius: var(--tars-radius-lg);
+    background-color: var(--tars-pane);
+}
+
+html[data-look="glass"] .tars-part {
+    backdrop-filter: blur(18px);
+}
+
+html[data-look="blueprint"] .tars-part {
+    background-image: var(--tars-backdrop);
+    background-size: var(--tars-backdrop-size);
+}
+
+.uppercase-look {
+    letter-spacing: var(--tars-label-spacing);
+    text-transform: var(--tars-label-case);
+}
+
+/* A note without the window around it. Classic needs no edge on the stage. */
+html[data-look="classic"] .tars-paper {
+    color: var(--tars-ink);
+}
+
+html:not([data-look="classic"]) .tars-paper {
+    padding: 20px 22px;
+    border: 1px solid var(--tars-edge);
+    border-radius: var(--tars-radius-lg);
+    background-color: var(--tars-pane);
+    color: var(--tars-ink);
+    font-family: var(--tars-font);
+}
+
+html[data-look="glass"] .tars-paper {
+    backdrop-filter: blur(18px);
+}

@@ -1,0 +1,58 @@
+---
+title: Help
+description: What to do when something doesn't work.
+---
+
+## I can't find a note
+
+1. [Search](../find/search.mdx) for a word in it, with <Keys press="Ctrl+P" />.
+2. Look in [Recently Deleted](../notes/deleted-and-archived.mdx). Notes stay there for 30 days.
+3. Look in the archive. Search doesn't look there.
+
+## I deleted some text by mistake
+
+Press <Keys press="Ctrl+Z" />. If that is too late, go back in the [version history](./version-history.mdx).
+
+## Tars doesn't open
+
+Look for its icon beside the clock, also behind the small arrow. Click it to open the window.
+
+If you see **Tars could not open your notes**, the message below it says why:
+
+- **Tars is already open.** Another copy uses your notes. Quit it from its icon beside the clock.
+- Anything else: make sure that your disk isn't full, and restart the computer. Don't delete the folder with your notes.
+
+## Messages
+
+| Message                                           | What to do                                                                            |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Your last change could not be saved               | Make room on your disk. Keep the window open, and copy what you just wrote to be safe |
+| Parts of this note need a newer version of Tars   | [Update Tars](../install.mdx#update). Nothing in the note is lost                     |
+| Drawing needs Microsoft Edge WebView2             | Install WebView2 from the website of Microsoft                                        |
+| Another app already uses the keys for quick notes | Choose other keys in **Settings**, **Quick notes and tray**                           |
+
+## I get no reminders
+
+- Tars has to be [running](../plan/reminders.mdx). After you turn on your computer, open it once.
+- Look in the Windows settings, under **Notifications**, whether Tars may show them.
+- Look whether **Do not disturb** is on in Windows.
+
+## A key does nothing
+
+- You may have changed it. Look in **Settings**, **Shortcuts**.
+- Another app may use the same keys everywhere in Windows.
+
+## I forgot the password of a locked note
+
+Nobody can open the note without it. Type any password to see your hint. See [Locked notes](./locked-notes.mdx).
+
+## Tell somebody about a problem
+
+When Tars stops by itself, it writes a file into the folder `crashes`, next to [your notes](./your-data.mdx). This file helps to find the mistake.
+
+<Callout type="warn" title="Read the file first">
+    It may have text from one of your notes in it. Take out what nobody else should see before you
+    send it.
+</Callout>
+
+The folder `logs` has files about what Tars did. There is no text of your notes in them.

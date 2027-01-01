@@ -1,0 +1,44 @@
+---
+title: Locked notes
+description: Protect a note with a password, so that only you can read it.
+---
+
+## Lock a note
+
+Right-click the note in the list and choose **Lock with Password**. The first time, you choose the password. It is used for every note that you lock from then on.
+
+The text of a locked note is encrypted on your computer. The list shows only its title and the word **Locked**, and [search](../find/search.mdx) finds only its title. So don't put a secret in the title.
+
+<Callout type="warn" title="Don't forget the password">
+    Tars can't recover a forgotten password, and nobody else can either. Write a hint that helps
+    only you. Tars shows it after a wrong password.
+</Callout>
+
+## Read it
+
+Open the note and type your password. The other notes with this password open too. They lock again:
+
+- when you haven't used Tars for 15 minutes. You can change this time
+- when you close the last window
+- when you click **Lock Now** in **Settings**, **Locked notes**
+
+## Change or remove the lock
+
+| To                        | Do this                                                                                                                                   |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Make it an ordinary note  | Open the [page options](../notes/page-options.mdx) and choose **Remove password lock…**                                                   |
+| Change the password       | Open **Settings**, **Locked notes**, and click **Change…**                                                                                |
+| Go on without the old one | Click **Forgot it?**, then **Set Another Password**. It is for notes that you lock from now on. The old notes still need the old password |
+
+## What can't be locked
+
+- Databases and their rows
+- Notes with files or pictures
+- Notes with [synced blocks](../blocks/synced-block.mdx)
+- Notes with [pages inside](../notes/pages-in-pages.mdx)
+- [Note templates](../notes/note-templates.mdx)
+
+## Good to know
+
+- A lock doesn't reach into copies. [Backups](./your-data.mdx) and exports from before you locked the note can still have its text.
+- **Lock page** in the [page options](../notes/page-options.mdx) is something else. It only stops you from changing a page by accident.

@@ -1,0 +1,49 @@
+---
+title: Totals
+description: Count, add up or compare the values of a column.
+---
+
+## Usage
+
+<Demo name="totals" />
+
+## Add one
+
+Point below the last row of a table and click **Calculate**, or pick **Calculate** in the menu of a column. A total counts the rows that the view shows, so filters change it.
+
+## For every property
+
+| Total               | What it shows                                       |
+| ------------------- | --------------------------------------------------- |
+| Count all           | The number of rows                                  |
+| Count values        | The number of values. Two options in a cell are two |
+| Count unique values | The number of different values                      |
+| Count empty         | The rows without a value                            |
+| Count not empty     | The rows with a value                               |
+| Percent empty       | The share of rows without a value                   |
+| Percent not empty   | The share of rows with a value                      |
+
+## For numbers
+
+| Total   | What it shows                                                           |
+| ------- | ----------------------------------------------------------------------- |
+| Sum     | All numbers together                                                    |
+| Average | The sum divided by how many there are                                   |
+| Median  | The number in the middle, which one very large number can't change much |
+| Min     | The smallest number                                                     |
+| Max     | The largest number                                                      |
+| Range   | The difference between the largest and the smallest                     |
+
+Empty cells are left out. They don't count as 0.
+
+## For dates
+
+**Earliest date**, **Latest date**, and **Date range**, the time between the two.
+
+## For checkboxes
+
+**Checked** and **Unchecked** count the boxes. **Percent checked** and **Percent unchecked** show their share.
+
+## Elsewhere
+
+The same totals can stand beside the name of a [group](./sort-and-group.mdx), in a [chart](./chart.mdx) and in a [rollup](./relations-and-rollups.mdx).

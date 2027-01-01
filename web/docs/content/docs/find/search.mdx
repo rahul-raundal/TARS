@@ -1,0 +1,61 @@
+---
+title: Search
+description: Find a note by its words, or by when you wrote it.
+---
+
+## Usage
+
+Press <Keys press="Ctrl+P" /> in Tars. Today is 1 January 2027 in this example.
+
+<Demo name="search" />
+
+## Search for words
+
+- The words can be in any order, and all of them have to be there.
+- The start of a word is enough: `sta` finds **station**.
+- Words in quotes have to follow each other: `"start page"`.
+- Notes with the words in their title come first.
+
+Search also finds the names of files, and the words in a PDF. Scans are only pictures of text, so the words in them are not found.
+
+## Search in everyday words
+
+Say when you made or changed a note, or what it has. Tars shows what it understood in a chip above the results. Click the chip to search for the words that you typed instead.
+
+| Type                                                  | Finds                                             |
+| ----------------------------------------------------- | ------------------------------------------------- |
+| `notes created last week`                             | Notes made from Monday to Sunday of that week     |
+| `garden notes edited today`                           | Notes about the garden that you changed today     |
+| `created in june 2025`, `created june from last year` | Notes made in that month                          |
+| `edited since november`                               | Notes changed from 1 November on                  |
+| `created before 2026`                                 | Notes made up to the end of 2025                  |
+| `made in the last 10 days`                            | Notes made from nine days ago until today         |
+| `notes with unticked to-dos`                          | Notes with something left to do                   |
+| `notes with attachments about the roof`               | Notes with files that also have the word **roof** |
+
+It also knows **with checklists**, **with links**, **with tags** and **locked notes**. You don't have to remember them: the empty search suggests them.
+
+## Filters
+
+| Filter          | What it does                                                          |
+| --------------- | --------------------------------------------------------------------- |
+| Sort            | **Best match**, **Last edited**, or **Newest** for the note made last |
+| Title only      | Leaves out the text of the notes                                      |
+| In              | One folder                                                            |
+| Created, Edited | A time, from today to the last 12 months                              |
+
+## What search leaves out
+
+- [Deleted and archived notes](../notes/deleted-and-archived.mdx)
+- The text of [locked notes](../settings/locked-notes.mdx). It finds only their titles
+- Text inside [drawings](../blocks/drawing.mdx)
+- Events of your [calendars](../plan/calendars.mdx)
+- The properties of a database, other than the title. Databases have [a search of their own](../databases/filters.mdx)
+
+## Find in a note
+
+Press <Keys press="Ctrl+F" /> to look for words in the open note. This also finds letters inside a word.
+
+<Demo name="find-in-note" />
+
+<Keys press="Esc" /> closes the bar.

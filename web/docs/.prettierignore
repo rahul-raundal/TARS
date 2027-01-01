@@ -1,0 +1,6 @@
+.next/
+.source/
+out/
+licenses/
+bun.lock
+next-env.d.ts

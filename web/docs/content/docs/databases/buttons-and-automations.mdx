@@ -1,0 +1,41 @@
+---
+title: Buttons and automations
+description: Let Tars do the same few steps for you.
+---
+
+## Buttons
+
+A button does its steps when you click it. It can stand in a [note](../blocks/button.mdx), or in every row of a database:
+
+<Demo name="row-button" />
+
+To add one to every row, add a property and choose **Button**. Give it a name, then add its steps.
+
+| Step                | What it does                                                        |
+| ------------------- | ------------------------------------------------------------------- |
+| Add page to…        | Adds a page to a database, with the values you set                  |
+| Edit pages in…      | Changes **This page**, or the pages of a database that fit a filter |
+| Show confirmation   | Asks first. The next steps only happen if you agree                 |
+| Open page or URL    | Opens a page or a web address                                       |
+| Send a notification | Shows a notification of Windows                                     |
+| Define variables    | Gives names to values for the steps after it                        |
+
+A value can be fixed, or a [formula](./formulas.mdx).
+
+## Automations
+
+An automation does its steps by itself when something happens. Here, a booking that is done is also paid:
+
+<Demo name="automation" />
+
+Pick **Automations** in the view options, then **New Automation**.
+
+1. Under **When**, choose what starts it: **Something happens to a page** or **At set times**.
+2. For a page, add one or more triggers: **A page is added**, **Any property is edited**, or one property. With a filter, it only counts for pages that fit.
+3. Under **Do**, add the steps: **Add page to…**, **Edit pages in…**, **Archive pages**, **Send a notification** or **Define variables**.
+
+The switch beside its name turns an automation off without deleting it.
+
+## When they run
+
+Automations run while Tars is open or in the tray. What should have happened at a set time while your computer was off happens when Tars next opens.

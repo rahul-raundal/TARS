@@ -1,0 +1,87 @@
+---
+title: Databases
+description: Pages that share the same properties, such as a date or a price.
+---
+
+A database is a list of pages. Every page in it has the same properties, and you can look at the pages in different ways: as a table, as cards, on a calendar. Here is a trip to try. Pick another view above the rows:
+
+<Demo name="database" />
+
+## Add one
+
+<AddBlock menu="Table view" />
+
+Each view has its own line in the menu: **Table view**, **Board view**, **List view**, **Gallery view**, **Calendar view**, **Timeline view**, **Chart view** and **Form view**. They all make the same kind of database, and you can add the other views later.
+
+These add a database between the other blocks of your note. To give it a page of its own, pick **Database** in the same menu.
+
+| You have                 | How it becomes a database                                                   |
+| ------------------------ | --------------------------------------------------------------------------- |
+| A simple table in a note | Pick **Turn into database** in the menu of the [table](../blocks/table.mdx) |
+| An empty page            | Pick **Turn into database** in the options of the page                      |
+| A CSV file               | Pick **Import CSV…** in the view options of a database                      |
+
+## Every row is a page
+
+A row is a real page that can hold text, pictures and everything else a note can. Click a card to open it, or point at the name in a table and click **OPEN**.
+
+A page opens beside the rows, in a window over them, or in full. Each view has its own setting for that: open the view options, then **Layout**, and choose **Open pages in**. While a page is open, <Keys press="Ctrl+Shift+J" /> goes to the next one and <Keys press="Ctrl+Shift+K" /> to the one before.
+
+## Views
+
+A view is a way to look at the rows. It has its own filters, sorting and groups, but not its own rows: what you change in one view changes in all of them.
+
+- Click **+** beside the views to add one.
+- Click the view that is open to rename, duplicate or delete it, or to choose another **Layout**.
+- Pick **Linked view of database** in the <Keys press="/" /> menu to show a database in a second note.
+
+<Cards>
+    <Card
+        title="Table"
+        href="/docs/databases/table"
+        description="Rows and columns, to change many values quickly."
+    />
+    <Card
+        title="Board"
+        href="/docs/databases/board"
+        description="Cards in columns, such as one for each status."
+    />
+    <Card
+        title="List"
+        href="/docs/databases/list"
+        description="Only names, for pages that you read."
+    />
+    <Card title="Gallery" href="/docs/databases/gallery" description="Cards with a picture." />
+    <Card
+        title="Calendar"
+        href="/docs/databases/calendar"
+        description="Pages on the days of a month or week."
+    />
+    <Card
+        title="Timeline"
+        href="/docs/databases/timeline"
+        description="Bars from a first to a last day."
+    />
+    <Card
+        title="Chart"
+        href="/docs/databases/chart"
+        description="Bars, a line, a ring or one large number."
+    />
+    <Card
+        title="Form"
+        href="/docs/databases/form"
+        description="Questions that add a page when you answer them."
+    />
+</Cards>
+
+## Find a row
+
+Click **Search in this database** above the rows. The search for all notes finds a row by its title and by what is written on its page, but not by its other properties.
+
+## Keep it as it is
+
+Pick **Lock database** in the view options, and no property, option or view can be changed by accident. You can still add pages and fill them in. **Lock views** keeps only the views as they are.
+
+## Undo
+
+<Keys press="Ctrl+Z" /> also undoes changes in a database. Tars remembers them until you close it.

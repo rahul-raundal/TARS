@@ -1,0 +1,71 @@
+---
+title: Calendars
+description: See the events of your calendars beside your notes, and write about them.
+---
+
+## Usage
+
+These events are made up. Click one to see its details, then click **New Note**.
+
+<Demo name="calendars" />
+
+## Open the calendar page
+
+Press <Keys press="Ctrl+Shift+C" />, or click **Calendar** in the sidebar.
+
+| Keys                                             | What they do                            |
+| ------------------------------------------------ | --------------------------------------- |
+| <Keys press="M" /> and <Keys press="W" />        | Show a month or a week                  |
+| <Keys press="Left" /> and <Keys press="Right" /> | Go to the month or week before or after |
+| <Keys press="T" />                               | Goes back to today                      |
+| <Keys press="Esc" />                             | Closes the page                         |
+
+Click **Calendars** to choose which ones are shown.
+
+## Add a calendar
+
+Tars reads a calendar from its **ICS link**. You copy this link once from the app or website of your calendar. Tars never asks for your password there.
+
+<Steps>
+<Step>
+
+### Copy the link
+
+**Google Calendar.** Open calendar.google.com on a computer, then **Settings**. Choose your calendar on the left, and copy **Secret address in iCal format**.
+
+**Outlook.** Open outlook.com, then **Settings**, **Calendar** and **Shared calendars**. Publish your calendar there, and copy the ICS link.
+
+**iCloud.** Open the Calendar app, share the calendar, and turn on **Public Calendar**. Copy the link.
+
+Other apps have such a link too. It starts with `https://` or `webcal://`.
+
+</Step>
+<Step>
+
+### Paste it in Tars
+
+Open **Settings** with <Keys press="Ctrl+," /> and go to **Calendars**. Paste the link, and choose a name and a colour.
+
+</Step>
+</Steps>
+
+<Callout type="warn" title="Keep the link to yourself">
+    Anyone who has the link can read your calendar. Tars keeps it only on this computer.
+</Callout>
+
+## Notes about events
+
+**New Note** makes a note with the time, the place, the people and the link to the video call at the top. Later the same button says **Open Note**. The note stays with its event, even when the event moves to another day.
+
+**Join** opens the video call in your browser.
+
+## Good to know
+
+- Tars only reads your calendars. Add and change events in the app that you use now.
+- Tars looks for changes every half hour. To do it at once, click **Calendars**, then **Look for changes now**. Google and Outlook can take hours to put a change into the link.
+- Without the internet you see the events from the last time.
+- Some companies don't allow such links for their calendars.
+- Events don't give [reminders](./reminders.mdx), and [search](../find/search.mdx) doesn't find them. It does find your notes about them.
+- If you remove a calendar from Tars, nothing changes in the calendar itself, and your notes stay.
+
+To put your own notes or tasks on a calendar, use [a database with the view Calendar](../databases/calendar.mdx).

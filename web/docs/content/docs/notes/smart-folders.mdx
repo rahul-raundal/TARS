@@ -1,0 +1,38 @@
+---
+title: Smart folders
+description: A folder that fills itself, by rules that you set.
+---
+
+## Usage
+
+Today is 1 January 2027 in this example.
+
+<Demo name="smart-folder" />
+
+## Add one
+
+Click the button with a folder and a plus at the bottom of the sidebar, then **New Smart Folder**. Give it a name and at least one rule.
+
+| Rule                    | Which notes it finds                                        |
+| ----------------------- | ----------------------------------------------------------- |
+| Tag                     | Notes with that [tag](../blocks/tags.mdx)                   |
+| Untagged notes only     | Notes without any tag                                       |
+| Date created, or edited | From today to the last 12 months. Today is one of the days  |
+| Checklists              | Notes with to-dos, with open ones, or with every one ticked |
+| Pinned notes only       | Notes at the top of their list                              |
+
+With **all**, a note has to fit every rule. With **any**, one is enough.
+
+## Its notes
+
+The notes stay in the folders that they are in, so the same note can be in more than one smart folder. That is why you can't drag a note to a smart folder.
+
+A new note that you make there goes to **Notes**, with the tags that the rules ask for.
+
+To change the rules, right-click the folder and pick **Edit Rules**. Deleting the folder leaves its notes where they are.
+
+## Turn a folder into a smart one
+
+Right-click a folder and pick **Make Into Smart Folder**. Its notes move to **Notes** and get a tag with the name of the folder, and the folder then shows every note with that tag.
+
+You can't undo this. It works for folders without other folders inside.

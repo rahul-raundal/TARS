@@ -1,0 +1,78 @@
+---
+title: Properties
+description: What you can note about the pages of a database.
+---
+
+## Usage
+
+<Demo name="properties" />
+
+## Add one
+
+Click **+** after the last column of a table, or **Add a property** on the page of a row. Then choose a type and give it a name.
+
+## Types
+
+| Type          | What it holds                                                                 |
+| ------------- | ----------------------------------------------------------------------------- |
+| Title         | The name of the page. Every database has exactly one                          |
+| Text          | A few words                                                                   |
+| Number        | A number, also as money, as percent, or drawn as a bar or a ring              |
+| Select        | One option out of a list                                                      |
+| Multi-select  | Any number of options                                                         |
+| Status        | One option that is to do, in progress or complete                             |
+| Date          | A day, with a time, an end and a reminder if you like                         |
+| Files & media | Pictures and other files                                                      |
+| Checkbox      | A box to tick                                                                 |
+| URL           | A web address                                                                 |
+| Email         | An email address                                                              |
+| Phone         | A phone number                                                                |
+| Place         | An address as text                                                            |
+| Relation      | Pages of a database. See [relations and rollups](./relations-and-rollups.mdx) |
+| Button        | A button in every row. See [buttons](./buttons-and-automations.mdx)           |
+
+Tars fills in these by itself:
+
+| Type             | What it shows                                                                  |
+| ---------------- | ------------------------------------------------------------------------------ |
+| Created time     | When the page was made                                                         |
+| Last edited time | When it was last changed                                                       |
+| ID               | A number for each page, with letters before it if you like                     |
+| Rollup           | Something about linked pages. See [rollups](./relations-and-rollups.mdx)       |
+| Formula          | Something worked out from the other properties. See [formulas](./formulas.mdx) |
+
+## Options
+
+Click a select, and type to find an option. If there is none with that name, <Keys press="Enter" /> creates it. Click the dots beside an option to rename it, move it, change its colour or delete it.
+
+The options of a status are in three groups: **To-do**, **In progress** and **Complete**.
+
+## Dates
+
+Click a date to open the calendar. Turn on **End date** for something that takes longer than a day, and **Include time** for an hour. **Remind** shows a notification.
+
+In the settings of the property you choose how dates are written, such as `5 May 2027`, `05/05/2027` or **Relative**, which shows words like Tomorrow.
+
+## Numbers
+
+Choose how a number is written in the settings of the property: with commas, as percent, or as money. **Show as** draws it as a bar or a ring. **Full at** is the number that fills it.
+
+In a percent property, type 50 for 50%.
+
+## Change one
+
+Click the name of a column for its menu.
+
+| Pick               | What happens                                                        |
+| ------------------ | ------------------------------------------------------------------- |
+| Edit property…     | Changes the name and the settings of its type                       |
+| Change type        | Makes it another type. Tars asks first if some values would be lost |
+| Hide               | Takes the column out of this view. The values stay                  |
+| Duplicate property | Adds another one with the same settings                             |
+| Delete property    | Takes it out of the database                                        |
+
+A deleted property can come back: open the view options, then **Properties**, and click **Restore** under **Deleted properties**.
+
+## On the page
+
+The properties of a row are at the top of its page. For each of them you can choose **Always show**, **Hide when empty** or **Always hide** under **On the page** in its settings.

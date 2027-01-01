@@ -1,0 +1,397 @@
+/* Adapted from the HeroUI docs (Apache-2.0, see licenses/heroui.txt). Changed for Tars. */
+
+#nd-notebook-layout {
+    transition: none;
+}
+
+/* Pills in the docs top bar, mobile bar and drawer. Unlayered so they win over
+   HeroUI button variant backgrounds. */
+.docs-pill {
+    border: none;
+    border-radius: 9999px;
+    background-color: var(--docs-control);
+    color: var(--docs-fg-muted);
+}
+
+.docs-pill .docs-pill-segment {
+    background-color: transparent;
+}
+
+.docs-pill-segment {
+    border-radius: 9999px;
+    color: var(--docs-fg-muted);
+    transition:
+        background-color 150ms var(--ease-smooth),
+        color 150ms var(--ease-smooth);
+
+    &:hover,
+    &[data-hovered="true"] {
+        background-color: var(--docs-control-hover);
+        color: var(--docs-fg);
+    }
+
+    &[data-open="true"],
+    &[aria-expanded="true"] {
+        background-color: var(--docs-control-open);
+        color: var(--docs-fg);
+    }
+
+    /* Primary label or icon (Copy prompt, prev / next) */
+    &[data-strong] {
+        color: var(--foreground);
+    }
+}
+
+/* Sidebar */
+#nd-sidebar,
+#nd-sidebar-mobile {
+    /* External links (meta.json `[icon][Title](https://…)`) get a trailing arrow */
+    a[rel="noreferrer noopener"]::after {
+        content: "";
+        flex-shrink: 0;
+        width: 10px;
+        height: 10px;
+        background-color: currentColor;
+        mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 18L18 6m0 0H9m9 0v9" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/></svg>')
+            center / contain no-repeat;
+        opacity: 0.45;
+    }
+
+    a[rel="noreferrer noopener"]:hover::after {
+        opacity: 0.8;
+    }
+
+    [data-sidebar-section]:first-child {
+        margin-top: 0;
+    }
+
+    /* Status frontmatter (new / updated / preview) renders a StatusChip as the item
+     icon; in the sidebar it reads as a muted tag in the right slot. */
+    a > .chip {
+        margin-inline-start: auto;
+        height: auto;
+        padding: 0 0 0 8px;
+        border: none;
+        background: none;
+        color: var(--docs-fg-faint);
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.07em;
+        line-height: 1;
+        text-transform: uppercase;
+
+        * {
+            color: inherit;
+            font: inherit;
+            letter-spacing: inherit;
+            padding: 0;
+        }
+    }
+}
+
+/* Native sidebar scrollbar: hidden until hover/focus so it stays discoverable
+   without the delayed overlay thumb from Radix ScrollArea. */
+[data-docs-sidebar-viewport] {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+
+    &:hover,
+    &:focus-within {
+        scrollbar-color: var(--scrollbar) transparent;
+    }
+}
+
+/* Search results scroll shadow. fumadocs owns the scrolling `#fd-search-list` and its arrow-key
+   navigation only scrolls that listbox, so it can't be wrapped in <ScrollShadow>. This applies
+   ScrollShadow's scroll-driven fade to it instead, reusing its keyframes from @heroui/styles.
+   Engines without scroll timelines keep the plain list. */
+@supports (animation-timeline: scroll(self)) {
+    .docs-search-list #fd-search-list {
+        --scroll-shadow-size: 32px;
+
+        animation:
+            scroll-shadow-start-fade linear both,
+            scroll-shadow-end-fade linear both;
+        animation-timeline: scroll(self block), scroll(self block);
+        animation-range:
+            0 var(--scroll-shadow-size),
+            calc(100% - var(--scroll-shadow-size)) 100%;
+        /* The second layer keeps the scrollbar lane opaque so the thumb never fades. */
+        mask-image:
+            linear-gradient(
+                180deg,
+                transparent 0,
+                #000 var(--scroll-shadow-start-fade),
+                #000 calc(100% - var(--scroll-shadow-end-fade)),
+                transparent 100%
+            ),
+            linear-gradient(#000, #000);
+        mask-position:
+            left top,
+            right top;
+        mask-repeat: no-repeat;
+        mask-size:
+            100% 100%,
+            8px 100%;
+    }
+}
+
+/* Soft pill on a tinted panel: "View code" and the TOC Pro card CTA. Light uses
+   surface, since default is about the same gray as the panel there. */
+.docs-soft-pill {
+    border: none;
+    background-color: var(--surface);
+    box-shadow: none;
+    color: var(--muted);
+    transition:
+        background-color 150ms var(--ease-smooth),
+        color 150ms var(--ease-smooth);
+
+    &:hover,
+    &[data-hovered="true"] {
+        background-color: color-mix(in oklab, var(--surface) 94%, var(--surface-foreground));
+        color: var(--surface-foreground);
+    }
+}
+
+:is(.dark, [data-theme="dark"]) .docs-soft-pill {
+    background-color: var(--default);
+
+    &:hover,
+    &[data-hovered="true"] {
+        background-color: var(--default-hover);
+        color: var(--default-foreground);
+    }
+}
+
+/* The page's first demo is the hero example */
+#nd-page .prose > .component-preview-container:first-of-type .preview {
+    min-height: 340px;
+}
+
+/* ============================================================================
+   FUMADOCS UI - TABLE OF CONTENTS
+   ============================================================================ */
+
+#nd-toc {
+    @apply transition-none;
+}
+
+[data-toc-popover] {
+    @apply z-20;
+
+    header {
+        padding: 0 0.5rem;
+        background: var(--background) !important;
+        backdrop-filter: none !important;
+    }
+}
+
+/* Below xl the TOC bar sits right under `#nd-nav-actions`, so drop the actions
+   bar's fade, which would paint over it. */
+@media (width < 80rem) {
+    #nd-notebook-layout:has([data-toc-popover]) #nd-nav-actions::after {
+        display: none;
+    }
+}
+
+/* ============================================================================
+   PROSE & CONTENT STYLES
+   ============================================================================ */
+
+/* Docs page typography: one text color for body, table cells, bold, links and
+   inline code, so inline marks read by weight and a light fill instead of
+   contrast jumps. Quotes stay muted.
+   Every rule skips `.not-prose` subtrees (component demos, code blocks), the
+   same way the fumadocs prose rules do, so component styles stay untouched.
+   Type scale: 15px body from tablet up, 16px on phones. Headings, tables and
+   inline code size in em, so they follow the body size at every breakpoint. */
+#nd-page .prose {
+    --tw-prose-bold: var(--docs-fg);
+
+    font-size: 16px;
+    line-height: 1.75;
+
+    @media (width >= 48rem) {
+        font-size: 15px;
+    }
+
+    :where(p, li, td):not(:where(.not-prose, .not-prose *)) {
+        color: var(--docs-fg);
+    }
+
+    :where(blockquote):not(:where(.not-prose, .not-prose *)) {
+        color: var(--docs-fg-muted);
+    }
+
+    :where(strong):not(:where(.not-prose, .not-prose *)) {
+        font-weight: 600;
+    }
+
+    :where(h2):not(:where(.not-prose, .not-prose *)) {
+        margin-top: 2.5rem;
+        margin-bottom: 1rem;
+        color: var(--foreground);
+        font-size: 1.25em;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        line-height: 1.4;
+    }
+
+    :where(h3):not(:where(.not-prose, .not-prose *)) {
+        margin-top: 2rem;
+        margin-bottom: 0.5rem;
+        color: var(--foreground);
+        font-size: 1.125em;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        line-height: 1.45;
+    }
+
+    :where(table):not(:where(.not-prose, .not-prose *)) {
+        font-size: 1em;
+        line-height: 1.5;
+    }
+
+    > :is(h2, h3):first-child {
+        margin-top: 0;
+    }
+
+    :where(:not(pre) > code):not(:where(.not-prose *)) {
+        padding: 0.125em 0.3em;
+        border: none;
+        border-radius: 0.35em;
+        background: var(--docs-code-inline);
+        color: inherit;
+        font-family: var(--font-mono);
+        font-size: 0.85em;
+    }
+
+    :where(:is(h2, h3, h4) code):not(:where(.not-prose *)) {
+        font-size: 0.9em;
+    }
+}
+
+/* Demos and other `.not-prose` blocks keep the 16px base they had before the
+   prose scale, so component previews never resize with the breakpoint. Layered,
+   so a text utility on the block itself still wins. */
+@layer base {
+    #nd-page .prose :where(.not-prose):not(:where(.not-prose *)) {
+        font-size: 1rem;
+        line-height: 1.75rem;
+    }
+}
+
+/* Prose links (neutral): body color, medium weight, a faint underline that
+   goes solid on hover / keyboard focus. No transition. */
+.prose :where(a:not([data-card])):not(:where(.not-prose, .not-prose *)) {
+    color: inherit;
+    font-weight: 500;
+    text-decoration-line: underline;
+    text-decoration-color: color-mix(in oklab, currentColor 30%, transparent);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 4px;
+    transition: none;
+
+    &:hover,
+    &:focus-visible {
+        opacity: 1;
+        text-decoration-color: currentColor;
+    }
+}
+
+/* Standalone code blocks (MDX fences, Usage imports): one flat panel. */
+#nd-page .shiki:not(:where(.preview *)) {
+    margin-block: 1rem;
+    border: none;
+    border-radius: 16px;
+    background: var(--docs-demo);
+    box-shadow: none;
+    font-size: 14px;
+
+    /* Filename bar: no divider and no extra top padding on the code, so the
+     title and code read as one panel. */
+    > div:has(> figcaption) {
+        border-bottom: none;
+
+        + .fd-scroll-container {
+            padding-top: 2px;
+        }
+    }
+
+    /* Lines carry the inline padding, so text starts 16px in and highlights span the panel.
+     The bottom padding gives back the reserved scrollbar track (see "Code block scrollbars"). */
+    .fd-scroll-container {
+        max-height: fit-content;
+        padding: 14px 0 calc(14px - var(--code-scrollbar-reserve, 0px));
+        background: transparent;
+    }
+
+    /* Untitled blocks: the copy button floats over the first line. Lines end clear of it at full
+     scroll, and the end fade keeps a solid zone behind it while there is more to scroll. */
+    &:not(:has(> div > figcaption)) {
+        .fd-scroll-container {
+            --code-fade-clear: 40px;
+        }
+
+        .line {
+            padding-inline-end: 48px;
+        }
+    }
+
+    pre {
+        font-family: var(--font-mono);
+        line-height: 1.75;
+    }
+
+    pre > code {
+        padding-inline: 0;
+    }
+
+    .line {
+        padding-inline: 16px;
+    }
+
+    li > code {
+        @apply bg-default;
+    }
+}
+
+/* Markdown tables (API reference, CSS classes): plain header, hairline row
+   dividers, first column flush with the text. */
+.prose-no-margin {
+    /* Three columns are too narrow on a phone, so those tables scroll. */
+    @media (width < 40rem) {
+        table:has(th:nth-child(3)):not(.db-table) {
+            min-width: 34rem;
+        }
+    }
+
+    table {
+        @apply border-none bg-transparent;
+        width: 100%;
+        border-collapse: collapse;
+        border-spacing: 0;
+    }
+
+    th,
+    td {
+        border: none;
+        border-bottom: 1px solid color-mix(in oklab, var(--foreground) 6%, transparent);
+        border-radius: 0;
+        background: transparent;
+        padding: 12px 16px 12px 0;
+        text-align: start;
+        vertical-align: top;
+    }
+
+    th {
+        padding-block: 10px;
+        color: var(--foreground);
+        font-weight: 500;
+    }
+
+    :is(th, td):last-child {
+        padding-inline-end: 0;
+    }
+}

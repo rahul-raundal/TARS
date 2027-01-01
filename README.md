@@ -40,6 +40,18 @@ The installer isn't signed, so Windows shows a warning the first time it is run 
 
 The app icon is drawn in `crates/tars/assets/tars.svg`. After changing it, run `cargo run -p tars_media --example make_icon`.
 
+## Documentation
+
+The website for people who use Tars is in `web/docs`. It needs [Bun](https://bun.sh) 1.4 or newer, and nothing else:
+
+```powershell
+cd web\docs
+bun install --ignore-scripts
+bun dev
+```
+
+This opens it at http://localhost:3000. How it is put together is in [its README](web/docs/README.md).
+
 ## Check
 
 On Windows, run format, lint and tests:
@@ -78,6 +90,7 @@ crates/
   tars_transfer/ import and export, with no UI or storage code
   tars_calendar/ calendar files and repeating events, with no UI code
 web/draw/      the page of the drawing window, only needed to change it
+web/docs/      the website that shows how to use Tars
 installer/     script for the Windows installer
 docker/        image and script for the container checks
 docs/          product spec, roadmap, architecture

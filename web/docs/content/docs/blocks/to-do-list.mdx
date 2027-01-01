@@ -1,0 +1,32 @@
+---
+title: To-do list
+description: Lines with a box that you can tick.
+---
+
+## Usage
+
+<Demo name="to-do-list" />
+
+## Add one
+
+<AddBlock menu="To-do list" type="[]" press="Ctrl+Shift+4" />
+
+## Examples
+
+### Ticked to-dos at the bottom
+
+Tars can move a to-do below the open ones when you tick it. Open the settings with <Keys press="Ctrl+," /> and turn on **Move ticked to-dos to the bottom** in **General**.
+
+<Demo name="to-do-list-sorted" />
+
+### To-dos inside to-dos
+
+Press <Keys press="Tab" /> to put a to-do inside the one above. Ticking a to-do doesn't tick the ones inside it.
+
+### A to-do with a reminder
+
+Type `@remind tomorrow 9am` in the to-do. Tars reminds you then, even if the to-do is ticked by that time. See [mentions and dates](./mentions-and-dates.mdx).
+
+## Find open to-dos
+
+Press <Keys press="Ctrl+P" /> and pick **Notes with unticked to-dos**.

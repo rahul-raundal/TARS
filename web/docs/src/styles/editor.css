@@ -1,0 +1,210 @@
+/* The blocks of the examples. They use the colours of the look they are in. */
+
+.ed-blocks {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    color: var(--tars-ink);
+    font-size: 15px;
+    line-height: 24px;
+    list-style: none;
+}
+
+.ed-block {
+    --indent: calc(var(--depth, 0) * 26px);
+
+    position: relative;
+    display: flex;
+    margin-left: var(--indent);
+    padding-block: 2px;
+}
+
+.ed-marker {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 24px;
+    color: var(--tars-ink);
+    font-variant-numeric: tabular-nums;
+}
+
+/* The text and a copy that can't be seen share one cell, so the box is as high as the text. */
+.ed-text {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+
+    > textarea,
+    &::after {
+        grid-area: 1 / 1;
+        min-width: 0;
+        padding: 0;
+        font: inherit;
+        letter-spacing: inherit;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+    }
+
+    &::after {
+        content: attr(data-text) " ";
+        visibility: hidden;
+    }
+
+    > textarea {
+        overflow: hidden;
+        border: none;
+        outline: none;
+        background: none;
+        color: inherit;
+        caret-color: var(--tars-mark);
+        resize: none;
+
+        &::placeholder {
+            color: var(--tars-faint);
+            opacity: 0.8;
+        }
+    }
+}
+
+.ed-block:is([data-kind="h1"], [data-kind="h2"], [data-kind="h3"]) {
+    font-family: var(--tars-heading-font);
+    font-weight: var(--tars-heading-weight);
+    letter-spacing: -0.01em;
+}
+
+.ed-block[data-kind="h1"] {
+    padding-top: 10px;
+    font-size: 26px;
+    line-height: 34px;
+}
+
+.ed-block[data-kind="h2"] {
+    padding-top: 8px;
+    font-size: 21px;
+    line-height: 29px;
+}
+
+.ed-block[data-kind="h3"] {
+    padding-top: 6px;
+    font-size: 17px;
+    line-height: 25px;
+}
+
+.ed-block[data-kind="quote"] {
+    margin-block: 2px;
+    padding-left: 14px;
+    border-left: 3px solid var(--tars-ink);
+}
+
+.ed-block[data-kind="callout"] {
+    margin-block: 3px;
+    padding: 11px 12px;
+    border-radius: var(--tars-radius);
+    background: var(--tars-fill);
+}
+
+.ed-block[data-done] .ed-text {
+    color: var(--tars-faint);
+    text-decoration: line-through;
+}
+
+.ed-rule {
+    flex: 1;
+    height: 1px;
+    margin-block: 11px;
+    background: var(--tars-line);
+}
+
+.ed-tick {
+    display: grid;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    border: 1.5px solid var(--tars-faint);
+    border-radius: 4px;
+    appearance: none;
+    cursor: pointer;
+    place-content: center;
+
+    &:is(:checked, [data-checked]) {
+        border-color: var(--tars-button);
+        background: var(--tars-button);
+    }
+
+    &:is(:checked, [data-checked])::after {
+        content: "";
+        width: 9px;
+        height: 5px;
+        margin-top: -2px;
+        border: solid var(--tars-on-button);
+        border-width: 0 0 2px 2px;
+        transform: rotate(-45deg);
+    }
+}
+
+.ed-fold {
+    display: grid;
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    cursor: pointer;
+    place-content: center;
+
+    &:hover {
+        background: var(--tars-hover);
+    }
+
+    svg {
+        width: 12px;
+        height: 12px;
+        transition: transform 120ms ease-out;
+    }
+
+    &[aria-expanded="true"] svg {
+        transform: rotate(90deg);
+    }
+}
+
+.ed-tick:focus-visible,
+.ed-fold:focus-visible {
+    outline: 2px solid var(--tars-mark);
+    outline-offset: 2px;
+}
+
+.ed-menu {
+    position: absolute;
+    z-index: 20;
+    top: 100%;
+    left: 0;
+    width: min(270px, 100%);
+    max-height: 212px;
+    margin: 2px 0 0;
+    padding: 5px;
+    overflow-y: auto;
+    border: 1px solid var(--tars-line);
+    border-radius: max(var(--tars-radius), 8px);
+    background: var(--tars-popover);
+    box-shadow: 0 10px 30px rgb(0 0 0 / 18%);
+    color: var(--tars-ink);
+    font: 400 13px / 20px var(--tars-font);
+    letter-spacing: normal;
+    list-style: none;
+    text-decoration: none;
+
+    > li {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 4px 8px;
+        border-radius: 6px;
+        cursor: pointer;
+
+        &[aria-selected="true"] {
+            background: var(--tars-fill);
+        }
+    }
+}

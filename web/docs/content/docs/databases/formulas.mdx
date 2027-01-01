@@ -1,0 +1,67 @@
+---
+title: Formulas
+description: Properties that Tars works out from the others.
+---
+
+## Usage
+
+<Demo name="formulas" />
+
+## Add one
+
+Add a property, choose **Formula** and click **Edit formula**. The **Formula** window lists all properties and functions, with an explanation for each, and shows the result for the first row while you write.
+
+In the settings of the property you choose how the result is written, such as a number as money.
+
+## Properties
+
+Write `prop("Price")` to use a property. If you rename it later, the formula still works.
+
+## Signs
+
+| Sign                        | What it does                                       | Example                       |
+| --------------------------- | -------------------------------------------------- | ----------------------------- |
+| `+` `-` `*` `/`             | Calculate. `+` also puts texts together            | `prop("Price") * 2`           |
+| `%` `^`                     | The rest of a division, and to the power of        | `7 % 3` gives `1`             |
+| `==` `!=` `<` `>` `<=` `>=` | Compare                                            | `prop("Price") > 20`          |
+| `and` `or` `not`            | Put conditions together                            | `prop("Paid") and true`       |
+| `? :`                       | One value if something is true, another one if not | `prop("Paid") ? "Yes" : "No"` |
+| `[ ]`                       | Make a list                                        | `[1, 2, 3]`                   |
+| `/* */`                     | Hold a remark that is not worked out               | `1 + 2 /* three */`           |
+
+## Functions
+
+Functions do the rest, such as `round`, `dateAdd` or `filter`. See [all functions](./formula-functions.mdx) with an example for each.
+
+A function can also come after a value, with a dot. These two are the same:
+
+```
+round(prop("Price"))
+prop("Price").round()
+```
+
+## Lists
+
+Some functions look at every item of a list. In them, `current` is the item, and `index` is its place, starting at 0.
+
+```
+[5, 12, 30].filter(current > 10)
+```
+
+This gives `[12, 30]`. A relation is a list of pages, and a dot leads to their properties:
+
+```
+prop("Bookings").map(current.Price).sum()
+```
+
+## Names for values
+
+Use `let` if you need the same value twice:
+
+```
+let(share, prop("Price") / 4, if(share > 20, "A lot", "Fine"))
+```
+
+## If something is wrong
+
+The window tells you what it doesn't understand, and where. A formula that leads back to itself shows an error. Dividing by 0 gives nothing.

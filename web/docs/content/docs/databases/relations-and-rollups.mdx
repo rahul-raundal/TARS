@@ -1,0 +1,37 @@
+---
+title: Relations and rollups
+description: Link the pages of two databases, and work something out about them.
+---
+
+## Usage
+
+<Demo name="relations" />
+
+The trips and the bookings are two databases. **Bookings** and **Trip** are two sides of one relation, so a change on one side also shows on the other. **Price** is a rollup: it adds up the prices of the linked bookings.
+
+## Link two databases
+
+1. Add a property and choose **Relation**.
+2. Choose the other database in **Related to**. It can also be the same database, for example to link tasks with tasks.
+3. Turn on **Show on** if the other database should get a property that leads back.
+
+With **Limit** you choose whether a page can have any number of linked pages, or only one. A booking belongs to one trip, so its limit is **1 page**.
+
+Click a cell to link pages. The list that opens can also take you to a linked page.
+
+## Work something out
+
+1. Add a property and choose **Rollup**.
+2. Choose the **Relation** to follow.
+3. Choose the **Property** of the linked pages.
+4. Choose what to do with the values in **Calculate**.
+
+| Calculate          | What it shows                                                               |
+| ------------------ | --------------------------------------------------------------------------- |
+| Show original      | All values, one after the other                                             |
+| Show unique values | The same, but each value only once                                          |
+| A total            | For example the sum, or the percent checked. See all [totals](./totals.mdx) |
+
+You can also choose how the result is written, such as a sum as money.
+
+A rollup can't show another rollup. For more than that, use a [formula](./formulas.mdx): `prop("Bookings").map(current.Price).sum()` also adds up the prices.

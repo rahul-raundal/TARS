@@ -1,0 +1,37 @@
+---
+title: Reminders
+description: Let Windows tell you when something is due.
+---
+
+## Usage
+
+Today is 1 January 2027 in this example.
+
+<Demo name="reminders" />
+
+## Add a reminder
+
+Type `@remind` and a time in your own words, then press <Keys press="Enter" />.
+
+| Type                     | When you are told         |
+| ------------------------ | ------------------------- |
+| `@remind tomorrow 9am`   | Tomorrow at 09:00         |
+| `@remind 5pm`            | The next time it is 17:00 |
+| `@remind next wednesday` | On that day at 09:00      |
+
+To change it, click the date. To add a reminder to a date that you wrote before, click the date and choose a time next to **Remind**.
+
+## Choose the time
+
+- A date with a time reminds you **at the time**, or from 5 minutes to 2 days before.
+- A date without a time reminds you **at 09:00**, on the day or up to a week before.
+
+## When it is time
+
+Windows shows a notification with the title of the note. Click it to open the note.
+
+Tars has to be running for this. When you close its window, it stays [beside the clock](./quick-notes.mdx), so this works until you quit it. Tars doesn't start by itself with Windows, so open it after you turn on your computer. It then shows the reminders that you missed.
+
+## Reminders in databases
+
+A [date property](../databases/properties.mdx) can remind you too. Open the date of a row and choose a time next to **Remind**.

@@ -1,0 +1,55 @@
+---
+title: Graph
+description: See all your notes as dots, with a line for every link.
+---
+
+## Usage
+
+<Demo name="graph" />
+
+## Open the graph
+
+Press <Keys press="Ctrl+G" />, or click its button at the bottom of the sidebar.
+
+| To                       | Do this                                                              |
+| ------------------------ | -------------------------------------------------------------------- |
+| Open a note              | Click its dot                                                        |
+| See what a note links to | Point at its dot                                                     |
+| Move a dot               | Drag it. The others make room                                        |
+| Zoom                     | Turn the wheel, or press <Keys press="+" /> and <Keys press="-" />   |
+| Look around              | Drag the empty space, or press the arrows. With Shift they go faster |
+| See everything again     | Click **Show everything**                                            |
+| See it grow              | Click **Play a time-lapse**. Notes appear in the order you made them |
+
+A dot gets larger with every note that links to it. Right-click a dot for more, such as **Open in new window** and **Copy link**.
+
+## Graph around a note
+
+<Keys press="Ctrl+Shift+G" /> shows a graph beside the open note, with only what is near it.
+**Depth** is how many links away a note can be.
+
+<Demo name="graph-around" />
+
+## Settings
+
+Click **Graph settings**. The two graphs have settings of their own.
+
+**Filters**
+
+| Setting             | What it does                                                                |
+| ------------------- | --------------------------------------------------------------------------- |
+| The search field    | Shows only notes that fit, such as `soup`, `#trip` or `folder:Work`         |
+| Tags, Attachments   | Gives tags and files a dot too                                              |
+| Existing pages only | Hides links to pages that don't exist                                       |
+| Pages without links | Shows or hides the dots without a line                                      |
+| Lines to sub-pages  | Draws a line to the [pages inside a page](../notes/pages-in-pages.mdx)      |
+| Database relations  | Draws a line between [related](../databases/relations-and-rollups.mdx) rows |
+| Hidden folders      | Leaves out the folders that you pick                                        |
+
+**Groups** give notes a colour. Click **New group** and type a search. The first group that fits a note gives it its colour.
+
+**Display** changes how large things are, from which distance you can read the names, and whether lines have arrows.
+
+**Forces** change how the dots find their places: how strongly they stay in the middle, push each other away and follow their links.
+
+**Restore defaults** sets everything back. It also removes your groups.

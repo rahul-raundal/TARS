@@ -1,0 +1,81 @@
+@import "tailwindcss";
+@import "fumadocs-ui/css/black.css";
+@import "fumadocs-ui/css/preset.css";
+@import "@heroui/styles";
+@import "../styles/shell.css";
+@import "../styles/looks.css";
+@import "../styles/editor.css";
+@import "../styles/database.css";
+
+@custom-variant dark (&:is(.dark, .dark *));
+
+/* Fumadocs and the shell get their colours from the variables of HeroUI. The first
+   part is adapted from the HeroUI docs (Apache-2.0, see licenses/heroui.txt). */
+:root {
+    --fd-layout-width: 1400px;
+    --color-fd-background: var(--background);
+    --color-fd-foreground: var(--foreground);
+    --color-fd-primary: var(--foreground);
+    --color-fd-primary-foreground: var(--background);
+    --color-fd-secondary: var(--docs-card);
+    --color-fd-card: var(--docs-card);
+    --color-fd-popover: var(--docs-popover);
+    --color-fd-popover-foreground: var(--docs-fg);
+    --color-fd-accent: var(--docs-item-active);
+    --color-fd-accent-foreground: var(--foreground);
+    --color-fd-border: var(--docs-divider);
+    --color-fd-muted: var(--docs-card);
+    --color-fd-muted-foreground: var(--docs-fg-muted);
+    --color-fd-ring: var(--focus);
+    --color-backdrop: rgb(255 255 255 / 40%);
+
+    --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+    --font-mono: var(--font-geist-mono), ui-monospace, Consolas, monospace;
+
+    --docs-sidebar-width: 264px;
+    --docs-main-width: 892px;
+    --docs-toc-width: 228px;
+    --docs-fg: color-mix(in oklab, var(--foreground) 90%, var(--background));
+    --docs-fg-muted: var(--muted);
+    --docs-fg-subtle: color-mix(in oklab, var(--muted) 90%, var(--background));
+    --docs-fg-faint: color-mix(in oklab, var(--muted) 75%, var(--background));
+    --docs-item-hover: color-mix(in oklab, var(--foreground) 3%, var(--background));
+    --docs-item-active: color-mix(in oklab, var(--foreground) 5%, var(--background));
+    --docs-code-inline: color-mix(in oklab, var(--foreground) 5%, transparent);
+    --docs-card: color-mix(in oklab, var(--foreground) 3%, var(--background));
+    --docs-control: var(--default);
+    --docs-control-hover: color-mix(in oklab, var(--default) 94%, var(--foreground));
+    --docs-control-open: color-mix(in oklab, var(--default) 80%, var(--foreground) 12%);
+    --docs-divider: color-mix(in oklab, var(--foreground) 12%, transparent);
+    --docs-popover: var(--overlay);
+    --docs-demo: color-mix(in oklab, var(--foreground) 4%, var(--background));
+
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+}
+
+.dark {
+    --color-backdrop: rgb(0 0 0 / 40%);
+    --docs-item-hover: color-mix(in oklab, var(--foreground) 6%, var(--background));
+    --docs-item-active: color-mix(in oklab, var(--foreground) 11%, var(--background));
+    --docs-code-inline: color-mix(in oklab, var(--foreground) 9%, transparent);
+    --docs-card: color-mix(in oklab, var(--foreground) 6.5%, var(--background));
+    --docs-demo: color-mix(in oklab, var(--foreground) 10%, var(--background));
+    --docs-popover: color-mix(in oklab, var(--foreground) 8%, var(--background));
+}
+
+body {
+    background-color: var(--background);
+    color: var(--foreground);
+}
+
+::selection {
+    background-color: color-mix(in oklab, var(--accent) 35%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    html {
+        scroll-behavior: smooth;
+    }
+}

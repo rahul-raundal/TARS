@@ -1,0 +1,127 @@
+---
+title: Formula functions
+description: Everything a formula can work out, with an example for each.
+---
+
+The same list is in the **Formula** window, where you can search it. How formulas are written is on the page about [formulas](./formulas.mdx).
+
+In the examples, it is 26 December 2026 at 10:30. Every function can also be written after its first value: `"a".length()` is the same as `length("a")`.
+
+## Logic
+
+| Function                         | What it gives                                                           | Example                                                                |
+| -------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `if(condition, then, else)`      | The second value if the condition is true, and the third if not.        | `if(true, 1, 2)` gives `1`                                             |
+| `ifs(condition, value, …, else)` | The value after the first condition that is true, or else the last one. | `ifs(true, 1, true, 2, 3)` gives `1`                                   |
+| `and(a, b)`                      | True if every value is true.                                            | `and(true, false)` gives `false`                                       |
+| `or(a, b)`                       | True if any value is true.                                              | `or(true, false)` gives `true`                                         |
+| `not(value)`                     | True if the value is false.                                             | `not(true)` gives `false`                                              |
+| `empty(value)`                   | Whether there is nothing, 0 or false. Without a value, it is nothing.   | `empty(0)` gives `true`                                                |
+| `equal(a, b)`                    | Whether both are the same.                                              | `equal(1, 1)` gives `true`                                             |
+| `unequal(a, b)`                  | Whether they differ.                                                    | `unequal(1, 2)` gives `true`                                           |
+| `let(name, value, formula)`      | Gives a value a name and uses it in a formula.                          | `let(person, "Alan", "Hello, " + person + "!")` gives `"Hello, Alan!"` |
+| `lets(a, 1, b, 2, …, formula)`   | Gives several values a name. Each can use the ones before it.           | `lets(a, "Hello", b, "world", a + " " + b)` gives `"Hello world"`      |
+
+## Text
+
+| Function                         | What it gives                                                       | Example                                                               |
+| -------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `length(text or list)`           | How many letters or items there are.                                | `length("hello")` gives `5`                                           |
+| `substring(text, start, end)`    | The letters from one place up to another. The first letter is at 0. | `substring("harbour", 0, 3)` gives `"har"`                            |
+| `contains(text, search)`         | Whether a text has another in it.                                   | `contains("harbour", "arb")` gives `true`                             |
+| `test(text, pattern)`            | Whether a text fits a regular expression.                           | `test("room 12", "\\d")` gives `true`                                 |
+| `match(text, pattern)`           | Every part that fits a regular expression.                          | `match("room 12, row 7", "\\d+")` gives `["12", "7"]`                 |
+| `replace(text, pattern, new)`    | Replaces the first part that fits a regular expression.             | `replace("go go", "g", "n")` gives `"no go"`                          |
+| `replaceAll(text, pattern, new)` | Replaces every part that fits a regular expression.                 | `replaceAll("go go", "g", "n")` gives `"no no"`                       |
+| `lower(text)`                    | Without capital letters.                                            | `lower("TARS")` gives `"tars"`                                        |
+| `upper(text)`                    | In capital letters.                                                 | `upper("tars")` gives `"TARS"`                                        |
+| `repeat(text, times)`            | The same text many times.                                           | `repeat("0", 4)` gives `"0000"`                                       |
+| `trim(text)`                     | Without spaces around it.                                           | `trim(" tars ")` gives `"tars"`                                       |
+| `link(text, url)`                | Text that opens a web page.                                         | `link("Tickets", "https://example.com")` gives `"Tickets"`            |
+| `style(text, "b", "red")`        | Adds b, i, u, s, c, a colour, or a colour with \_background.        | `style("Tickets", "b", "blue")` gives `"Tickets"`                     |
+| `unstyle(text, "b")`             | Removes some of the style, or all of it.                            | `unstyle(style("Text", "b"))` gives `"Text"`                          |
+| `format(value)`                  | Any value as text.                                                  | `format(1234)` gives `"1234"`                                         |
+| `split(text, separator)`         | Cuts a text into a list.                                            | `split("apple,pear,orange", ",")` gives `["apple", "pear", "orange"]` |
+
+## Numbers
+
+| Function                                | What it gives                                                        | Example                                           |
+| --------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------- |
+| `add(a, b)`                             | The sum, or two texts joined.                                        | `add(5, 10)` gives `15`                           |
+| `subtract(a, b)`                        | The difference.                                                      | `subtract(5, 10)` gives `-5`                      |
+| `multiply(a, b)`                        | The product.                                                         | `multiply(5, 10)` gives `50`                      |
+| `divide(a, b)`                          | The quotient. Empty if b is 0.                                       | `divide(5, 10)` gives `0.5`                       |
+| `mod(a, b)`                             | What is left after dividing.                                         | `mod(5, 10)` gives `5`                            |
+| `pow(base, exponent)`                   | The base to the power of the exponent.                               | `pow(5, 10)` gives `9765625`                      |
+| `min(numbers)`                          | The smallest number.                                                 | `min(4, 1, 2)` gives `1`                          |
+| `max(numbers)`                          | The largest number.                                                  | `max(1, 2, 3)` gives `3`                          |
+| `sum(numbers)`                          | All numbers together.                                                | `sum(1, 2, 3)` gives `6`                          |
+| `median(numbers)`                       | The number in the middle.                                            | `median(1, 2, 4)` gives `2`                       |
+| `mean(numbers)`                         | The average.                                                         | `mean(1, 2, 3)` gives `2`                         |
+| `abs(number)`                           | Without its sign.                                                    | `abs(-10)` gives `10`                             |
+| `round(number, decimals)`               | Rounded to whole numbers, or to some decimals.                       | `round(0.4)` gives `0`                            |
+| `ceil(number)`                          | Rounded up.                                                          | `ceil(0.4)` gives `1`                             |
+| `floor(number)`                         | Rounded down.                                                        | `floor(0.4)` gives `0`                            |
+| `sqrt(number)`                          | The square root.                                                     | `sqrt(4)` gives `2`                               |
+| `cbrt(number)`                          | The cube root.                                                       | `cbrt(64)` gives `4`                              |
+| `exp(number)`                           | e to the power of the number.                                        | `exp(1)` gives `2.7182818285`                     |
+| `ln(number)`                            | The natural logarithm.                                               | `ln(10)` gives `2.302585093`                      |
+| `log10(number)`                         | The logarithm to base 10.                                            | `log10(100000)` gives `5`                         |
+| `log2(number)`                          | The logarithm to base 2.                                             | `log2(1024)` gives `10`                           |
+| `sign(number)`                          | 1, -1 or 0.                                                          | `sign(-10)` gives `-1`                            |
+| `pi()`                                  | The number π.                                                        | `pi()` gives `3.1415926536`                       |
+| `e()`                                   | The base of the natural logarithm.                                   | `e()` gives `2.7182818285`                        |
+| `toNumber(value)`                       | The number in a text, date or checkbox.                              | `toNumber("2")` gives `2`                         |
+| `formatNumber(number, "usd", decimals)` | A number as text: commas, percent, or a currency such as usd or inr. | `formatNumber(1234.5, "usd", 0)` gives `"$1,235"` |
+
+## Dates
+
+| Function                          | What it gives                                                             | Example                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `now()`                           | This day and time.                                                        | `now()` gives `26 December 2026 10:30`                                                                    |
+| `today()`                         | This day, without a time.                                                 | `today()` gives `26 December 2026`                                                                        |
+| `timestamp(date)`                 | Milliseconds since 1970.                                                  | `timestamp(parseDate("1970-01-02"))` gives `86400000`                                                     |
+| `fromTimestamp(number)`           | The date of a timestamp.                                                  | `fromTimestamp(1689024900000)` gives `10 July 2023 21:35`                                                 |
+| `parseDate(text)`                 | The date in a text such as 2026-12-26.                                    | `parseDate("2022-01-01")` gives `1 January 2022`                                                          |
+| `formatDate(date, "D MMMM YYYY")` | A date as text, with your own pattern.                                    | `formatDate(now(), "MMMM D, Y")` gives `"December 26, 2026"`                                              |
+| `minute(date)`                    | From 0 to 59.                                                             | `minute(parseDate("2023-07-10T17:35Z"))` gives `35`                                                       |
+| `hour(date)`                      | From 0 to 23.                                                             | `hour(parseDate("2023-07-10T17:35Z"))` gives `17`                                                         |
+| `day(date)`                       | The day of the week: Monday is 1 and Sunday is 7.                         | `day(parseDate("2023-07-10T17:35Z"))` gives `1`                                                           |
+| `date(date)`                      | The day of the month.                                                     | `date(parseDate("2023-07-10T17:35Z"))` gives `10`                                                         |
+| `week(date)`                      | The week of the year.                                                     | `week(parseDate("2023-01-02"))` gives `1`                                                                 |
+| `month(date)`                     | January is 1.                                                             | `month(parseDate("2023-07-10T17:35Z"))` gives `7`                                                         |
+| `year(date)`                      | The year.                                                                 | `year(now())` gives `2026`                                                                                |
+| `dateAdd(date, 1, "days")`        | A later date. Use years, quarters, months, weeks, days, hours or minutes. | `dateAdd(today(), 1, "days")` gives `27 December 2026`                                                    |
+| `dateSubtract(date, 1, "days")`   | An earlier date, with the same units.                                     | `dateSubtract(today(), 2, "months")` gives `26 October 2026`                                              |
+| `dateBetween(a, b, "days")`       | How long after b the date a is, in whole units.                           | `dateBetween(parseDate("2026-12-26"), parseDate("2026-12-20"), "days")` gives `6`                         |
+| `dateRange(start, end)`           | A date with an end.                                                       | `dateRange(parseDate("2022-09-07"), parseDate("2023-09-07"))` gives `7 September 2022 → 7 September 2023` |
+| `dateStart(range)`                | The start of a range.                                                     | `dateStart(dateRange(parseDate("2022-09-07"), parseDate("2023-09-07")))` gives `7 September 2022`         |
+| `dateEnd(range)`                  | The end of a range.                                                       | `dateEnd(dateRange(parseDate("2022-09-07"), parseDate("2023-09-07")))` gives `7 September 2023`           |
+
+## Lists
+
+| Function                     | What it gives                                                | Example                                                              |
+| ---------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------- |
+| `at(list, place)`            | The item at a place. The first is at 0.                      | `at([1, 2, 3], 1)` gives `2`                                         |
+| `first(list)`                | The first item.                                              | `first([1, 2, 3])` gives `1`                                         |
+| `last(list)`                 | The last item.                                               | `last([1, 2, 3])` gives `3`                                          |
+| `slice(list, start, end)`    | The items from one place up to another.                      | `slice([1, 2, 3], 1, 2)` gives `[2]`                                 |
+| `concat(list, list)`         | Several lists as one.                                        | `concat([1, 2], [3, 4])` gives `[1, 2, 3, 4]`                        |
+| `sort(list, by)`             | The items in order, or in the order of something about them. | `sort([3, 1, 2])` gives `[1, 2, 3]`                                  |
+| `reverse(list)`              | The items the other way round.                               | `reverse(["green", "eggs", "ham"])` gives `["ham", "eggs", "green"]` |
+| `join(list, separator)`      | The items as one text.                                       | `join(["a", "b", "c"], ", ")` gives `"a, b, c"`                      |
+| `unique(list)`               | Every item only once.                                        | `unique([1, 1, 2])` gives `[1, 2]`                                   |
+| `includes(list, value)`      | Whether a value is in the list.                              | `includes(["a", "b", "c"], "b")` gives `true`                        |
+| `find(list, condition)`      | The first item that fits.                                    | `find(["a", "b", "c"], current == "b")` gives `"b"`                  |
+| `findIndex(list, condition)` | The place of the first item that fits, or -1.                | `findIndex(["a", "b", "c"], current == "b")` gives `1`               |
+| `filter(list, condition)`    | Only the items that fit.                                     | `filter([1, 2, 3], current > 1)` gives `[2, 3]`                      |
+| `some(list, condition)`      | Whether any item fits.                                       | `some([1, 2, 3], current == 2)` gives `true`                         |
+| `every(list, condition)`     | Whether all items fit.                                       | `every([1, 2, 3], current > 0)` gives `true`                         |
+| `map(list, formula)`         | Something about each item.                                   | `map([1, 2, 3], current + 1)` gives `[2, 3, 4]`                      |
+| `flat(list)`                 | Takes items out of the lists in a list.                      | `flat([[1, 2], [3, 4]])` gives `[1, 2, 3, 4]`                        |
+
+## Pages
+
+| Function   | What it gives                     | Example                   |
+| ---------- | --------------------------------- | ------------------------- |
+| `id(page)` | The ID of a page, or of this one. | `length(id())` gives `36` |

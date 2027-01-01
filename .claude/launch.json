@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "docs",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": ["run", "--cwd", "web/docs", "dev"],
+      "port": 3000
+    },
+    {
+      "name": "docs-built",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": ["run", "--cwd", "web/docs", "start"],
+      "port": 3001
+    }
+  ]
+}

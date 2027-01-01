@@ -58,6 +58,7 @@ Tars/
     tars_transfer/ import and export of files                     (no GPUI)
     tars_calendar/ calendar files, repeating events, time zones   (no GPUI)
   web/draw/       the page of the drawing window
+  web/docs/       the website for people who use Tars
   docs/
 ```
 
@@ -246,6 +247,15 @@ Typing never waits for the disk.
 - The library downloads each calendar every half hour, and five minutes after a failure. The last file is kept in the database, so the events are there without the internet.
 - The address of a calendar is a secret: whoever has it can read the calendar. It is stored as plainly as the notes are, is never logged, and is only sent to the website it names. The Windows web cache isn't used.
 - Tars only downloads from addresses that the user pasted. Links inside events are only opened when they are clicked, and only if they are `https`.
+
+## Documentation for users
+
+- `web/docs` is a website made with Bun, React and TypeScript: Next.js with Fumadocs, Tailwind and HeroUI. It is not part of the app, and building Tars doesn't need it. Its packages have exact versions, as in `web/draw`.
+- It is for people who use Tars. `docs/` stays the place for the spec, the roadmap and this file.
+- The frame around the pages is adapted from the documentation of HeroUI (Apache-2.0). Those files say so, and the licence is in `web/docs/licenses`. Its name, logo and pictures are not used.
+- `src/styles/looks.css` has the four looks with the colours of `theme/palette.rs`. If a colour changes there, change it here too.
+- Examples that can be tried are small React copies of the editor, because GPUI can't run in a browser. `src/editor/blocks.ts` follows the rules of `tars_core`, and its tests repeat those of `commands.rs`. In the same way, `src/notes` follows the search in everyday words and the forces of the graph. A test compares the shortcuts and their keys with the key bindings of the app.
+- The finished site is plain files. The search index is one of them, and searching happens in the browser.
 
 ## Performance targets
 

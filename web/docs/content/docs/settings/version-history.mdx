@@ -1,0 +1,30 @@
+---
+title: Version history
+description: See how a note was before, and bring it back.
+---
+
+## Usage
+
+<Demo name="versions" />
+
+## Go back
+
+Open the [page options](../notes/page-options.mdx) at the top right of the note and choose **Version history**. Click a time to see the note as it was then.
+
+- To bring back everything, click **Restore This Version**. Tars keeps the note as it is now as a version too, so you can change your mind.
+- To bring back only a part, select it, copy it, and paste it into the note.
+
+For something you did just now, <Keys press="Ctrl+Z" /> is faster.
+
+## What is kept
+
+Tars keeps a version every 10 minutes while you write, and one 2 minutes after you stop. Older ones get fewer:
+
+| From              | Tars keeps         |
+| ----------------- | ------------------ |
+| The last two days | Every version      |
+| The last month    | One for each hour  |
+| The last year     | One for each day   |
+| Before that       | One for each month |
+
+Databases have no versions, and the properties of a row are not in them. A deleted note is not here either. Look for it in [Recently Deleted](../notes/deleted-and-archived.mdx).

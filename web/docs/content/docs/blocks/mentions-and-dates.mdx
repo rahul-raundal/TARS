@@ -1,0 +1,34 @@
+---
+title: Mentions and dates
+description: Link to another note, write a date in words, or set a reminder.
+---
+
+## Usage
+
+Type a date in your own words.
+
+<Demo name="dates" />
+
+## Dates
+
+Type `@` and a date. Tars knows words such as:
+
+| Type                                    | You get                              |
+| --------------------------------------- | ------------------------------------ |
+| `@today`, `@tomorrow`, `@yesterday`     | That day                             |
+| `@wed`                                  | The next Wednesday, or today         |
+| `@next wednesday`                       | Wednesday in the week after this one |
+| `@in 3 days`, `@next month`             | Counted from today                   |
+| `@27 december`, `@27/12`, `@2026-12-27` | That date                            |
+
+A date near today is shown as a word, such as **Tomorrow**. It changes as the days go by.
+
+## Reminders
+
+Type `@remind` and a time, such as `@remind tomorrow 9am`. Windows shows a notification then, if Tars is running. [Reminders](../plan/reminders.mdx) has more about it.
+
+## Links to notes
+
+Type `[[` or `@` and the name of a note, then pick it. If there is no such note yet, you can make one from the same menu.
+
+The link keeps working when you rename or move the note. In the other note, **backlinks** shows every place that links to it. See [Links and backlinks](../find/links.mdx).

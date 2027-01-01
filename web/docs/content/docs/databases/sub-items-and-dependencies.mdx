@@ -1,0 +1,35 @@
+---
+title: Sub-items and dependencies
+description: Rows under other rows, and rows that wait for each other.
+---
+
+## Sub-items
+
+A row can have other rows under it, for the parts of a larger task.
+
+<Demo name="sub-items" />
+
+Turn them on with **Sub-items** in the view options. Then pick **Add sub-item** in the menu of a row. The database gets two properties, **Parent item** and **Sub-item**, which you can also fill in by hand.
+
+| Show             | What you see                                 |
+| ---------------- | -------------------------------------------- |
+| Nested in toggle | Sub-items under their row, to open and close |
+| Flattened list   | All rows in one list                         |
+| Parents only     | Only the rows at the top                     |
+| Sub-items only   | Only the rows that are under another         |
+
+## Dependencies
+
+A row can wait for another one. If the first takes longer, the dates of the second can move along.
+
+<Demo name="dependencies" />
+
+Turn them on with **Dependencies** in the view options, and choose the date property that should move. In a [timeline](./timeline.mdx), drag the dot after a bar to the bar that should wait. In other views, use the properties **Blocked by** and **Blocking**.
+
+| When a date changes                 | What happens to the rows that wait                |
+| ----------------------------------- | ------------------------------------------------- |
+| Shift only when dates overlap       | They move only as far as needed to start after it |
+| Shift & maintain time between items | They move by the same days, so that the gaps stay |
+| Do not automatically shift          | They stay where they are                          |
+
+**Avoid weekends** moves a start or an end that falls on a Saturday or Sunday to a working day.

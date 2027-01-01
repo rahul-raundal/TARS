@@ -1,0 +1,42 @@
+---
+title: Filters
+description: Show only the pages that you need.
+---
+
+## Usage
+
+<Demo name="filters" />
+
+## Add one
+
+Click **Filter** above the rows and choose a property. Then choose how to compare it, and with what. A filter does nothing until it has a value.
+
+Filters belong to the view. The other views still show every page.
+
+## What you can compare
+
+| Property                   | Comparisons                                                         |
+| -------------------------- | ------------------------------------------------------------------- |
+| Text, such as title or URL | contains, does not contain, is, is not, starts with, ends with      |
+| Number, ID                 | =, ≠, &gt;, &lt;, ≥, ≤                                              |
+| Select, status             | is, is not                                                          |
+| Multi-select, relation     | contains, does not contain                                          |
+| Date                       | is, is before, is after, is on or before, is on or after, is within |
+| Checkbox                   | is                                                                  |
+| Files, rollup, formula     | is empty, is not empty                                              |
+
+All of them but the checkbox also have **is empty** and **is not empty**. Buttons have nothing to compare.
+
+## Days that move along
+
+A date can be compared with a day such as **Today**, **Tomorrow** or **One week from now**. Such a filter is right every day without changing it. **is within** has whole spans, such as **This week** or **The next month**.
+
+## And, or
+
+With **And**, a page must fit every filter. With **Or**, one is enough. To mix them, pick **Advanced filter…** and use **Add filter group**. A group can be inside another, up to three deep.
+
+For example, _Kind is Food_ **and** (_Price < 20_ **or** _Paid is Checked_) finds the food that is cheap or paid for already.
+
+## New rows
+
+A new row gets the values that the filters ask for, so that you still see it. If you filter by _Kind is Food_, a new row is Food.

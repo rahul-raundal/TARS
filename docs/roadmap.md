@@ -1,6 +1,6 @@
 # Tars roadmap
 
-Thirteen phases, 0 to 12. Each ends with an app that runs. IDs such as L01 refer to [product-spec.md](product-spec.md), where every item carries its phase.
+Fourteen phases, 0 to 13. Each ends with an app that runs. IDs such as L01 refer to [product-spec.md](product-spec.md), where every item carries its phase.
 
 **A phase is finished when** its exit checks pass, formatting, lint and tests are clean, and you have tried it and agreed.
 
@@ -19,6 +19,7 @@ Thirteen phases, 0 to 12. Each ends with an app that runs. IDs such as L01 refer
 | 10 | Looks | Medium | Change how all of Tars looks |
 | 11 | Drawing | Medium | Draw diagrams without learning a syntax |
 | 12 | Calendars | Medium | See the events of other calendars and write notes about them |
+| 13 | Documentation | Large | Read how everything works, with examples to try |
 
 The graph waits until Phase 5 because it needs links to draw.
 
@@ -322,6 +323,33 @@ Known limits:
 - Google and Outlook can take hours to put a change into the link.
 - A work account may not allow such links.
 - Events don't give reminders, and they aren't found by the search.
+
+---
+
+## Phase 13: Documentation
+
+A website for people who use Tars, in `web/docs`.
+
+**Build**
+1. The site in the style of HeroUI's documentation, with the four looks as themes
+2. Getting started, all shortcuts, and a page with an example for every kind of block
+3. Pages about databases
+4. Pages about folders, search, links, the graph, drawing and calendars
+5. Pages about settings, import and export, locked notes and other help
+6. Put it on a web server
+
+**Exit checks**
+- Every feature that is built has a page, and nothing that is parked does.
+- No link is broken, and every page can be read in every look, light and dark.
+
+**Decided, 2027-01-01:** The site is made with Bun, React and TypeScript, like the documentation of HeroUI. A first version with Docusaurus didn't look good enough. The pages are for people who use Tars, not for developers. Where the site is hosted is open.
+
+**Status, 2027-01-01:** steps 1 to 5 are built: a page for everything in phases 1 to 12, most of them with an example to try. Step 6 waits for the decision where the site is hosted.
+
+Known limits:
+- The examples are small copies of the app. They show one thing each, and not everything that the app can do with it.
+- Locked notes, import, export and backups have no example. A page that asks for a password would invite people to type a real one.
+- There are no pictures of the real app.
 
 ---
 
