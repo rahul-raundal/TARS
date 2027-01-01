@@ -13,20 +13,7 @@ import {LayoutBody} from "./layout-body";
 import {SearchButton} from "./search-button";
 import {Sidebar, SidebarContent, SidebarDrawer, SidebarTrigger, SidebarViewport} from "./sidebar";
 import {SidebarNav} from "./sidebar-nav";
-
-// Brings the link of this page into view before the page is painted.
-const SIDEBAR_SCROLL_SCRIPT = `(() => {
-  const viewport = document.querySelector("#nd-sidebar [data-docs-sidebar-viewport]");
-  const link = viewport && viewport.querySelector('a[data-active="true"]');
-
-  if (!link) return;
-
-  const box = viewport.getBoundingClientRect();
-  const rect = link.getBoundingClientRect();
-
-  if (rect.top >= box.top && rect.bottom <= box.bottom) return;
-  viewport.scrollTop += rect.top - box.top - (box.height - rect.height) / 2;
-})();`;
+import {SidebarScroll} from "./sidebar-scroll";
 
 const ICON_BUTTON =
     "docs-pill docs-pill-segment inline-flex size-8 items-center justify-center [&_svg]:size-4";
@@ -44,7 +31,7 @@ export function DocsLayout({children, tree}: {children: ReactNode; tree: PageTre
                             <SidebarNav />
                         </SidebarViewport>
                     </SidebarContent>
-                    <script dangerouslySetInnerHTML={{__html: SIDEBAR_SCROLL_SCRIPT}} />
+                    <SidebarScroll />
 
                     <SidebarDrawer>
                         <div className="flex h-8 items-center px-2">
