@@ -255,3 +255,24 @@ async fn the_calendar_is_used_with_the_keys(cx: &mut TestAppContext) {
     window.keys("ctrl-shift-c");
     assert!(window.is_shown("calendar-week"));
 }
+
+#[gpui::test]
+async fn the_sidebar_opens_the_calendar(cx: &mut TestAppContext) {
+    let mut window = window(cx).await;
+    add(&mut window, WORK).unwrap();
+    window.click("calendar-row");
+    assert!(window.is_shown("calendar-page"));
+    // Its keys work at once.
+    window.keys("w");
+    assert!(window.is_shown("calendar-week"));
+
+    // The arrow keys go through it, and on to what is below and above.
+    window.write_note("Garden", "some words");
+    window.keys("shift-f6 shift-f6");
+    for keys in ["down down", "down up", "up down"] {
+        window.keys(keys);
+        assert!(window.is_shown("calendar-page"), "{keys}");
+    }
+    window.keys("down");
+    assert!(!window.is_shown("calendar-page"));
+}

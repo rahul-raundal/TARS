@@ -454,30 +454,32 @@ impl Sidebar {
     // Keys
 
     /// Everything that Up and Down go through, in the order it is shown.
-    fn places(&self, cx: &App) -> Vec<Source> {
+    fn places(&self, cx: &App) -> Vec<Place> {
         let library = self.library.read(cx);
         let folders = self.visible_folders(cx).into_iter();
         let mut places = vec![Source::AllNotes, Source::Notes];
         places.extend(folders.map(|(folder, ..)| Source::Folder(folder.id)));
         places.extend(library.has_templates().then_some(Source::Templates));
         places.extend(library.has_archive().then_some(Source::Archive));
-        places.push(Source::RecentlyDeleted);
+        let mut places: Vec<_> = places.into_iter().map(Place::Notes).collect();
+        places.push(Place::Calendar);
+        places.push(Place::Notes(Source::RecentlyDeleted));
         places
     }
 
-    fn step(&mut self, is_forward: bool, cx: &mut Context<Self>) {
+    fn step(&mut self, is_forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let places = self.places(cx);
-        let now = match &self.place {
-            Place::Notes(source) => places.iter().position(|place| place == source),
-            Place::Graph | Place::Calendar => None,
-        };
+        // The graph is not in the list.
+        let now = places.iter().position(|place| *place == self.place);
         let next = match now {
             Some(now) if is_forward => now + 1,
             Some(now) => now.saturating_sub(1),
             None => 0,
         };
         if let Some(place) = places.into_iter().nth(next) {
-            self.open(Place::Notes(place), cx);
+            self.open(place, cx);
+            // The calendar takes the keys when it opens, but these are for going on.
+            cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
         }
     }
 
@@ -511,15 +513,15 @@ impl Sidebar {
         &self,
         id: impl Into<gpui::ElementId>,
         name: SharedString,
-        source: Source,
+        place: Place,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let count = self.library.read(cx).settings().show_counts;
-        let count = count.then(|| match self.counts.get(&source) {
+        let shows_count = self.library.read(cx).settings().show_counts;
+        let source = place.source().filter(|_| shows_count);
+        let count = source.map(|source| match self.counts.get(source) {
             1 => "1 note".to_owned(),
             count => format!("{count} notes"),
         });
-        let place = Place::Notes(source);
         let is_open = self.place == place;
         let theme = cx.theme();
         let ring = ring_color(cx);
@@ -567,10 +569,18 @@ impl Sidebar {
     ) -> Stateful<Div> {
         let count = self.count(&source, cx);
         let color = theme::place_icon(self.place == Place::Notes(source.clone()), cx);
-        self.row(label, label.into(), source, cx)
+        self.row(label, label.into(), Place::Notes(source), cx)
             .child(Icon::new(icon).small().text_color(color))
             .child(div().flex_1().truncate().child(label))
             .children(count)
+    }
+
+    fn calendar_row(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let color = theme::place_icon(self.place == Place::Calendar, cx);
+        self.row("calendar-row", "Calendar".into(), Place::Calendar, cx)
+            .debug_selector(|| "calendar-row".into())
+            .child(Icon::new(IconName::Calendar).small().text_color(color))
+            .child(div().flex_1().truncate().child("Calendar"))
     }
 
     fn folder_row(
@@ -613,7 +623,7 @@ impl Sidebar {
             });
 
         let row_id = SharedString::from(id.to_string());
-        self.row(row_id, name.clone(), Source::Folder(id), cx)
+        self.row(row_id, name.clone(), Place::Notes(Source::Folder(id)), cx)
             .aria_level(depth + 1)
             .when(has_children, |row| row.aria_expanded(!collapsed))
             .pl(rems(0.25 + 0.875 * depth as f32))
@@ -1087,8 +1097,10 @@ impl Render for Sidebar {
             .aria_label("Folders")
             .key_context(actions::SIDEBAR)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &NextPlace, _, cx| this.step(true, cx)))
-            .on_action(cx.listener(|this, _: &PreviousPlace, _, cx| this.step(false, cx)))
+            .on_action(cx.listener(|this, _: &NextPlace, window, cx| this.step(true, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &PreviousPlace, window, cx| this.step(false, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
                 this.fold(true, window, cx);
             }))
@@ -1125,6 +1137,7 @@ impl Render for Sidebar {
                         .children(folders)
                         .children(templates)
                         .children(archive)
+                        .child(self.calendar_row(cx))
                         .child(deleted)
                         .children(self.tags(cx))
                         .overflow_y_scrollbar(),

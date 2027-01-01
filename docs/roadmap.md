@@ -304,7 +304,7 @@ Known limits:
 ## Phase 12: Calendars
 
 - Paste the ICS link of a calendar from Google, Outlook, iCloud or another app
-- A calendar page with months and weeks, from the button beside the graph or Ctrl+Shift+C
+- A calendar page with months and weeks, from the sidebar, the button beside the graph or Ctrl+Shift+C
 - The details of an event, a button for its video call, and a note about it
 - A Calendars section in the settings
 
