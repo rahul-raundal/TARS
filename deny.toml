@@ -45,7 +45,7 @@ deny = [
     # Two copies of gpui cannot share types.
     { crate = "gpui", deny-multiple-versions = true },
     # Only UI crates may use GPUI. Never add tars_core, tars_calendar, tars_data,
-    # tars_media, tars_store, tars_system or tars_transfer.
+    # tars_media, tars_store, tars_sync, tars_system or tars_transfer.
     { crate = "gpui", wrappers = [
         "gpui-base",
         "gpui-component",

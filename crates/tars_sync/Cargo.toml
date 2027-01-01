@@ -1,0 +1,29 @@
+[package]
+name = "tars_sync"
+description = "Keeps notes the same on several computers, through a Supabase project of the user. Only experiments so far. No GPUI and no SQL of our own database."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+url.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+anyhow.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+jiff.workspace = true
+serde_json.workspace = true
+tars_system.workspace = true
+uuid = { workspace = true, features = ["serde", "v4"] }
+# Only for the experiment: typing a key unseen, and whether an app package is around it.
+windows = { workspace = true, features = ["ApplicationModel", "Win32_System_Console"] }
+
+[lints]
+workspace = true

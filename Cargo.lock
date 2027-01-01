@@ -9111,12 +9111,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tars_sync"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "getrandom 0.4.4",
+ "jiff 1.1.1",
+ "serde_json",
+ "tars_system",
+ "thiserror 2.0.24",
+ "url",
+ "uuid",
+ "windows 0.62.2",
+ "zeroize",
+]
+
+[[package]]
 name = "tars_system"
 version = "0.1.0"
 dependencies = [
  "thiserror 2.0.24",
  "tracing",
  "windows 0.62.2",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 [package]
 name = "tars_system"
-description = "What Tars uses of Windows outside its windows: tray, notifications, a key that works everywhere, spelling. No GPUI."
+description = "What Tars uses of Windows outside its windows: tray, notifications, a key that works everywhere, spelling, secrets. No GPUI."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,7 @@ publish.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 windows.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true
