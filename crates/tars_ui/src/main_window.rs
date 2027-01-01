@@ -41,7 +41,7 @@ use crate::{
     search_box::{SearchBox, SearchBoxEvent},
     settings::{NotesView, Settings, ThemeChoice, ToolbarButton},
     settings_view, shortcuts,
-    sidebar::{FavoriteOpened, Place, PlaceChanged, Sidebar},
+    sidebar::{FavoriteOpened, NoteWanted, Place, PlaceChanged, Sidebar},
     theme, transfer_view,
 };
 
@@ -81,7 +81,7 @@ pub struct MainWindow {
     focus: FocusHandle,
     /// For the gallery and the attachments.
     cards_focus: FocusHandle,
-    _subscriptions: [Subscription; 11],
+    _subscriptions: [Subscription; 12],
 }
 
 /// Opens a page in the main window that `window` is.
@@ -130,6 +130,9 @@ impl MainWindow {
             cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| {
                 let FavoriteOpened(page) = event;
                 this.open_page(PageLink::page(*page), window, cx);
+            }),
+            cx.subscribe_in(&sidebar, window, |this, _, _: &NoteWanted, window, cx| {
+                this.new_note(window, cx);
             }),
             cx.subscribe_in(&graph, window, Self::graph_event),
             cx.subscribe_in(&local_graph, window, Self::graph_event),
@@ -1439,6 +1442,54 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn the_sidebar_makes_a_note_in_the_open_folder(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        let folder = window.update_library(|library, cx| library.create_folder(None, cx));
+        window.show(Source::Folder(folder));
+        window.click("new-item");
+        window.keys("down enter");
+        // The cursor is in the title, as after Ctrl+N.
+        window.cx.simulate_input("Inside");
+        window.wait_for_autosave();
+        assert_eq!(window.saved_note("Inside").folder, Some(folder));
+    }
+
+    #[gpui::test]
+    async fn the_sidebar_makes_a_note_where_it_can_be_seen(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        for (place, title) in [
+            (Place::Graph, "From the graph"),
+            (Place::Notes(Source::RecentlyDeleted), "From the deleted"),
+        ] {
+            let sidebar = window
+                .view
+                .read_with(&window.cx, |view, _| view.sidebar.clone());
+            sidebar.update(&mut window.cx, |sidebar, cx| sidebar.open(place, cx));
+            window.settle();
+            window.click("new-item");
+            window.keys("down enter");
+            window.cx.simulate_input(title);
+            window.wait_for_autosave();
+            assert_eq!(window.selected_title().as_deref(), Some(title));
+            let place = sidebar.read_with(&window.cx, |sidebar, _| sidebar.place().clone());
+            assert_eq!(place, Place::Notes(Source::AllNotes));
+        }
+    }
+
+    #[gpui::test]
+    async fn the_sidebar_makes_a_folder_and_asks_for_its_name(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        window.click("new-item");
+        window.keys("down down enter");
+        window.cx.simulate_input("Trips");
+        window.keys("enter");
+        let folders = window.saved().folders;
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].name, "Trips");
+        assert_eq!(folders[0].parent, None);
+    }
+
+    #[gpui::test]
     async fn a_folder_cannot_move_inside_itself(cx: &mut TestAppContext) {
         let mut window = Harness::new(cx).await;
         let outer = window.update_library(|library, cx| library.create_folder(None, cx));
@@ -1464,7 +1515,7 @@ pub(crate) mod tests {
     }
 
     /// Positions in the test window, which is 1200 by 800.
-    const FIRST_FOLDER: (f32, f32) = (90., 114.);
+    const FIRST_FOLDER: (f32, f32) = (90., 146.);
     const FIRST_NOTE: (f32, f32) = (360., 162.);
     const GRAPH_ICON: (f32, f32) = (20., 778.);
 

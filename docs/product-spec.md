@@ -104,6 +104,7 @@ The graph icon sits at the bottom left of the sidebar, as you asked.
 | L32 | Looks: Classic, Dot matrix, Glass and Blueprint, each with light and dark colours | 10 | Tars only |
 | L33 | Glass: a picture behind the window, one of four or the user's own, that gives the app its colours | 10 | Tars only |
 | L34 | Glass strength: clear, balanced or frosted | 10 | Tars only |
+| L39 | New button at the top of the sidebar, for notes, folders and smart folders | After 13 | Tars only |
 
 ---
 
