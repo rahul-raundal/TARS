@@ -16,6 +16,7 @@ use crate::{
     Files, Result, StoreError,
     data::{self, StoredDatabase},
     history, migrations,
+    relocate::{BACKUPS, DATABASE},
     search::{self, SearchHit, SearchQuery},
     synced::{self, Saved},
     times::add_reminder,
@@ -62,8 +63,8 @@ impl Database {
             path: folder.to_owned(),
             source,
         })?;
-        let connection = Connection::open(folder.join("tars.db"))?;
-        Self::prepare(connection, &folder.join("backups"))
+        let connection = Connection::open(folder.join(DATABASE))?;
+        Self::prepare(connection, &folder.join(BACKUPS))
     }
 
     fn prepare(mut connection: Connection, backups: &Path) -> Result<Self> {

@@ -235,7 +235,7 @@ pub(crate) fn remove_printed(folder: &Path) {
 impl Library {
     /// The folder for copies of notes while they are printed.
     pub(super) fn printing_folder(store: &tars_store::Store) -> PathBuf {
-        store.folder().join("printing")
+        store.folder().join(tars_store::PRINTING)
     }
 
     fn choose(&self, scope: ExportScope) -> Chosen {

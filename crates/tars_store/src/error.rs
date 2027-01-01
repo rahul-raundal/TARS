@@ -12,6 +12,12 @@ pub enum StoreError {
     ReadFile { path: PathBuf, source: io::Error },
     #[error("could not save a file in {path}")]
     WriteFile { path: PathBuf, source: io::Error },
+    #[error("could not remove {path}")]
+    Remove { path: PathBuf, source: io::Error },
+    #[error("there are already other notes in {path}")]
+    HasNotes { path: PathBuf },
+    #[error("another program is using the notes")]
+    InUse,
     #[error("these notes were saved by a newer version of Tars. Update Tars to open them")]
     NewerDatabase { found: usize, supported: usize },
     #[error("the backup made before updating the database is damaged, so nothing was changed")]

@@ -10,7 +10,7 @@ use std::{
 use sha2::{Digest as _, Sha256};
 use tars_core::{FileHash, StoredFile};
 
-use crate::{Result, StoreError};
+use crate::{Result, StoreError, relocate::ATTACHMENTS};
 
 /// The attachments folder. Files are named by their content, so the same file
 /// is only stored once, and a stored file never changes.
@@ -23,7 +23,7 @@ impl Files {
     /// The attachments of the notes in `data_folder`.
     pub fn new(data_folder: &Path) -> Self {
         Self {
-            folder: data_folder.join("attachments").into(),
+            folder: data_folder.join(ATTACHMENTS).into(),
         }
     }
 

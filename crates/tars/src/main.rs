@@ -1,27 +1,29 @@
 // Release builds must not open a console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app_paths;
 mod crash;
 #[cfg(windows)]
 mod desktop;
 mod logging;
+mod place;
+mod session;
 
 use std::{
-    cell::Cell,
-    fs::{self, File, TryLockError},
-    path::Path,
-    process::ExitCode,
+    env,
+    fs::File,
+    path::PathBuf,
+    process::{Command, ExitCode},
     rc::Rc,
+    sync::Arc,
 };
 
 use anyhow::{Context as _, Result};
 use gpui::{App, QuitMode};
 use gpui_kit_assets::AllAssets;
 use tars_store::Store;
-use tars_ui::Library;
+use tars_ui::{Library, WhyAsk};
 
-use crate::app_paths::AppPaths;
+use crate::{place::Home, session::Session};
 
 fn main() -> ExitCode {
     match run() {
@@ -44,42 +46,57 @@ struct OpenNotes {
     _lock: File,
 }
 
+/// What `start` shows first.
+enum First {
+    Notes(Box<Library>),
+    Ask(WhyAsk),
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+        lock: File,
+    },
+    Error(anyhow::Error),
+}
+
 fn run() -> Result<ExitCode> {
-    let paths = AppPaths::resolve()?;
+    let home = Arc::new(Home::resolve()?);
     // Held until the app exits, so that the last log lines reach the file.
-    let _log_guard = logging::init(&paths.logs())?;
-    crash::install_hook(paths.crashes());
+    let _log_guard = logging::init(&home.logs())?;
+    crash::install_hook(home.crashes());
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting");
 
-    let (notes, library) = match open_notes(paths.root()) {
-        Ok(Opened::Here(notes, library)) => (Some(notes), Ok(*library)),
-        #[cfg(windows)]
-        Ok(Opened::Elsewhere) if tars_system::show_running(&desktop::name_of(paths.root())) => {
-            tracing::info!("showed the copy that is already open");
-            return Ok(ExitCode::SUCCESS);
-        }
-        Ok(Opened::Elsewhere) => (None, Err(anyhow::anyhow!("Tars is already open."))),
-        Err(error) => (None, Err(error)),
+    let session = Rc::new(Session::new(home));
+    let first = match session.first() {
+        Ok(Some(first)) => first,
+        // The copy that is already open was shown.
+        Ok(None) => return Ok(ExitCode::SUCCESS),
+        Err(error) => First::Error(error),
     };
-    let failed = Rc::new(Cell::new(false));
     gpui_platform::application()
         .with_assets(AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run({
-            let failed = failed.clone();
-            let folder = paths.root().to_owned();
-            move |cx| start(library, &folder, failed, cx)
+            let session = session.clone();
+            move |cx| start(first, session, cx)
         });
 
-    if let Some(notes) = notes {
+    if let Some(notes) = session.notes.take() {
         // The window queues its last changes while closing.
         notes
             .store
             .finish()
             .context("could not finish saving the notes")?;
     }
+    if session.restart.get() {
+        // Everything is saved and the folder is unlocked, so the next copy can have it.
+        let app = env::current_exe().context("could not find the app to start it again")?;
+        Command::new(app)
+            .spawn()
+            .context("could not start the app again")?;
+        tracing::info!("starting again");
+    }
     tracing::info!("stopped");
-    Ok(if failed.get() {
+    Ok(if session.failed.get() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -87,25 +104,9 @@ fn run() -> Result<ExitCode> {
 }
 
 enum Opened {
-    Here(OpenNotes, Box<Library>),
+    Here(Box<Library>),
     /// Another copy of Tars has these notes open.
     Elsewhere,
-}
-
-fn open_notes(folder: &Path) -> Result<Opened> {
-    fs::create_dir_all(folder).context("the notes folder could not be created")?;
-    let lock = File::create(folder.join("tars.lock")).context("the notes folder is read-only")?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(Opened::Elsewhere),
-        Err(TryLockError::Error(error)) => {
-            return Err(error).context("the notes folder could not be locked");
-        }
-    }
-    let store = Store::open(folder.to_owned())?;
-    let library = Library::load(store.clone())?;
-    let notes = OpenNotes { store, _lock: lock };
-    Ok(Opened::Here(notes, Box::new(library)))
 }
 
 /// Web content on the clipboard, if there is any.
@@ -122,35 +123,16 @@ fn web_content() -> Option<String> {
     }
 }
 
-#[cfg_attr(
-    not(windows),
-    expect(unused_variables, reason = "only Windows has a tray")
-)]
-fn start(library: Result<Library>, folder: &Path, failed: Rc<Cell<bool>>, cx: &mut App) {
+fn start(first: First, session: Rc<Session>, cx: &mut App) {
     tars_ui::init(cx);
     #[cfg(windows)]
     tars_ui::set_html_reader(cx, web_content);
-    let window = match library {
-        Ok(library) => {
-            #[cfg(windows)]
-            desktop::start(folder, cx);
-            tars_ui::open_main_window(library, cx)
-        }
-        Err(error) => {
-            tracing::error!("could not open the notes: {error:#}");
-            failed.set(true);
-            tars_ui::open_startup_error(format!("{error:#}"), cx)
-        }
+    let window = match first {
+        First::Notes(library) => session.show(*library, cx),
+        First::Ask(why) => session.ask(why, cx),
+        First::Move { from, to, lock } => session.move_notes(from, to, lock, cx),
+        First::Error(error) => session.show_error(&error, cx),
     };
-    cx.spawn(async move |cx| match window.await {
-        Ok(_) => tracing::info!("window opened"),
-        // Without a window nothing would ever close the app, so quit here.
-        Err(error) => {
-            tracing::error!("could not open a window: {error:#}");
-            failed.set(true);
-            cx.update(|cx| cx.quit());
-        }
-    })
-    .detach();
+    session.watch(window, cx);
     cx.activate(true);
 }

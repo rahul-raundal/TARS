@@ -1,12 +1,19 @@
 //! Tests of tabs, shortcuts, the toolbar, emoji, searches in everyday words, and
 //! using Tars without a mouse or a screen.
 
-use gpui::TestAppContext;
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use gpui::{SharedString, TestAppContext};
 use gpui_component::ActiveTheme as _;
 use tars_core::{Block, Media, PageLink, plain_text};
 use tars_editor::NewFile;
 
 use crate::{
+    FolderChoice, NotesFolder,
     main_window::tests::Harness,
     note_pane::NotePaneEvent,
     settings::{BackdropChoice, Look, ThemeChoice, ToolbarButton},
@@ -370,4 +377,64 @@ async fn screen_readers_hear_the_window(cx: &mut TestAppContext) {
     ] {
         assert!(tree.contains(text), "{text} is missing");
     }
+}
+
+/// Folders with "bad" in their name are refused.
+#[derive(Default)]
+struct Folders {
+    planned: RefCell<Vec<PathBuf>>,
+}
+
+impl NotesFolder for Folders {
+    fn check(&self, _: &Path) -> Result<FolderChoice, SharedString> {
+        Err("No.".into())
+    }
+
+    fn check_move(&self, chosen: &Path) -> Result<PathBuf, SharedString> {
+        if chosen.ends_with("bad") {
+            Err("No.".into())
+        } else {
+            Ok(chosen.join("Tars"))
+        }
+    }
+
+    fn move_at_restart(&self, folder: &Path) -> Result<(), SharedString> {
+        self.planned.borrow_mut().push(folder.to_owned());
+        Ok(())
+    }
+}
+
+#[gpui::test]
+async fn notes_move_only_after_a_question(cx: &mut TestAppContext) {
+    let mut window = Harness::new(cx).await;
+    window.keys("ctrl-,");
+    window.click("settings-About");
+    // Nobody can say where else they could go.
+    assert!(!window.is_shown("move-folder"));
+    window.keys("escape");
+
+    let folders = Rc::new(Folders::default());
+    window
+        .cx
+        .update(|_, cx| crate::set_notes_folder(cx, folders.clone()));
+    window.keys("ctrl-,");
+    window.click("settings-About");
+    let choose = |window: &mut Harness, folder: &str| {
+        window.click("move-folder");
+        let folder = PathBuf::from(folder);
+        window
+            .cx
+            .simulate_path_prompt_response(|_| Some(vec![folder]));
+        window.settle();
+    };
+    // This one is refused, so nothing is in the way of choosing again.
+    choose(&mut window, "bad");
+    choose(&mut window, "good");
+    window.keys("escape");
+    assert!(folders.planned.borrow().is_empty());
+    choose(&mut window, "good");
+    // Cancel comes first.
+    window.keys("tab");
+    window.press_enter();
+    assert_eq!(*folders.planned.borrow(), [Path::new("good/Tars")]);
 }

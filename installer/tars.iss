@@ -1,8 +1,8 @@
 ; The installer for Windows. `script/package.ps1` builds it with Inno Setup 6.
 ;
 ; It installs for one user, so it never asks for an administrator. The app goes to
-; %LOCALAPPDATA%\Programs\Tars. The notes are in %LOCALAPPDATA%\Tars, and nothing
-; here ever touches that folder.
+; %LOCALAPPDATA%\Programs\Tars. The notes are in the folder that the user chose, which
+; is %LOCALAPPDATA%\Tars unless they wanted another one. Nothing here ever touches it.
 ;
 ; To update, run a newer installer over the old version.
 
@@ -122,8 +122,10 @@ end;
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   if (Step = usPostUninstall) and DirExists(ExpandConstant('{localappdata}\Tars')) then
-    SuppressibleMsgBox('Tars is gone, but your notes are still in this folder:' + #13#10#13#10
+    SuppressibleMsgBox('Tars is gone, but your notes are still there. They are in the folder that you '
+      + 'chose for them, or in this one if you never chose:' + #13#10#13#10
       + ExpandConstant('{localappdata}\Tars') + #13#10#13#10
-      + 'Delete the folder yourself if you don''t want them any more.',
+      + 'Its file location.json says which folder it is. Delete the notes yourself if you don''t want '
+      + 'them any more.',
       mbInformation, MB_OK, IDOK);
 end;

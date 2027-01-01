@@ -353,6 +353,16 @@ Known limits:
 
 ---
 
+## After phase 13
+
+**The notes folder (L35), 2027-01-01:** built. Tars asks for a folder at the first start, and the settings can move the notes. Notes in `%LOCALAPPDATA%\Tars` stay there until they are moved. Tests cover choosing, refusing, moving there and back, errors and interrupted copies. In the real window, choosing, moving, a missing folder, a failed move and one that was killed halfway have been tried.
+
+Known limits:
+- Tars doesn't warn about folders that OneDrive, Dropbox or Google Drive copy. Those can damage an open database.
+- The settings can't switch to a folder that already has other notes.
+
+---
+
 ## Parked
 
 Not scheduled, because each needs a server, accounts or another company's service: sync between devices, sharing, live collaboration, person mentions, suggested edits, AI, public pages, and mail or Slack actions, and signing in to calendars. A few local items are also parked: handwriting, feed and map views, and dashboards.

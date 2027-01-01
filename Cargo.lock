@@ -8993,6 +8993,8 @@ dependencies = [
  "gpui",
  "gpui-kit-assets",
  "gpui_platform",
+ "serde",
+ "serde_json",
  "tars_core",
  "tars_store",
  "tars_system",

@@ -155,7 +155,7 @@ impl Library {
 
     /// The folder for what websites store on this computer.
     pub(crate) fn web_folder(&self) -> PathBuf {
-        self.store.folder().join("web")
+        self.store.folder().join(tars_store::WEB)
     }
 
     /// Copies or downloads a file, and keeps it with the notes.

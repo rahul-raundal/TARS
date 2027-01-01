@@ -33,6 +33,7 @@ mod note_pane;
 #[cfg(test)]
 mod note_tests;
 mod note_window;
+mod notes_folder;
 mod notes_list;
 mod outline;
 mod page_head;
@@ -63,6 +64,10 @@ pub use desktop::{
 };
 pub use library::Library;
 pub use main_window::{MainWindow, open_main_window};
+pub use notes_folder::{
+    FolderChoice, NotesFolder, OpenFolder, OpenWindow, WhyAsk, open_folder_window,
+    open_moving_window, set_notes_folder, tell_move_failed,
+};
 pub use startup_error::open_startup_error;
 pub use tars_editor::set_html_reader;
 

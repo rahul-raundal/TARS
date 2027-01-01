@@ -107,7 +107,7 @@ Permanent IDs and operations also leave the door open for sync later. Sync itsel
 
 `pages`, `folders`, `blocks` and `settings` exist so far, created by migration `0001_notes.sql`. `0002_blocks_and_page_look.sql` added block depth and the look of a page. `0003_links_tags_and_search.sql` added parent pages, locks, favourites, smart folder rules, `links`, `page_tags`, `page_text` and `search`. Real data folders use the first two, so they may never be edited. Treat the third the same way. `0004_files_and_synced_blocks.sql` added icons, covers, files and synced blocks. `0005_databases.sql` added databases. `0006_templates_and_linked_databases.sql` added templates, the settings of a database, and databases that show the rows of another one. `0007_history_locks_and_comments.sql` added the archive, locked notes, versions, comments, reminders, own emoji and the text of PDF files. `0008_calendars.sql` added calendars. Columns below that it lacks come with the phase that needs them.
 
-One database in the user's local app data folder, plus an `attachments` folder with files named by content hash.
+One database in the folder that the user chose, plus an `attachments` folder with files named by content hash. See [Where the notes are](#where-the-notes-are).
 
 | Table | Holds |
 |---|---|
@@ -159,6 +159,22 @@ Rules:
 - Migrations are numbered, only move forward, and each has a test. Back up the database file before migrating.
 - Save within 400 ms of an edit, and always on page switch and on exit. Continuous typing is saved every 400 ms.
 - The app locks `tars.lock` in the data folder, so two copies never open the same notes.
+
+### Where the notes are
+
+- `%LOCALAPPDATA%\Tars` is the home of Tars. It always holds `logs`, `crashes` and `location.json`, which names the folder with the notes. Without that file the notes are in the home itself, as they were before there was a choice. `place.rs` in `tars` decides this.
+- If nothing is known and the home has no notes, Tars asks. If a folder is known but has no `tars.db`, Tars says that the notes are missing. It never starts empty ones there by itself, as the disk may only be unplugged.
+- A chosen folder with other files gets a folder `Tars` inside. One that already has notes is opened at the start, and refused for a move.
+- Moving happens at a restart, before anything is open. The settings only write `moving_to` and quit.
+
+```text
+copy files -> compare each with its original -> check tars.db -> give it its name
+  -> location.json names the new folder -> open the notes -> remove the old ones
+```
+
+- The database gets its name last, so a folder with `tars.db` is always complete. After a crash the next start goes on. After an error the copy is removed and the old folder stays in use.
+- Only what Tars made is removed from the old folder. `relocate.rs` in `tars_store` lists it, so **a new file or folder beside the database must be added there**, or it stays behind.
+- What websites stored (`web`) may be left behind if a browser process still holds it. The user then signs in again.
 
 **Locked notes**
 

@@ -1,5 +1,7 @@
 //! The window with everything that the user can set.
 
+use std::{path::PathBuf, rc::Rc};
+
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, KeystrokeEvent, PathPromptOptions,
     SharedString, Subscription, Task, Window, div, img, prelude::*, px, rems,
@@ -19,6 +21,7 @@ use crate::{
     database::select,
     library::Library,
     locks,
+    notes_folder::{self, NotesFolder},
     settings::{NewNoteStyle, Settings, TEXT_SIZES, ToolbarButton},
     shortcuts::{self, Command, Fit},
 };
@@ -131,6 +134,8 @@ pub(crate) struct SettingsView {
     /// The names of the user's pictures for the glass look.
     backdrops: Vec<String>,
     adding_backdrop: Adding,
+    /// Why the notes can't move to the chosen folder.
+    folder_problem: Option<SharedString>,
     listing: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
 }
@@ -185,6 +190,7 @@ impl SettingsView {
             calendar_names: Vec::new(),
             backdrops: Vec::new(),
             adding_backdrop: Adding::No,
+            folder_problem: None,
             listing: None,
             _subscriptions: subscriptions,
         };
@@ -368,7 +374,7 @@ impl SettingsView {
         .detach();
     }
 
-    fn add_emoji(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+    fn add_emoji(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let name = self.emoji_name.read(cx).value();
         let added = self
             .library
@@ -388,6 +394,65 @@ impl SettingsView {
             .ok();
         })
         .detach();
+    }
+
+    // The folder with the notes
+
+    fn choose_folder(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let chosen = notes_folder::ask_for_folder(cx);
+        self.folder_problem = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(chosen) = chosen.await else {
+                return;
+            };
+            // An error here only means that the settings were closed.
+            this.update_in(cx, |this, window, cx| {
+                let Some(folders) = notes_folder::notes_folder(cx) else {
+                    return;
+                };
+                match folders.check_move(&chosen) {
+                    Ok(folder) => Self::confirm_move(folders, folder, cx.entity(), window, cx),
+                    Err(why) => this.folder_problem = Some(why),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn confirm_move(
+        folders: Rc<dyn NotesFolder>,
+        folder: PathBuf,
+        view: Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let text = SharedString::from(format!(
+            "They go to {}. Tars closes, moves everything and opens again. With many pictures or \
+             videos this can take a few minutes.",
+            folder.display()
+        ));
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (folders, folder, view) = (folders.clone(), folder.clone(), view.clone());
+            dialog
+                .confirm()
+                .title("Move your notes?")
+                .description(text.clone())
+                .ok_text("Move")
+                .on_ok(move |_, _, cx| {
+                    match folders.move_at_restart(&folder) {
+                        // All windows save their notes while closing.
+                        Ok(()) => cx.quit(),
+                        Err(why) => view.update(cx, |this, cx| {
+                            this.folder_problem = Some(why);
+                            cx.notify();
+                        }),
+                    }
+                    true
+                })
+        });
     }
 
     // Drawing
@@ -810,9 +875,25 @@ impl SettingsView {
                             .small()
                             .label("Show")
                             .on_click(move |_, _, cx| cx.reveal_path(&folder)),
-                    ),
+                    )
+                    .children(notes_folder::notes_folder(cx).map(|_| {
+                        Button::new("move-folder")
+                            .small()
+                            .label("Move…")
+                            .debug_selector(|| "move-folder".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_folder(window, cx);
+                            }))
+                    })),
             )
             .child(Self::note(shown, cx))
+            .children(self.folder_problem.clone().map(|why| {
+                div()
+                    .pb_2()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(why)
+            }))
     }
 }
 
@@ -833,6 +914,7 @@ impl Render for SettingsView {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.section = section;
                     this.keys = Keys::Ready;
+                    this.folder_problem = None;
                     cx.notify();
                 }))
         });

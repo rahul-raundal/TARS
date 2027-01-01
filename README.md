@@ -20,10 +20,11 @@ The first build compiles all of GPUI and takes several minutes. Later builds are
 
 | Variable | Effect |
 |---|---|
-| `TARS_DATA_DIR` | Use another data folder. The default is `%LOCALAPPDATA%\Tars`. |
+| `TARS_DATA_DIR` | Keep notes, logs and crash reports in this folder. Tars then doesn't ask where to keep notes, and can't move them. |
+| `TARS_HOME_DIR` | Use this folder in place of `%LOCALAPPDATA%\Tars`, to try out choosing and moving the notes folder. |
 | `TARS_LOG` | Log detail, for example `debug`. The default is `info`. |
 
-Logs go to `logs` in the data folder, and crash reports to `crashes`. Nothing is uploaded.
+At the first start Tars asks where to keep the notes. `location.json` in `%LOCALAPPDATA%\Tars` remembers it. Logs go to `logs` in that same folder, and crash reports to `crashes`. Nothing is uploaded.
 
 ## Make an installer
 

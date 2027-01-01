@@ -8,14 +8,12 @@ use std::{
 
 use gpui::{AppContext as _, Context, Task};
 use tars_editor::Failure;
+use tars_store::BACKDROPS;
 
 use super::Library;
 
-/// The folder with pictures, in the folder of the notes.
-const FOLDER: &str = "backdrops";
-
 pub(crate) fn backdrops_folder(notes: &Path) -> PathBuf {
-    notes.join(FOLDER)
+    notes.join(BACKDROPS)
 }
 
 /// Where a picture is, unless its name points outside of the folder.
