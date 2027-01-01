@@ -20,8 +20,8 @@ use tars_core::{Folder, FolderId, Matching, PageId, Tag, TagFilter};
 use crate::{
     access::{pressable, ring_color, with_ring},
     actions::{
-        self, CancelRename, CloseFolder, DeleteFolder, NextPlace, OpenFolder, PreviousPlace,
-        RenameFolder,
+        self, CancelRename, CloseFolder, DeleteFolder, NewNote, NextPlace, OpenFolder,
+        PreviousPlace, RenameFolder,
     },
     drag::{DragLabel, DraggedFolder, DraggedNote},
     icons::page_icon,
@@ -56,6 +56,9 @@ pub(crate) struct PlaceChanged(pub Place);
 /// The user clicked one of the favourites.
 pub(crate) struct FavoriteOpened(pub PageId);
 
+/// The user wants a new note in the open place.
+pub(crate) struct NoteWanted;
+
 struct Rename {
     folder: FolderId,
     input: Entity<InputState>,
@@ -76,6 +79,7 @@ pub(crate) struct Sidebar {
 
 impl EventEmitter<PlaceChanged> for Sidebar {}
 impl EventEmitter<FavoriteOpened> for Sidebar {}
+impl EventEmitter<NoteWanted> for Sidebar {}
 
 impl Focusable for Sidebar {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -795,6 +799,56 @@ impl Sidebar {
         )
     }
 
+    /// Makes notes and folders. It stays in place while the folders scroll.
+    fn new_button(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let sidebar = cx.entity();
+        h_flex().px_2().pt_2().child(
+            Button::new("new-item")
+                .ghost()
+                .small()
+                .icon(Icon::new(IconName::Plus))
+                .label("New")
+                .tooltip("New note or folder")
+                .debug_selector(|| "new-item".into())
+                .dropdown_menu(move |menu, window, _| {
+                    let menu = menu.item(
+                        PopupMenuItem::new("New Note")
+                            .icon(Icon::new(IconName::SquarePen))
+                            // Only shows its keys. The click is what counts.
+                            .action(Box::new(NewNote))
+                            .on_click(window.listener_for(&sidebar, |_, _: &ClickEvent, _, cx| {
+                                cx.emit(NoteWanted);
+                            })),
+                    );
+                    Self::new_folder_items(menu, &sidebar, window)
+                }),
+        )
+    }
+
+    fn new_folder_items(menu: PopupMenu, sidebar: &Entity<Self>, window: &Window) -> PopupMenu {
+        let new = |label, icon, action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            PopupMenuItem::new(label)
+                .icon(Icon::new(icon))
+                .on_click(
+                    window.listener_for(sidebar, move |this, _: &ClickEvent, window, cx| {
+                        action(this, window, cx);
+                    }),
+                )
+        };
+        menu.item(new(
+            "New Folder",
+            IconName::FolderPlus,
+            |this, window, cx| {
+                this.create_folder(None, window, cx);
+            },
+        ))
+        .item(new(
+            "New Smart Folder",
+            IconName::FolderCog,
+            |this, window, cx| SmartFolderForm::open(this.library.clone(), None, window, cx),
+        ))
+    }
+
     fn bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let library = self.library.clone();
         let sidebar = cx.entity();
@@ -842,25 +896,10 @@ impl Sidebar {
                     .small()
                     .icon(Icon::new(IconName::FolderPlus))
                     .tooltip("New Folder")
-                    .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, window, _| {
-                        let new = |label, icon, action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                            PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(
-                                window.listener_for(&sidebar, move |this, _: &ClickEvent, window, cx| {
-                                    action(this, window, cx);
-                                }),
-                            )
-                        };
-                        menu.item(new("New Folder", IconName::FolderPlus, |this, window, cx| {
-                            this.create_folder(None, window, cx);
-                        }))
-                        .item(new(
-                            "New Smart Folder",
-                            IconName::FolderCog,
-                            |this, window, cx| {
-                                SmartFolderForm::open(this.library.clone(), None, window, cx);
-                            },
-                        ))
-                    }),
+                    .dropdown_menu_with_anchor(
+                        gpui::Anchor::BottomRight,
+                        move |menu, window, _| Self::new_folder_items(menu, &sidebar, window),
+                    ),
             )
     }
 
@@ -1120,6 +1159,7 @@ impl Render for Sidebar {
             .size_full()
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
+            .child(Self::new_button(cx))
             .child(
                 div().flex_1().min_h_0().child(
                     v_flex()
