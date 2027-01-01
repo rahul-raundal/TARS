@@ -1,6 +1,6 @@
 //! Mentions, tags, pages inside a page, and finding text.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{App, ClipboardItem, Modifiers, MouseButton, Task, TestAppContext, point, px};
 use jiff::civil::{Date, date};
@@ -27,6 +27,8 @@ pub(crate) struct Pages {
     pub(crate) synced: std::cell::Cell<usize>,
     databases: RefCell<Vec<(PageId, NewDatabase)>>,
     pub(crate) learned: RefCell<Vec<String>>,
+    /// Where every stored file is.
+    pub(crate) file: RefCell<Option<PathBuf>>,
 }
 
 impl PageHost for Pages {
@@ -121,6 +123,10 @@ impl PageHost for Pages {
 
     fn learn_word(&self, word: &str, _: bool, _: &mut App) {
         self.learned.borrow_mut().push(word.into());
+    }
+
+    fn file_path(&self, _: &FileHash) -> Option<PathBuf> {
+        self.file.borrow().clone()
     }
 
     fn add_file(&self, file: NewFile, _: &mut App) -> Task<Result<StoredFile, Failure>> {

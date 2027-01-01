@@ -9057,6 +9057,7 @@ dependencies = [
  "tars_core",
  "tars_data",
  "tars_media",
+ "tempfile",
  "tracing",
  "unicode-segmentation",
 ]

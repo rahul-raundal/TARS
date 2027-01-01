@@ -679,12 +679,19 @@ impl Editor {
                         .update(cx, |this, cx| this.draw_pages(id, seen, wanted, cx))
                         .ok();
                 });
+                let scrolled = scroll.clone();
                 div()
                     .id(("pdf", row))
                     .h(height)
                     .overflow_y_scroll()
                     .track_scroll(scroll)
-                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                    .on_scroll(cx.listener(move |_, _, _, cx| {
+                        // The note would scroll too. It may when all of the PDF is shown.
+                        if scrolled.max_offset().y > px(0.) {
+                            cx.stop_propagation();
+                        }
+                        cx.notify();
+                    }))
                     .child(div().relative().w_full().h(top).children(shown))
                     .into_any_element()
             }
@@ -757,7 +764,94 @@ fn next_speed(now: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, point};
+    use tars_core::{Block, Media};
+
     use super::*;
+    use crate::{page_tests::open_blocks, tests::Harness};
+
+    /// A PDF of one empty page, 200 points wide.
+    fn pdf_of_height(height: u32) -> Vec<u8> {
+        let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 {height}] >>");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            &page,
+        ];
+        let mut file = "%PDF-1.4\n".to_owned();
+        let mut places = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            places.push(file.len());
+            file += &format!("{} 0 obj\n{object}\nendobj\n", index + 1);
+        }
+        let table = file.len();
+        file += "xref\n0 4\n0000000000 65535 f \n";
+        for place in places {
+            file += &format!("{place:010} 00000 n \n");
+        }
+        file += &format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{table}\n%%EOF");
+        file.into_bytes()
+    }
+
+    /// A note with a PDF, and enough text below it to scroll.
+    fn note_with_pdf(height: u32, cx: &mut TestAppContext) -> Harness {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("letter.pdf");
+        std::fs::write(&path, pdf_of_height(height)).unwrap();
+        let file = StoredFile {
+            hash: "ab".repeat(32).parse().unwrap(),
+            name: "letter.pdf".into(),
+            size: 300,
+        };
+        let mut blocks = vec![Block::media(Media::of(file))];
+        blocks.extend((0..30).map(|_| Block::paragraph("below")));
+        let (mut note, pages) = open_blocks(blocks, cx);
+        *pages.file.borrow_mut() = Some(path);
+        note.input(|_, _, cx| cx.notify());
+        note
+    }
+
+    /// Turns the wheel over the PDF. Returns how far the PDF and the note have
+    /// scrolled since they were opened.
+    fn wheel_over_pdf(note: &mut Harness, lines: f32) -> (Pixels, Pixels) {
+        let position = point(px(200.), px(120.));
+        note.cx
+            .simulate_mouse_move(position, None, Modifiers::default());
+        note.cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -lines)),
+            ..ScrollEvent::default()
+        });
+        note.editor.read_with(&note.cx, |editor, _| {
+            let pdf = editor.pdfs.values().next().expect("the PDF is open");
+            assert!(matches!(pdf.status, PdfStatus::Ready { .. }));
+            let note = editor.list.logical_scroll_top();
+            assert_eq!(note.item_ix, 0);
+            (-pdf.scroll.offset().y, note.offset_in_item)
+        })
+    }
+
+    #[gpui::test]
+    fn the_wheel_over_a_pdf_scrolls_only_the_pdf(cx: &mut TestAppContext) {
+        let mut note = note_with_pdf(1000, cx);
+        let (first, moved) = wheel_over_pdf(&mut note, 3.);
+        assert!(first > px(0.));
+        assert_eq!(moved, px(0.));
+
+        // Not at the end of the PDF either.
+        wheel_over_pdf(&mut note, 1000.);
+        let (end, moved) = wheel_over_pdf(&mut note, 3.);
+        assert!(end > first);
+        assert_eq!(moved, px(0.));
+    }
+
+    #[gpui::test]
+    fn the_wheel_over_a_short_pdf_scrolls_the_note(cx: &mut TestAppContext) {
+        let mut note = note_with_pdf(100, cx);
+        let (pdf, moved) = wheel_over_pdf(&mut note, 1.);
+        assert_eq!(pdf, px(0.));
+        assert!(moved > px(0.));
+    }
 
     #[test]
     fn times_and_speeds_read_well() {
