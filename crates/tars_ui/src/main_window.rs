@@ -243,6 +243,7 @@ impl MainWindow {
                 cx.notify();
             }
             NotesListEvent::Enter => self.focus_content(window, cx),
+            NotesListEvent::NewNote => self.new_note(window, cx),
             NotesListEvent::OpenInTab(page) => self.add_tab(PageLink::page(*page), window, cx),
             NotesListEvent::Duplicate(page) => {
                 self.note.update(cx, |note, cx| note.save(cx));
@@ -1452,6 +1453,30 @@ pub(crate) mod tests {
         window.cx.simulate_input("Inside");
         window.wait_for_autosave();
         assert_eq!(window.saved_note("Inside").folder, Some(folder));
+    }
+
+    #[gpui::test]
+    async fn the_list_makes_a_note_in_the_open_folder(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        let folder = window.update_library(|library, cx| library.create_folder(None, cx));
+        window.show(Source::Folder(folder));
+        // The list is still empty, and has the button all the same.
+        window.click("list-new-note");
+        window.cx.simulate_input("Inside");
+        window.wait_for_autosave();
+        assert_eq!(window.saved_note("Inside").folder, Some(folder));
+        assert_eq!(window.selected_title().as_deref(), Some("Inside"));
+    }
+
+    #[gpui::test]
+    async fn lists_without_new_notes_have_no_button_for_them(cx: &mut TestAppContext) {
+        let mut window = Harness::new(cx).await;
+        for source in [Source::RecentlyDeleted, Source::Archive] {
+            window.show(source);
+            assert_eq!(window.cx.debug_bounds("list-new-note"), None);
+        }
+        window.show(Source::AllNotes);
+        assert!(window.cx.debug_bounds("list-new-note").is_some());
     }
 
     #[gpui::test]

@@ -25,7 +25,7 @@ use crate::{
     library::{Library, Source, transfer::ExportScope},
     locks,
     note_pane::copy_page_link,
-    note_window,
+    note_window, shortcuts,
     theme::{self, Headed as _},
     transfer_view,
 };
@@ -56,6 +56,8 @@ pub(crate) enum NotesListEvent {
     OpenInTab(PageId),
     /// The keys should go to the note now.
     Enter,
+    /// The user wants a new note in the open place.
+    NewNote,
 }
 
 pub(crate) struct NotesList {
@@ -669,6 +671,18 @@ impl NotesList {
         )
     }
 
+    /// Whether a new note would show up in this list.
+    fn takes_new_notes(&self) -> bool {
+        match self.source {
+            Source::RecentlyDeleted | Source::Archive => false,
+            Source::AllNotes
+            | Source::Notes
+            | Source::Templates
+            | Source::Folder(_)
+            | Source::Tags(_) => true,
+        }
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let library = self.library.read(cx);
         let name = match &self.source {
@@ -714,7 +728,7 @@ impl NotesList {
                             .child(count),
                     ),
             )
-            .when(source != Source::RecentlyDeleted, |header| {
+            .when(self.source != Source::RecentlyDeleted, |header| {
                 header.child(
                     Button::new("sort")
                         .ghost()
@@ -724,6 +738,17 @@ impl NotesList {
                         .dropdown_menu(move |menu, _, cx| {
                             Self::sort_menu(menu, &library, &source, cx)
                         }),
+                )
+            })
+            .when(self.takes_new_notes(), |header| {
+                header.child(
+                    Button::new("list-new-note")
+                        .primary()
+                        .small()
+                        .icon(Icon::new(IconName::SquarePen))
+                        .tooltip(shortcuts::tip("New note", "Ctrl+N", cx))
+                        .debug_selector(|| "list-new-note".into())
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(NotesListEvent::NewNote))),
                 )
             })
     }
