@@ -1,17 +1,17 @@
 "use client";
 
-import {LOOKS} from "@/lib/looks";
+import {APP_LOOKS} from "@/lib/looks";
 import {useLook} from "@/lib/use-look";
 
 import {LookSwatch} from "./look-swatch";
 
-/** A card for each look. A click changes the whole site. */
+/** A card for each look of Tars. A click changes the whole site. */
 export function LookPicker() {
     const [look, setLook] = useLook();
 
     return (
         <div aria-label="Look" className="not-prose my-6 grid gap-3 sm:grid-cols-2" role="group">
-            {LOOKS.map(({id, name, text}) => (
+            {APP_LOOKS.map(({id, name, text}) => (
                 <button
                     key={id}
                     aria-pressed={id === look}

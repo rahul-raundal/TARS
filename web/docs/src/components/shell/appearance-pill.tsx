@@ -73,7 +73,7 @@ function LookPicker() {
                 />
             </Button>
             <Popover.Content
-                className="w-[280px] rounded-3xl bg-(--docs-popover)"
+                className="w-[340px] max-w-[calc(100vw-24px)] rounded-3xl bg-(--docs-popover)"
                 offset={8}
                 placement="bottom end"
             >
@@ -84,7 +84,7 @@ function LookPicker() {
                     <ListBox
                         disallowEmptySelection
                         aria-label="Look"
-                        className="grid grid-cols-4 gap-x-0 gap-y-4 overflow-visible p-0"
+                        className="grid grid-cols-5 gap-x-0 gap-y-4 overflow-visible p-0"
                         // Otherwise Esc only tries to clear the choice, and the menu stays open.
                         escapeKeyBehavior="none"
                         items={LOOKS}
@@ -114,7 +114,7 @@ function LookPicker() {
                         )}
                     </ListBox>
                     <p className="text-xs leading-5 text-(--docs-fg-muted)">
-                        The same four looks that Tars has. This only changes these pages.
+                        Engraving is only for these pages. Tars has the other four.
                     </p>
                 </Popover.Dialog>
             </Popover.Content>

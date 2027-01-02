@@ -49,3 +49,9 @@ The tables in `databases/formula-functions.mdx` come from the app. Run `bun scri
 3. Show it in a page with `<Demo name="..." />`.
 
 Only show keys that work in the app too. Colours come from the `--tars-*` variables, so that the example fits every look.
+
+## Change the looks and the footer
+
+The site has the four looks of Tars, and Engraving, which is its own and the default. Their colours are in `src/styles/looks.css`, and the two colours that each one gives the footer are in `src/styles/footer.css`.
+
+The landscape in the footer is drawn by code. After a change in `scripts/draw-landscape.ts`, run `bun scripts/draw-landscape.ts`. It writes `public/landscape.png`, which CSS uses as a mask, so that it fits every look.

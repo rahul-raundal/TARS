@@ -165,6 +165,48 @@
     --tars-on-button: #142f7d;
 }
 
+/* Only for these pages. The blue and the cream are those of the footer. */
+[data-look="engraving"] {
+    --tars-window: #f7e9cf;
+    --tars-pane: #fdf6e8;
+    --tars-popover: #fffaf0;
+    --tars-ink: #0c3072;
+    --tars-faint: #3f5888;
+    --tars-line: rgb(12 48 114 / 22%);
+    --tars-edge: rgb(12 48 114 / 70%);
+    --tars-grid: rgb(12 48 114 / 9%);
+    --tars-fill: rgb(12 48 114 / 8%);
+    --tars-hover: rgb(12 48 114 / 8%);
+    --tars-selected: rgb(12 48 114 / 15%);
+    --tars-selection: rgb(12 48 114 / 26%);
+    --tars-accent: #0b3a88;
+    --tars-mark: #0b3a88;
+    --tars-link: #1a4fb0;
+    --tars-button: #0b3a88;
+    --tars-on-button: #fdf6e8;
+}
+
+.dark[data-look="engraving"],
+.dark [data-look="engraving"] {
+    --tars-window: #0a3279;
+    --tars-pane: #0b3a88;
+    --tars-popover: #114499;
+    --tars-ink: #fbedd5;
+    --tars-faint: #ccc9c4;
+    --tars-line: rgb(251 237 213 / 26%);
+    --tars-edge: rgb(251 237 213 / 75%);
+    --tars-grid: rgb(251 237 213 / 7%);
+    --tars-fill: rgb(251 237 213 / 10%);
+    --tars-hover: rgb(251 237 213 / 10%);
+    --tars-selected: rgb(251 237 213 / 20%);
+    --tars-selection: rgb(251 237 213 / 28%);
+    --tars-accent: #fbedd5;
+    --tars-mark: #fbedd5;
+    --tars-link: #ffd27a;
+    --tars-button: #fbedd5;
+    --tars-on-button: #0b3a88;
+}
+
 /* Shapes, fonts and what is behind everything. */
 
 [data-look] {
@@ -215,6 +257,15 @@
         linear-gradient(var(--tars-grid) 1px, transparent 1px),
         linear-gradient(90deg, var(--tars-grid) 1px, transparent 1px);
     --tars-backdrop-size: 24px 24px;
+}
+
+[data-look="engraving"][data-look] {
+    --tars-radius: 2px;
+    --tars-radius-lg: 3px;
+    --tars-gap: 12px;
+    --tars-heading-font: var(--font-serif);
+    --tars-heading-weight: 500;
+    --tars-backdrop: repeating-linear-gradient(var(--tars-grid) 0 1px, transparent 1px 5px);
 }
 
 /* The nine colours of text, readable on each look: `readable` in palette.rs. */
@@ -318,6 +369,31 @@
     --tint-red: #e88382;
 }
 
+[data-look="engraving"] {
+    --tint-grey: #71706d;
+    --tint-brown: #8e6752;
+    --tint-orange: #a05e25;
+    --tint-yellow: #8c6a30;
+    --tint-green: #4d775c;
+    --tint-blue: #427298;
+    --tint-purple: #8261a1;
+    --tint-pink: #a84f80;
+    --tint-red: #b54e47;
+}
+
+.dark[data-look="engraving"],
+.dark [data-look="engraving"] {
+    --tint-grey: #acacac;
+    --tint-brown: #cba392;
+    --tint-orange: #d6a17b;
+    --tint-yellow: #d0a45e;
+    --tint-green: #7fb797;
+    --tint-blue: #6bb4df;
+    --tint-purple: #c09ee3;
+    --tint-pink: #e293bc;
+    --tint-red: #eb9492;
+}
+
 /* These pages use the colours of the look too. Classic keeps the calm grey of
    HeroUI, with the yellow of Tars. */
 
@@ -334,6 +410,7 @@ html.dark[data-look="classic"] {
     --focus: #f9c424;
 }
 
+html[data-look="engraving"],
 html[data-look="dots"],
 html[data-look="glass"],
 html[data-look="blueprint"] {
@@ -355,6 +432,14 @@ html[data-look="blueprint"] {
     --accent: var(--tars-mark);
     --accent-foreground: var(--page);
     --focus: var(--accent);
+}
+
+html[data-look="engraving"] {
+    --page: #fdf3e0;
+}
+
+html.dark[data-look="engraving"] {
+    --page: #0b3a88;
 }
 
 html[data-look="dots"] {
@@ -406,6 +491,7 @@ html.dark[data-look="blueprint"] {
     font-weight: var(--tars-heading-weight);
 }
 
+html[data-look="engraving"] :is(.docs-title, .prose > :is(h2, h3)),
 html[data-look="dots"] :is(.docs-title, .prose > :is(h2, h3)),
 html[data-look="blueprint"] :is(.docs-title, .prose > :is(h2, h3)) {
     font-family: var(--tars-heading-font);

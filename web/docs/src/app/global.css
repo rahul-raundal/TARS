@@ -6,6 +6,7 @@
 @import "../styles/looks.css";
 @import "../styles/editor.css";
 @import "../styles/database.css";
+@import "../styles/footer.css";
 
 @custom-variant dark (&:is(.dark, .dark *));
 
@@ -30,6 +31,7 @@
     --color-backdrop: rgb(255 255 255 / 40%);
 
     --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+    --font-serif: var(--font-newsreader), Georgia, serif;
     --font-mono: var(--font-geist-mono), ui-monospace, Consolas, monospace;
 
     --docs-sidebar-width: 264px;

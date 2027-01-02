@@ -1,0 +1,200 @@
+/* The big footer. It has one ink and one paper, as in an old print, and
+   `public/landscape.png` is a mask for the paper. So each look only needs two colours.
+   `scripts/draw-landscape.ts` draws it. */
+
+html {
+    --footer-ink: #0b3a88;
+    --footer-paper: #fbedd5;
+}
+
+html[data-look="classic"] {
+    --footer-ink: #171717;
+    --footer-paper: #f5f5f5;
+}
+
+html[data-look="dots"] {
+    --footer-ink: #000000;
+    --footer-paper: #ffffff;
+}
+
+html[data-look="glass"] {
+    --footer-ink: #1c2c3c;
+    --footer-paper: #e3e7eb;
+}
+
+html[data-look="blueprint"] {
+    --footer-ink: #142f7d;
+    --footer-paper: #f2f6ff;
+}
+
+.site-footer {
+    container-type: inline-size;
+    overflow: clip;
+    /* Seen where the page has the colour of the footer. */
+    border-top: 1px solid color-mix(in oklab, var(--footer-paper) 40%, var(--footer-ink));
+    /* A little grain, as of paper. */
+    background: var(--footer-ink)
+        url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240"><filter id="g"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .9 -.42"/></filter><rect width="240" height="240" filter="url(%23g)" opacity=".28"/></svg>');
+    color: var(--footer-paper);
+    font-family: var(--font-serif);
+    font-size: 16px;
+    line-height: 1.4;
+
+    &::selection,
+    & ::selection {
+        background-color: var(--footer-paper);
+        color: var(--footer-ink);
+    }
+
+    :is(a, button):focus-visible {
+        border-radius: 2px;
+        outline: 2px solid var(--footer-paper);
+        outline-offset: 4px;
+    }
+
+    a:hover {
+        text-decoration: underline;
+        text-decoration-thickness: 1px;
+        text-underline-offset: 5px;
+    }
+
+    @media print {
+        display: none;
+    }
+}
+
+.site-footer-top {
+    display: grid;
+    gap: 48px 32px;
+    max-width: 1400px;
+    margin-inline: auto;
+    padding: 72px 20px 40px;
+}
+
+.site-footer-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 20px;
+    font-size: 40px;
+    letter-spacing: -0.02em;
+    line-height: 1;
+
+    .site-footer &:hover {
+        text-decoration: none;
+    }
+}
+
+.site-footer-text {
+    font-style: italic;
+    line-height: 1.5;
+}
+
+.site-footer-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 40px 24px;
+}
+
+.site-footer-title {
+    margin-bottom: 18px;
+    font-size: 15px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+
+    &::after {
+        content: "";
+        display: block;
+        width: 32px;
+        height: 1px;
+        margin-top: 14px;
+        background-color: currentColor;
+    }
+}
+
+.site-footer-search {
+    display: flex;
+    width: 100%;
+    max-width: 320px;
+    height: 44px;
+    margin-top: 18px;
+    border: 1px solid currentColor;
+    cursor: pointer;
+    font-style: italic;
+
+    > :first-child {
+        flex: 1;
+        align-self: center;
+        padding-inline: 18px;
+        text-align: start;
+    }
+
+    > :last-child {
+        display: grid;
+        place-items: center;
+        width: 44px;
+        background-color: var(--footer-paper);
+        color: var(--footer-ink);
+        transition: width 200ms var(--ease-smooth);
+    }
+
+    &:hover > :last-child {
+        width: 56px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        > :last-child {
+            transition: none;
+        }
+    }
+}
+
+.site-footer-last {
+    display: flex;
+    flex-wrap: wrap;
+    font-style: italic;
+
+    li + li {
+        margin-inline-start: 18px;
+        border-inline-start: 1px solid currentColor;
+        padding-inline-start: 18px;
+    }
+}
+
+/* On a narrow page the picture stays large, and only its middle is seen. */
+.site-footer-land {
+    --land-width: max(100cqi, 1100px);
+
+    height: calc(var(--land-width) * 340 / 1440);
+    background-color: var(--footer-paper);
+    /* The rider is at 45.5% of the picture, and so at 45.5% of any page. */
+    mask: url("/landscape.png") 45.5% 100% / var(--land-width) auto no-repeat;
+}
+
+@container (width >= 40rem) {
+    .site-footer-top {
+        padding-inline: 40px;
+    }
+
+    .site-footer-columns {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@container (width >= 64rem) {
+    .site-footer-top {
+        grid-template-columns: minmax(0, 1.25fr) minmax(0, 2.5fr) minmax(0, 1.25fr);
+        gap: 24px 56px;
+        padding-top: 96px;
+        padding-bottom: 24px;
+    }
+
+    .site-footer-last {
+        grid-column: 2 / -1;
+        justify-content: end;
+    }
+
+    .site-footer-brand {
+        grid-row: 1 / 3;
+    }
+}
